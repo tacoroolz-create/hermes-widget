@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HERMES</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="stage">
+  <div id="app" class="ff-window outer-shell">
+
+    <!-- TOP: portrait + status strip beside it -->
+    <div id="top-row">
+      <div id="portrait-frame" class="ff-window">
+        <div class="portrait-label" id="portrait-label">HERMES</div>
+        <div class="portrait-inset">
+          <div id="portrait-sprite" class="expr-neutral"></div>
+        </div>
+      </div>
+
+      <header id="header" class="ff-window">
+        <div class="header-main">
+          <div class="header-left">
+            <span class="cursor-hand" aria-hidden="true"></span>
+            <span id="display-name" class="title-name">HERMES</span>
+          </div>
+          <div class="header-stats">
+            <span class="stat-label">LVL</span>
+            <span class="stat-val" id="lvl-val" title="Context usage">00</span>
+            <div class="ctx-meter" title="Context fill">
+              <div class="ctx-meter-fill" id="ctx-meter-fill"></div>
+            </div>
+            <span class="orb orb-r" id="orb-link" title="Link"></span>
+            <span class="orb orb-g" id="orb-ready" title="Ready"></span>
+            <span class="orb orb-y" id="orb-busy" title="Busy"></span>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="ff-btn icon-btn" id="clear-btn" title="Clear session">CLR</button>
+            <button type="button" class="ff-btn icon-btn" id="settings-btn" title="Configuration">CFG</button>
+          </div>
+        </div>
+        <div class="header-sub">
+          <span id="status-text" class="status-text">STANDBY</span>
+          <span id="ctx-detail" class="ctx-detail">CTX —</span>
+        </div>
+      </header>
+    </div>
+
+    <!-- MAIN DIALOG LOG + BODY SPRITE -->
+    <div id="msg-area">
+      <main id="messages" class="ff-window">
+        <div id="welcome">
+          <p class="welcome-name">HERMES</p>
+          <p class="ready-text">System ready.<br>Awaiting your command<span class="blink">…</span></p>
+          <p class="endpoint-hint" id="endpoint-hint"></p>
+        </div>
+      </main>
+      <!-- Full-body sprite — right side of messages panel, reacts in tandem with portrait -->
+      <div id="body-sprite-frame">
+        <div id="body-sprite" class="body-neutral"></div>
+        <div id="body-shadow"></div>
+      </div>
+    </div>
+
+    <!-- ACTIVITY (tool use) -->
+    <div id="activity-bar" class="ff-window hidden">
+      <span class="activity-pulse">◆</span>
+      <span id="activity-text">PROCESSING</span>
+      <span class="dots"><span>.</span><span>.</span><span>.</span></span>
+    </div>
+
+    <!-- BOTTOM: command input full width -->
+    <footer id="input-area">
+      <div id="dialog-right" class="ff-window">
+        <div class="cmd-label">Command</div>
+        <form id="input-form">
+          <textarea id="input" rows="2" placeholder="Enter message…" autocomplete="off" spellcheck="false"></textarea>
+          <button type="submit" id="send-btn" class="ff-btn primary">OK</button>
+        </form>
+        <div class="cmd-hint">Enter · send &nbsp;|&nbsp; Shift+Enter · line &nbsp;|&nbsp; /new /model /learn</div>
+      </div>
+    </footer>
+
+  </div>
+</div>
+
+<div id="overlay" class="hidden"></div>
+<aside id="settings-panel" class="ff-window hidden">
+  <div class="settings-header">
+    <span class="cursor-hand" aria-hidden="true"></span>
+    <span>CONFIGURATION</span>
+    <button type="button" class="ff-btn icon-btn" id="close-settings">X</button>
+  </div>
+  <div class="settings-body">
+
+    <div class="setting-group">
+      <label for="cfg-name">DISPLAY NAME <span class="dim">(OVERRIDE PROFILE NAME, OR LEAVE BLANK)</span></label>
+      <input type="text" id="cfg-name" maxlength="16" placeholder="Auto: uses active profile name">
+    </div>
+
+    <div class="setting-group">
+      <label for="cfg-endpoint">API ENDPOINT <span class="dim">(RELATIVE PATH OR FULL URL)</span></label>
+      <input type="text" id="cfg-endpoint" placeholder="/v1 (via serve.py proxy)">
+    </div>
+
+    <div class="setting-group">
+      <label for="cfg-key">API KEY <span class="dim">(BLANK = USE serve.py PROXY KEY)</span></label>
+      <input type="password" id="cfg-key" placeholder="Leave blank if using serve.py">
+    </div>
+
+    <div class="setting-group">
+      <label for="cfg-model">MODEL <span class="dim">(SELECT FROM LIST OR TYPE MANUALLY)</span></label>
+      <select id="cfg-model-select" class="cfg-select">
+        <option value="">— Select Model —</option>
+      </select>
+      <input type="text" id="cfg-model" placeholder="hermes-agent">
+    </div>
+
+    <div class="setting-group">
+      <label for="cfg-context">CONTEXT WINDOW <span class="dim">(MAX TOKENS, FOR LVL METER)</span></label>
+      <input type="number" id="cfg-context" min="1024" max="2000000" step="1024" placeholder="131072">
+    </div>
+
+    <div class="setting-group">
+      <label for="cfg-system">SYSTEM PROMPT <span class="dim">(BLANK = SERVER DEFAULT)</span></label>
+      <textarea id="cfg-system" rows="4" placeholder="Leave blank to use server defaults..."></textarea>
+    </div>
+
+    <div class="setting-group">
+      <label for="cfg-maxtokens">MAX RESPONSE TOKENS <span class="dim">(0 = NO LIMIT)</span></label>
+      <input type="number" id="cfg-maxtokens" min="0" max="131072" step="256" placeholder="0">
+    </div>
+
+    <div class="setting-group row">
+      <label for="cfg-activity">SHOW TOOL ACTIVITY</label>
+      <label class="toggle">
+        <input type="checkbox" id="cfg-activity">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="setting-group row">
+      <label for="cfg-timestamps">SHOW TIMESTAMPS</label>
+      <label class="toggle">
+        <input type="checkbox" id="cfg-timestamps">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="settings-actions">
+      <button type="button" id="save-settings" class="ff-btn primary">SAVE</button>
+      <button type="button" id="reset-settings" class="ff-btn">RESET</button>
+    </div>
+
+    <p class="settings-version" id="settings-version">HERMES FRONTEND · PS1 SKIN</p>
+  </div>
+</aside>
+
+<script src="app.js"></script>
+</body>
+</html>

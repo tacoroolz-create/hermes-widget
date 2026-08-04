@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Hermes Skin local server — static files + authenticated API proxy.
+
+Serves the PS1 chat UI and proxies /v1/* to the Hermes API server so the
+browser never needs CORS headers or a pasted API key.
+
+  python3 serve.py
+  open http://127.0.0.1:8766/
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+HOST = os.environ.get("HERMES_SKIN_HOST", "127.0.0.1")
+PORT = int(os.environ.get("HERMES_SKIN_PORT", "8766"))
+UPSTREAM = os.environ.get("HERMES_API_URL", "http://127.0.0.1:8642").rstrip("/")
+HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
+
+
+def load_api_key() -> str:
+    env_key = os.environ.get("API_SERVER_KEY", "").strip()
+    if env_key:
+        return env_key
+    env_path = HERMES_HOME / ".env"
+    if env_path.is_file():
+        for line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            if k.strip() == "API_SERVER_KEY":
+                return v.strip().strip('"').strip("'")
+    return ""
+
+
+def load_context_length() -> int:
+    raw = os.environ.get("HERMES_CONTEXT_LENGTH", "").strip()
+    if raw.isdigit():
+        return int(raw)
+    cfg = HERMES_HOME / "config.yaml"
+    if cfg.is_file():
+        try:
+            text = cfg.read_text(encoding="utf-8", errors="replace")
+            # very light parse — look for context_length under model
+            for line in text.splitlines():
+                if "context_length" in line and ":" in line:
+                    val = line.split(":", 1)[1].strip().split("#")[0].strip()
+                    if val.isdigit():
+                        return int(val)
+        except OSError:
+            pass
+    return 131072
+
+
+def detect_active_profile() -> str:
+    """Detect the active Hermes profile by scanning running processes.
+
+    Looks for a process like:
+      hermes --profile NAME
+      hermes -p NAME
+    Returns 'default' if no explicit profile is found.
+    """
+    # 1) Check environment first (set by the shell that launched this server)
+    env_profile = os.environ.get("HERMES_PROFILE", "").strip()
+    if env_profile:
+        return env_profile
+
+    # 2) Scan running processes for a hermes invocation with --profile/-p
+    try:
+        result = subprocess.run(
+            ["ps", "aux"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        for line in result.stdout.splitlines():
+            # Look for hermes CLI process (not our own serve.py, not the gateway)
+            if "hermes" not in line.lower():
+                continue
+            if "serve.py" in line or "gateway" in line or "Skin" in line:
+                continue
+            if "/hermes" not in line:
+                continue
+            # Try --profile NAME
+            m = re.search(r"--profile\s+(\S+)", line)
+            if m:
+                return m.group(1)
+            # Try -p NAME (but not -p followed by another flag)
+            m = re.search(r"(?<!\S)-p\s+([a-zA-Z0-9_\-]+)", line)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+
+    return "default"
+
+
+def fetch_upstream_models() -> list:
+    """Fetch available model IDs from the upstream Hermes API."""
+    if not API_KEY:
+        return []
+    try:
+        req = urllib.request.Request(
+            f"{UPSTREAM}/v1/models",
+            headers={"Authorization": f"Bearer {API_KEY}"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            return [m.get("id") for m in data.get("data", []) if m.get("id")]
+    except Exception:
+        return []
+
+
+def get_available_models() -> list:
+    """Get available models from config.yaml providers, plus upstream API."""
+    models = set()
+    # From config.yaml providers
+    cfg = HERMES_HOME / "config.yaml"
+    if cfg.is_file():
+        try:
+            text = cfg.read_text(encoding="utf-8", errors="replace")
+            # Look for model lists in provider configs
+            for match in re.finditer(r"models:\s*\n((?:\s+-\s+.+\n?)+)", text):
+                for model_line in match.group(1).splitlines():
+                    model = model_line.strip().lstrip("- ").strip().strip("'\"")
+                    if model and not model.startswith("#"):
+                        models.add(model)
+            # Also look for default_model fields
+            for match in re.finditer(r"default_model:\s+(\S+)", text):
+                models.add(match.group(1).strip().strip("'\""))
+        except OSError:
+            pass
+
+    # From config.yaml model.default
+    if cfg.is_file():
+        try:
+            text = cfg.read_text(encoding="utf-8", errors="replace")
+            for match in re.finditer(r"^\s*default:\s+(\S+)", text, re.MULTILINE):
+                val = match.group(1).strip().strip("'\"")
+                if val and val not in ("true", "false", "null"):
+                    models.add(val)
+        except OSError:
+            pass
+
+    # From upstream API (these are the hermes-agent model IDs, not LLM models)
+    upstream = fetch_upstream_models()
+    models.update(upstream)
+
+    # Filter out non-model entries (config keys, references, etc.)
+    filtered = set()
+    for m in models:
+        # Skip entries that look like config keys or references
+        if ":" not in m and not re.match(r"^[a-zA-Z0-9_\-.:]+$", m):
+            continue
+        # Skip obvious non-models
+        if m.startswith(("provider:", "reference_models", "http://", "https://")):
+            continue
+        # Skip if it looks like a YAML key (no colons or dots typically means it's not a model id)
+        if m in ("true", "false", "null", "none", ""):
+            continue
+        filtered.add(m)
+
+    return sorted(filtered)
+
+
+API_KEY = load_api_key()
+CONTEXT_LENGTH = load_context_length()
+ACTIVE_PROFILE = detect_active_profile()
+
+
+class SkinHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def _send_json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/api/skin-config":
+            models = get_available_models()
+            self._send_json(
+                200,
+                {
+                    "endpoint": "/v1",
+                    "model": "hermes-agent",
+                    "contextLength": CONTEXT_LENGTH,
+                    "upstream": UPSTREAM,
+                    "proxyAuth": bool(API_KEY),
+                    "hasKey": bool(API_KEY),
+                    "profile": ACTIVE_PROFILE,
+                    "availableModels": models,
+                },
+            )
+            return
+        if path == "/api/health":
+            ok, detail = probe_upstream()
+            self._send_json(
+                200 if ok else 502,
+                {"ok": ok, "upstream": UPSTREAM, "detail": detail, "proxyAuth": bool(API_KEY)},
+            )
+            return
+        if path == "/api/models":
+            models = get_available_models()
+            self._send_json(200, {"models": models, "profile": ACTIVE_PROFILE})
+            return
+        if path.startswith("/v1/"):
+            self._proxy()
+            return
+        super().do_GET()
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path.split("?", 1)[0].startswith("/v1/"):
+            self._proxy()
+            return
+        self.send_error(404, "Not Found")
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        # Same-origin proxy — allow preflight just in case
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type, X-Hermes-Session-Id",
+        )
+        self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
+
+    def _proxy(self) -> None:
+        path = self.path  # keep query string
+        if not path.startswith("/v1"):
+            self.send_error(404, "Not Found")
+            return
+
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        body = self.rfile.read(length) if length > 0 else None
+        url = f"{UPSTREAM}{path}"
+
+        headers = {
+            "Content-Type": self.headers.get("Content-Type", "application/json"),
+            "Accept": self.headers.get("Accept", "*/*"),
+        }
+        # Prefer browser-supplied key; else inject local API_SERVER_KEY
+        auth = self.headers.get("Authorization", "").strip()
+        if auth:
+            headers["Authorization"] = auth
+        elif API_KEY:
+            headers["Authorization"] = f"Bearer {API_KEY}"
+
+        session = self.headers.get("X-Hermes-Session-Id", "").strip()
+        if session:
+            headers["X-Hermes-Session-Id"] = session
+
+        req = urllib.request.Request(url, data=body, headers=headers, method=self.command)
+        try:
+            resp = urllib.request.urlopen(req, timeout=600)
+
+            # Stream the response body through to the browser chunk-by-chunk
+            # so the browser's fetch() reader sees incremental SSE data.
+            self.send_response(resp.status)
+            skip = {
+                "transfer-encoding",
+                "connection",
+                "content-encoding",
+                "content-length",
+            }
+            for k, v in resp.headers.items():
+                if k.lower() in skip:
+                    continue
+                self.send_header(k, v)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            while True:
+                chunk = resp.read(4096)
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+        except urllib.error.HTTPError as e:
+            err_body = e.read() if hasattr(e, "read") else b""
+            self.send_response(e.code)
+            self.send_header("Content-Type", e.headers.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(err_body)))
+            self.end_headers()
+            if err_body:
+                self.wfile.write(err_body)
+        except Exception as e:  # noqa: BLE001
+            payload = json.dumps(
+                {
+                    "error": {
+                        "message": f"Proxy failed reaching {UPSTREAM}: {e}",
+                        "type": "proxy_error",
+                    }
+                }
+            ).encode("utf-8")
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+
+def probe_upstream() -> tuple[bool, str]:
+    if not API_KEY:
+        return False, "API_SERVER_KEY missing in environment or ~/.hermes/.env"
+    req = urllib.request.Request(
+        f"{UPSTREAM}/v1/models",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            models = [m.get("id") for m in data.get("data", [])]
+            return True, f"models={models}"
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+
+
+def main() -> int:
+    if not API_KEY:
+        print("WARNING: No API_SERVER_KEY found — proxy cannot authenticate to Hermes.", file=sys.stderr)
+        print("Set API_SERVER_KEY in ~/.hermes/.env or the environment.", file=sys.stderr)
+
+    ok, detail = probe_upstream()
+    print(f"Hermes upstream: {UPSTREAM}  ({'OK' if ok else 'UNREACHABLE'} — {detail})")
+    print(f"Context length default: {CONTEXT_LENGTH}")
+    print(f"Active profile: {ACTIVE_PROFILE}")
+
+    # Reuse port quickly after restart
+    ThreadingHTTPServer.allow_reuse_address = True
+    try:
+        httpd = ThreadingHTTPServer((HOST, PORT), SkinHandler)
+    except OSError as e:
+        print(f"Failed to bind {HOST}:{PORT}: {e}", file=sys.stderr)
+        return 1
+
+    print(f"Hermes Skin → http://{HOST}:{PORT}/")
+    print("Ctrl+C to stop")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping…")
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
