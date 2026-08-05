@@ -12,4 +12,6 @@
 # Logs/builds
 *.log
 dist/
+build/__pycache__/
+*.pyc
 build/

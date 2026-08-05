@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Hermes</string>
+	<key>CFBundleDisplayName</key>
+	<string>Hermes</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.clockworkwellness.hermes-widget</string>
+	<key>CFBundleExecutable</key>
+	<string>HermesWidget</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+
+	<!-- Menu bar only, no Dock icon and no menu bar menus of its own. -->
+	<key>LSUIElement</key>
+	<true/>
+
+	<!-- The chat is served by serve.py over plain HTTP on the loopback
+	     interface. Nothing else is exempted. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

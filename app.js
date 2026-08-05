@@ -12,7 +12,18 @@ const DEFAULTS = {
 
 let activeProfile = 'default';       // detected from serve.py
 let availableModels = [];             // detected from serve.py
-let firstRunComplete = false;         // set true after wizard
+
+// Single source of truth for the agent's shown name — cfg override, else the
+// profile detected by serve.py, else the fallback.
+// 'default' is the profile *fallback*, not a name anyone wants on screen.
+const displayName = () =>
+  cfg.name || (activeProfile === 'default' ? '' : activeProfile) || 'HERMES';
+
+// /v1/models reports the agent ids the API serves; /api/skin-config also digs
+// the LLM ids out of config.yaml. Union them — neither list is a superset.
+function mergeModels(list) {
+  if (list?.length) availableModels = [...new Set([...availableModels, ...list])].sort();
+}
 
 const TOOL_LABELS = {
   web_search:    'SCANNING WEB',
@@ -28,6 +39,18 @@ const TOOL_LABELS = {
   terminal:      'RUNNING COMMAND',
   default:       'PROCESSING',
 };
+
+// ── Widget mode ───────────────────────────────────────────────────────────────
+// The macOS widget loads this same page with ?widget=1 and hosts the sprite as
+// a native window instead of a DOM element. One codebase, two shells: the only
+// differences are which chrome is visible (style.css `body.widget`) and where
+// expressions go — over the WKWebView bridge instead of a CSS class swap.
+const WIDGET = new URLSearchParams(location.search).has('widget');
+const spriteBridge = window.webkit?.messageHandlers?.sprite ?? null;
+
+function toSprite(payload) {
+  try { spriteBridge?.postMessage(payload); } catch { /* not hosted — ignore */ }
+}
 
 let cfg = loadConfig();
 let history = [];
@@ -77,12 +100,27 @@ function setPortraitExpression(expr) {
   const prevExpression = currentExpression;
   currentExpression = mapped;
 
-  const el = document.getElementById('portrait-sprite');
-  if (!el) return;
+  // The native sprite is the widget's body sprite — it only needs the changes,
+  // since Core Animation plays each one-shot once per expression, same as CSS.
+  if (mapped !== prevExpression) toSprite({ expr: mapped });
 
-  // Always re-apply portrait expression + react bounce
-  el.classList.remove(...ALL_EXPR_CLASSES);
-  el.classList.add(EMOTION_TO_SPRITE[mapped] || 'expr-neutral');
+  // Portrait frame. Guard this block rather than returning from the whole
+  // function: the widget's chat window has no portrait, and an early return
+  // here would strand the body sprite on neutral forever.
+  const el = document.getElementById('portrait-sprite');
+  if (el) {
+    // Always re-apply portrait expression + react bounce
+    el.classList.remove(...ALL_EXPR_CLASSES);
+    el.classList.add(EMOTION_TO_SPRITE[mapped] || 'expr-neutral');
+
+    // Bounce/reaction animation on every trigger
+    if (reactTimeout) clearTimeout(reactTimeout);
+    el.classList.remove('reacting');
+    // force reflow so animation restarts
+    void el.offsetWidth;
+    el.classList.add('reacting');
+    reactTimeout = setTimeout(() => el.classList.remove('reacting'), 320);
+  }
 
   // Update full-body sprite — only swap class when expression changes
   // (one-shot animations play once per expression change, not every chunk)
@@ -92,14 +130,6 @@ function setPortraitExpression(expr) {
     void body.offsetWidth;  // force reflow so one-shot animation restarts
     body.classList.add(EMOTION_TO_BODY[mapped] || 'body-neutral');
   }
-
-  // Bounce/reaction animation on every trigger
-  if (reactTimeout) clearTimeout(reactTimeout);
-  el.classList.remove('reacting');
-  // force reflow so animation restarts
-  void el.offsetWidth;
-  el.classList.add('reacting');
-  reactTimeout = setTimeout(() => el.classList.remove('reacting'), 320);
 }
 
 // Emoji → expression mapping.  Checked on every streaming chunk so the
@@ -268,7 +298,7 @@ function appendMessage(role, content, isStreaming = false) {
   div.className = `msg ${role}`;
 
   const sigil = role === 'user' ? '▶' : '◆';
-  const label = role === 'user' ? 'YOU' : cfg.name;
+  const label = role === 'user' ? 'YOU' : displayName();
 
   div.innerHTML = `
     <div class="msg-meta">${ts()}<span class="msg-sigil">${sigil}</span> <span>${escHtml(label)}</span></div>
@@ -349,6 +379,45 @@ function updateContextUI(usage) {
 function apiBase() {
   const ep = (cfg.endpoint || DEFAULTS.endpoint).replace(/\/$/, '');
   return ep || '/v1';
+}
+
+// "127.0.0.1:8642/v1" would silently resolve as a *relative* path and 404.
+// Anything that isn't a relative path or an absolute URL gets http:// prefixed.
+function normalizeEndpoint(ep) {
+  ep = (ep || '').trim().replace(/\/+$/, '');
+  if (!ep) return DEFAULTS.endpoint;
+  if (ep.startsWith('/') || /^https?:\/\//i.test(ep)) return ep;
+  return `http://${ep}`;
+}
+
+// The one place that decides whether a given endpoint+key actually works.
+// Used by the status line, the first-run wizard, and the TEST button, so all
+// three agree on what "linked" means.
+async function checkEndpoint(endpoint = apiBase(), key = cfg.key) {
+  const headers = {};
+  if (key) headers['Authorization'] = `Bearer ${key}`;
+  try {
+    const res = await fetch(`${endpoint}/models`, { headers, cache: 'no-store' });
+    if (!res.ok) {
+      // Only surface JSON error bodies — an HTML 404 page would bury the status
+      // in markup and tell neither a human nor an agent anything useful.
+      let err = res.statusText;
+      if ((res.headers.get('content-type') || '').includes('json')) {
+        const raw = await res.text().catch(() => '');
+        try { err = JSON.parse(raw)?.error?.message || raw || err; } catch { err = raw || err; }
+      }
+      const hint = res.status === 401 || res.status === 403 ? ' — CHECK API KEY' : '';
+      return { ok: false, detail: `HTTP ${res.status}${hint}: ${String(err).slice(0, 140)}`, models: [] };
+    }
+    const data = await res.json().catch(() => ({}));
+    const models = (data.data || []).map(m => m.id).filter(Boolean);
+    return { ok: true, detail: models.length ? `${models.length} MODEL(S)` : 'UPSTREAM OK', models };
+  } catch (e) {
+    const local = endpoint.startsWith('/')
+      ? ' — NO PROXY, RUN: python3 serve.py'
+      : ' — UNREACHABLE OR CORS BLOCKED';
+    return { ok: false, detail: `${e.message}${local}`, models: [] };
+  }
 }
 
 function buildMessages(userText) {
@@ -454,6 +523,9 @@ async function send(userText) {
     history.push({ role: 'assistant', content: fullContent || '(no content)' });
     setStatus('READY', 'ready');
     setTimeout(() => setPortraitExpression('neutral'), 2500);
+    // The host decides whether this warrants a bubble — it knows whether the
+    // chat window is on screen right now and this page does not.
+    toSprite({ event: 'reply', text: fullContent });
 
   } catch (err) {
     bodyEl.closest('.msg')?.remove();
@@ -474,19 +546,24 @@ async function send(userText) {
 function populateModelSelect() {
   const sel = $('cfg-model-select');
   if (!sel) return;
-  // Keep current selection
-  const current = sel.value || cfg.model || '';
   sel.innerHTML = '<option value="">— Select Model —</option>';
-  // Add hermes-agent first (the default)
-  const allModels = ['hermes-agent', ...availableModels.filter(m => m !== 'hermes-agent')];
-  for (const m of allModels) {
+  // Default first, then whatever the server reported, plus the currently
+  // configured model so a hand-typed id is never silently dropped from the list.
+  const all = [...new Set([DEFAULTS.model, ...availableModels, cfg.model].filter(Boolean))];
+  for (const m of all) {
     const opt = document.createElement('option');
     opt.value = m;
     opt.textContent = m;
     sel.appendChild(opt);
   }
-  // Restore selection
-  if (current) sel.value = current;
+  sel.value = cfg.model || '';
+}
+
+function setSettingsStatus(text, ok) {
+  const el = $('settings-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'settings-status' + (ok === true ? ' ok' : ok === false ? ' err' : '');
 }
 
 function openSettings() {
@@ -500,11 +577,10 @@ function openSettings() {
   $('cfg-activity').checked   = cfg.activity;
   $('cfg-timestamps').checked = cfg.timestamps;
   populateModelSelect();
-  // Sync select with text input
-  const sel = $('cfg-model-select');
-  if (sel && cfg.model) sel.value = cfg.model;
+  setSettingsStatus('');
   $('settings-panel').classList.remove('hidden');
   $('overlay').classList.remove('hidden');
+  $('cfg-name').focus();
 }
 
 function closeSettings() {
@@ -512,30 +588,41 @@ function closeSettings() {
   $('overlay').classList.add('hidden');
 }
 
-function applySettings() {
-  // Model: prefer select, fall back to text input
-  const sel = $('cfg-model-select');
-  const selVal = sel ? sel.value.trim() : '';
-  const txtVal = $('cfg-model').value.trim();
-  cfg.model      = selVal || txtVal || DEFAULTS.model;
+// Read the form without saving — TEST and SAVE must agree on what's in it.
+function readSettingsForm() {
+  return {
+    name:          $('cfg-name').value.trim(),        // blank = profile name
+    endpoint:      normalizeEndpoint($('cfg-endpoint').value),
+    key:           $('cfg-key').value.trim(),
+    // The text field is authoritative; the dropdown writes into it on change.
+    model:         $('cfg-model').value.trim() || $('cfg-model-select').value.trim() || DEFAULTS.model,
+    system:        $('cfg-system').value.trim(),
+    maxTokens:     Math.max(0, parseInt($('cfg-maxtokens').value) || 0),
+    contextLength: Math.max(1024, parseInt($('cfg-context').value) || DEFAULTS.contextLength),
+    activity:      $('cfg-activity').checked,
+    timestamps:    $('cfg-timestamps').checked,
+  };
+}
 
-  cfg.name       = $('cfg-name').value.trim();  // blank = profile name
-  cfg.endpoint   = $('cfg-endpoint').value.trim() || DEFAULTS.endpoint;
-  cfg.key        = $('cfg-key').value.trim();
-  cfg.system     = $('cfg-system').value.trim();
-  cfg.maxTokens  = parseInt($('cfg-maxtokens').value) || 0;
-  cfg.contextLength = parseInt($('cfg-context').value) || DEFAULTS.contextLength;
-  cfg.activity   = $('cfg-activity').checked;
-  cfg.timestamps = $('cfg-timestamps').checked;
-
-  // Sync the text input with the select
-  if (sel && cfg.model) {
-    $('cfg-model').value = cfg.model;
+async function testSettings() {
+  const form = readSettingsForm();
+  setSettingsStatus(`TESTING ${form.endpoint} …`, null);
+  const r = await checkEndpoint(form.endpoint, form.key);
+  setSettingsStatus(r.ok ? `LINK OK · ${r.detail}` : `FAILED · ${r.detail}`, r.ok);
+  if (r.ok) {
+    mergeModels(r.models);
+    cfg.model = form.model;          // so populateModelSelect keeps a typed id
+    populateModelSelect();
   }
+}
 
-  firstRunComplete = true;
+function applySettings() {
+  cfg = { ...cfg, ...readSettingsForm() };
+  // Reflect normalization back into the form so what you see is what was saved.
+  $('cfg-endpoint').value = cfg.endpoint;
+  $('cfg-model').value    = cfg.model;
+
   localStorage.setItem('hermes-firstrun', '1');
-
   saveConfig();
   syncNameChrome();
   updateContextUI();
@@ -553,70 +640,32 @@ function autoResize(el) {
 // ── First-run wizard ───────────────────────────────────────────────────────────
 
 function checkFirstRun() {
-  const stored = localStorage.getItem('hermes-firstrun');
-  if (stored === '1') {
-    firstRunComplete = true;
-    return false;
-  }
-  // Check if we have enough config already (endpoint + proxy has key)
-  // If proxy is up and has auth, we can auto-complete the wizard
-  return true;
+  return localStorage.getItem('hermes-firstrun') !== '1';
 }
 
 async function runFirstRunWizard() {
-  // Try to auto-detect everything from the proxy
-  const profileName = activeProfile || 'HERMES';
-  const name = cfg.name || profileName;
+  const r = await checkEndpoint();
 
-  // Show a welcome message
-  const welcomeDiv = document.querySelector('#welcome');
-  if (welcomeDiv) {
-    welcomeDiv.innerHTML = `
-      <p class="welcome-name">${escHtml(name)}</p>
-      <p class="ready-text">First-time setup detected.<br>
-      Profile: <strong>${escHtml(activeProfile)}</strong><br>
-      Endpoint: <strong>${escHtml(cfg.endpoint)}</strong><br>
-      Model: <strong>${escHtml(cfg.model)}</strong><br>
-      Context: <strong>${cfg.contextLength.toLocaleString()}</strong> tokens<br><br>
-      Opening configuration...<span class="blink">…</span></p>
-    `;
-  }
-
-  // If proxy has auth and models, auto-save and just inform
-  try {
-    const health = await fetch('/api/health', { cache: 'no-store' });
-    const healthData = health.ok ? await health.json() : null;
-
-    if (healthData && healthData.ok && healthData.proxyAuth) {
-      // Everything is auto-detected — just mark first run as done
-      firstRunComplete = true;
-      localStorage.setItem('hermes-firstrun', '1');
-      if (welcomeDiv) {
-        welcomeDiv.innerHTML = `
-          <p class="welcome-name">${escHtml(name)}</p>
-          <p class="ready-text">Configuration auto-detected!<br>
-          Profile: <strong>${escHtml(activeProfile)}</strong> · Linked & ready.<br>
-          Awaiting your command<span class="blink">…</span></p>
-          <p class="endpoint-hint">ENDPOINT: ${escHtml(cfg.endpoint)} · UPSTREAM OK</p>
-        `;
-      }
-      return;
+  // Proxy (or a directly reachable endpoint) already answers — nothing to ask.
+  if (r.ok) {
+    mergeModels(r.models);
+    localStorage.setItem('hermes-firstrun', '1');
+    const welcome = document.querySelector('#welcome');
+    if (welcome) {
+      welcome.innerHTML = `
+        <p class="welcome-name">${escHtml(displayName())}</p>
+        <p class="ready-text">Configuration auto-detected.<br>
+        Profile: <strong>${escHtml(activeProfile)}</strong> · Linked &amp; ready.<br>
+        Awaiting your command<span class="blink">…</span></p>
+        <p class="endpoint-hint">ENDPOINT: ${escHtml(cfg.endpoint)} · ${escHtml(r.detail)}</p>
+      `;
     }
-  } catch {}
-
-  // If we get here, open the settings panel for manual config
-  openSettings();
-  // Add a helpful note
-  const body = document.querySelector('.settings-body');
-  if (body) {
-    const note = document.createElement('div');
-    note.className = 'setting-group';
-    note.style.color = 'var(--text-cyan)';
-    note.style.fontSize = '8px';
-    note.style.lineHeight = '1.8';
-    note.innerHTML = '★ First-time setup: Detected profile <strong>' + escHtml(activeProfile) + '</strong>. Adjust settings below, then SAVE to begin.';
-    body.insertBefore(note, body.firstChild);
+    return;
   }
+
+  // Nothing answered — open CONFIGURATION and say exactly why.
+  openSettings();
+  setSettingsStatus(`FIRST RUN · ${r.detail}`, false);
 }
 
 // ── Slash commands ────────────────────────────────────────────────────────────
@@ -647,9 +696,8 @@ function cmdClear() {
   setStatus('STANDBY', 'ready');
   const welcome = document.createElement('div');
   welcome.id = 'welcome';
-  const name = cfg.name || activeProfile || 'HERMES';
   welcome.innerHTML = `
-    <p class="welcome-name">${escHtml(name)}</p>
+    <p class="welcome-name">${escHtml(displayName())}</p>
     <p class="ready-text">Session cleared.<br>Awaiting your command<span class="blink">…</span></p>
     <p class="endpoint-hint">ENDPOINT: ${escHtml(cfg.endpoint)}</p>
   `;
@@ -726,7 +774,7 @@ function handleSlashCommand(input) {
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 function syncNameChrome() {
-  const name = cfg.name || activeProfile || 'HERMES';
+  const name = displayName();
   if ($('display-name')) $('display-name').textContent = name;
   if ($('portrait-label')) $('portrait-label').textContent = name;
   const welcomeName = document.querySelector('#welcome .welcome-name');
@@ -750,9 +798,7 @@ async function hydrateFromProxy() {
     }
 
     // Capture available models for the dropdown
-    if (data.availableModels && data.availableModels.length > 0) {
-      availableModels = data.availableModels;
-    }
+    mergeModels(data.availableModels);
 
     if (data.endpoint && (!cfg.endpoint || cfg.endpoint === 'http://127.0.0.1:8642/v1')) {
       cfg.endpoint = data.endpoint;
@@ -772,54 +818,55 @@ async function hydrateFromProxy() {
   }
 }
 
+// Probes the *configured* endpoint, not the proxy's own upstream — a bad
+// endpoint in CONFIGURATION must read as NO LINK, not borrow the proxy's health.
 async function probeLink() {
   setStatus('LINKING', 'busy');
-  try {
-    // Prefer proxy health
-    const health = await fetch('/api/health', { cache: 'no-store' }).catch(() => null);
-    if (health && health.ok) {
-      const data = await health.json();
-      if (data.ok) {
-        setStatus('LINKED', 'ready');
-        if ($('endpoint-hint')) {
-          $('endpoint-hint').textContent = `ENDPOINT: ${cfg.endpoint}  ·  UPSTREAM OK`;
-        }
-        return;
-      }
-      setStatus('NO LINK', 'error');
-      if ($('endpoint-hint')) {
-        $('endpoint-hint').textContent = `ENDPOINT ERROR: ${data.detail || 'upstream down'}`;
-      }
-      return;
-    }
-
-    // Fallback: direct models check
-    const headers = {};
-    if (cfg.key) headers['Authorization'] = `Bearer ${cfg.key}`;
-    const res = await fetch(`${apiBase()}/models`, { headers, cache: 'no-store' });
-    if (res.ok) {
-      setStatus('LINKED', 'ready');
-      if ($('endpoint-hint')) $('endpoint-hint').textContent = `ENDPOINT: ${cfg.endpoint}`;
-    } else {
-      setStatus('NO LINK', 'error');
-      const err = await res.text().catch(() => res.statusText);
-      if ($('endpoint-hint')) {
-        $('endpoint-hint').textContent = `ENDPOINT ERROR HTTP ${res.status}: ${err.slice(0, 120)}`;
-      }
-    }
-  } catch (e) {
-    setStatus('NO LINK', 'error');
-    if ($('endpoint-hint')) {
-      $('endpoint-hint').textContent =
-        `NO LINK — run: python3 serve.py   (${e.message})`;
-    }
+  const r = await checkEndpoint();
+  if (r.ok) mergeModels(r.models);
+  setStatus(r.ok ? 'LINKED' : 'NO LINK', r.ok ? 'ready' : 'error');
+  if ($('endpoint-hint')) {
+    $('endpoint-hint').textContent = r.ok
+      ? `ENDPOINT: ${cfg.endpoint} · ${r.detail}`
+      : `ENDPOINT ERROR: ${r.detail}`;
   }
 }
 
+// ── Proactive push ────────────────────────────────────────────────────────────
+// serve.py's /api/push is an SSE fan-out: anything that can reach the proxy —
+// a Hermes hook, a cron job, a bare curl — POSTs a message and it lands here as
+// if the agent spoke first.
+//
+//   curl -X POST localhost:8766/api/push -d '{"text":"tests are green"}'
+
+// Deliver one, however it got here.
+window.hermesPush = function (text) {
+  if (!text) return;
+  appendMessage('assistant', text);
+  history.push({ role: 'assistant', content: text });
+  setPortraitExpression(detectExpression(text));
+  setTimeout(() => setPortraitExpression('neutral'), 2500);
+};
+
+// Browser mode only. In the widget the *host* holds this stream and calls
+// hermesPush() directly, because WebKit suspends an idle page whose window has
+// never been shown — which is exactly the state an unprompted message has to
+// interrupt. See PushClient.swift.
+function subscribePush() {
+  const es = new EventSource('/api/push');
+  es.addEventListener('push', e => {
+    try { window.hermesPush(JSON.parse(e.data).text || ''); } catch { /* not ours */ }
+  });
+  return es;
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  if (WIDGET) document.body.classList.add('widget');
+
   syncNameChrome();
   updateContextUI();
   setPortraitExpression('neutral');
+  if (!WIDGET) subscribePush();
 
   await hydrateFromProxy();
   syncNameChrome();
@@ -838,15 +885,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('close-settings').addEventListener('click', closeSettings);
   $('overlay').addEventListener('click', closeSettings);
   $('save-settings').addEventListener('click', applySettings);
+  $('test-settings').addEventListener('click', testSettings);
   $('reset-settings').addEventListener('click', () => {
     if (confirm('Reset all configuration to defaults?')) {
       cfg = { ...DEFAULTS };
-      firstRunComplete = false;
       localStorage.removeItem('hermes-firstrun');
       saveConfig();
       syncNameChrome();
       updateContextUI();
       openSettings();
+      setSettingsStatus('RESET TO DEFAULTS — TEST, THEN SAVE.', null);
+    }
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('settings-panel').classList.contains('hidden')) {
+      closeSettings();
     }
   });
 

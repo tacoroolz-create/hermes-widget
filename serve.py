@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -179,6 +181,27 @@ API_KEY = load_api_key()
 CONTEXT_LENGTH = load_context_length()
 ACTIVE_PROFILE = detect_active_profile()
 
+# ── Proactive push ───────────────────────────────────────────────────────────
+# The widget needs the agent to be able to speak first, which the chat API alone
+# cannot express — it only ever answers. This is a plain fan-out: POST /api/push
+# hands a message to every browser holding GET /api/push open.
+#
+#   curl -X POST http://127.0.0.1:8766/api/push -d '{"text": "tests are green"}'
+#
+# Deliberately unauthenticated: it binds to loopback and says nothing that
+# anyone with a local shell could not already say.
+_push_clients: "list[queue.SimpleQueue]" = []
+_push_lock = threading.Lock()
+
+
+def push_message(text: str) -> int:
+    """Fan `text` out to every open SSE listener. Returns the listener count."""
+    with _push_lock:
+        clients = list(_push_clients)
+    for q in clients:
+        q.put(text)
+    return len(clients)
+
 
 class SkinHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -225,16 +248,84 @@ class SkinHandler(SimpleHTTPRequestHandler):
             models = get_available_models()
             self._send_json(200, {"models": models, "profile": ACTIVE_PROFILE})
             return
+        if path == "/api/push":
+            self._push_stream()
+            return
         if path.startswith("/v1/"):
             self._proxy()
             return
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.split("?", 1)[0].startswith("/v1/"):
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/v1/"):
             self._proxy()
             return
+        if path == "/api/push":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            # Accept {"text": "..."} or a bare string, so a hand-typed curl works.
+            try:
+                text = json.loads(raw).get("text", "") if raw.lstrip().startswith("{") else raw
+            except (json.JSONDecodeError, AttributeError):
+                text = raw
+            text = str(text).strip()
+            if not text:
+                self._send_json(400, {"ok": False, "detail": "empty text"})
+                return
+            self._send_json(200, {"ok": True, "delivered": push_message(text)})
+            return
         self.send_error(404, "Not Found")
+
+    def _push_stream(self) -> None:
+        """Hold an SSE connection open, relaying whatever push_message() sends.
+
+        Explicitly HTTP/1.1 with chunked framing, unlike every other response
+        here. BaseHTTPRequestHandler defaults to HTTP/1.0, which has no way to
+        delimit a message inside an open-ended body — the client is supposed to
+        read until the connection closes. curl and Chromium tolerate that and
+        surface events as they arrive; WebKit does not, and buffers the whole
+        stream until EOF. Since WKWebView *is* the widget, an unframed stream
+        means the sprite never bubbles. Each event is its own chunk, so there is
+        a length prefix telling WebKit exactly where the message ends.
+        """
+        q: queue.SimpleQueue = queue.SimpleQueue()
+        with _push_lock:
+            _push_clients.append(q)
+
+        def chunk(data: bytes) -> None:
+            self.wfile.write(b"%X\r\n" % len(data) + data + b"\r\n")
+            self.wfile.flush()
+
+        try:
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            chunk(b": connected\n\n")
+            while True:
+                try:
+                    text = q.get(timeout=25)
+                    payload = json.dumps({"text": text})
+                    chunk(f"event: push\ndata: {payload}\n\n".encode())
+                except queue.Empty:
+                    # A comment keeps the socket warm and, more importantly, is
+                    # how a client that closed mid-idle gets noticed — the write
+                    # raises rather than this thread leaking until process exit.
+                    chunk(b": ping\n\n")
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with _push_lock:
+                if q in _push_clients:
+                    _push_clients.remove(q)
+
+    def log_request(self, *args) -> None:  # noqa: N802
+        # The SSE stream and its pings would otherwise fill the log with noise.
+        if not self.path.startswith("/api/push"):
+            super().log_request(*args)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         # Same-origin proxy — allow preflight just in case
@@ -342,7 +433,35 @@ def probe_upstream() -> tuple[bool, str]:
         return False, str(e)
 
 
+def watch_parent() -> None:
+    """Exit when the process that spawned us does.
+
+    The macOS widget runs this server as a child. On a clean quit it terminates
+    us; on a crash nothing would, and an orphan would sit on a port holding a
+    Hermes API key until the machine rebooted. Opt-in via the env var so a
+    server started by hand from a shell is unaffected.
+    """
+    raw = os.environ.get("HERMES_SKIN_PARENT_PID", "").strip()
+    if not raw.isdigit():
+        return
+    parent = int(raw)
+
+    def loop() -> None:
+        while True:
+            time.sleep(2)
+            try:
+                os.kill(parent, 0)  # signal 0 only checks for existence
+            except ProcessLookupError:
+                os._exit(0)
+            except OSError:
+                pass  # alive, just not ours to signal
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def main() -> int:
+    watch_parent()
+
     if not API_KEY:
         print("WARNING: No API_SERVER_KEY found — proxy cannot authenticate to Hermes.", file=sys.stderr)
         print("Set API_SERVER_KEY in ~/.hermes/.env or the environment.", file=sys.stderr)

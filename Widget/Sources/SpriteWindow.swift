@@ -1,0 +1,263 @@
+import AppKit
+import QuartzCore
+
+/// The always-on-screen sprite: a borderless, transparent, floating window
+/// containing two layers — the shadow ellipse and the character.
+final class SpriteWindowController: NSWindowController {
+    /// Fired on a click that was not a drag.
+    var onClick: (() -> Void)?
+    /// The right-click / status-bar menu, shared with the menu bar item.
+    var contextMenu: NSMenu? { didSet { spriteView.menu = contextMenu } }
+
+    private let spriteView = SpriteView()
+
+    /// Design-box multiplier. 384pt of sprite is a lot of desktop on a laptop,
+    /// so the default is deliberately below 1.
+    var scale: CGFloat {
+        get { CGFloat(UserDefaults.standard.object(forKey: "spriteScale") as? Double ?? 0.75) }
+        set {
+            UserDefaults.standard.set(Double(newValue), forKey: "spriteScale")
+            resize()
+        }
+    }
+
+    init() {
+        let window = SpriteWindow(
+            contentRect: NSRect(origin: .zero, size: Sprite.box),
+            styleMask: .borderless, backing: .buffered, defer: false)
+
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false           // a window shadow would trace the
+                                           // alpha silhouette and read as grime
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        window.ignoresMouseEvents = false
+        window.isMovableByWindowBackground = false  // we drive the drag ourselves
+        window.contentView = spriteView
+
+        super.init(window: window)
+
+        spriteView.onClick = { [weak self] in self?.onClick?() }
+        resize()
+        restorePosition()
+        set(expression: "neutral")
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    // MARK: - Geometry
+
+    /// Where the top of her head is, in screen coordinates — the bubble anchor.
+    var headAnchor: NSPoint {
+        guard let f = window?.frame else { return .zero }
+        return NSPoint(x: f.midX, y: f.minY + Sprite.headFromBottom * scale)
+    }
+
+    private func resize() {
+        guard let window else { return }
+        let size = NSSize(width: Sprite.box.width * scale, height: Sprite.box.height * scale)
+        // Grow from the feet, not the top-left, so a resize does not lift her
+        // off the spot the user parked her on.
+        let origin = NSPoint(x: window.frame.midX - size.width / 2, y: window.frame.minY)
+        window.setFrame(NSRect(origin: origin, size: size), display: true)
+        spriteView.scale = scale
+        clampToScreen()
+    }
+
+    private func restorePosition() {
+        guard let window else { return }
+        let saved = UserDefaults.standard.string(forKey: "spriteOrigin")
+        if let saved, case let p = NSPointFromString(saved), p != .zero {
+            window.setFrameOrigin(p)
+            clampToScreen()
+        } else {
+            resetPosition()
+        }
+    }
+
+    func savePosition() {
+        guard let window else { return }
+        UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: "spriteOrigin")
+    }
+
+    /// Bottom-right of the main screen, a comfortable margin in.
+    func resetPosition() {
+        guard let window, let screen = NSScreen.main else { return }
+        let v = screen.visibleFrame
+        window.setFrameOrigin(NSPoint(x: v.maxX - window.frame.width - 40, y: v.minY + 20))
+        savePosition()
+    }
+
+    /// Keep her reachable — a display change or a resize must not strand her
+    /// somewhere the cursor cannot follow.
+    func clampToScreen() {
+        guard let window else { return }
+        let f = window.frame
+        let v = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        guard !v.isEmpty else { return }
+        let x = min(max(f.minX, v.minX - f.width / 3), v.maxX - f.width * 2 / 3)
+        let y = min(max(f.minY, v.minY), v.maxY - f.height)
+        if x != f.minX || y != f.minY { window.setFrameOrigin(NSPoint(x: x, y: y)) }
+    }
+
+    // MARK: - Expression
+
+    func set(expression: String) {
+        guard Sprite.file[expression] != nil else { return set(expression: "neutral") }
+        spriteView.play(expression: expression)
+    }
+
+    var isVisible: Bool { window?.isVisible ?? false }
+
+    func setVisible(_ visible: Bool) {
+        if visible { window?.orderFront(nil) } else { window?.orderOut(nil) }
+    }
+}
+
+// MARK: - Window
+
+/// Borderless windows refuse key status by default, which is what we want: the
+/// sprite must never steal focus from the chat's text field when clicked.
+private final class SpriteWindow: NSWindow {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+// MARK: - View
+
+private final class SpriteView: NSView {
+    var onClick: (() -> Void)?
+    var scale: CGFloat = 1 { didSet { layoutLayers() } }
+
+    private let shadowLayer = CAGradientLayer()
+    private let bodyLayer = CALayer()
+    private var expression = ""
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        // Required on macOS — without it CALayer.filters is silently ignored,
+        // and the sad / annoyed / blush colour shifts never appear.
+        layerUsesCoreImageFilters = true
+
+        // #body-shadow: radial-gradient(ellipse, rgba(0,0,0,0.5) 0%, transparent 70%)
+        shadowLayer.type = .radial
+        shadowLayer.colors = [NSColor(white: 0, alpha: 0.5).cgColor, NSColor.clear.cgColor]
+        shadowLayer.locations = [0, 0.7]
+        shadowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        shadowLayer.endPoint = CGPoint(x: 1, y: 1)
+
+        // `resizeAspect` is CSS `background-size: contain`, which is how the web
+        // app fits the emotion PNGs. The idle strip's cells share the box's 2:3
+        // aspect exactly, so the same gravity reproduces its `400% 100%` too.
+        bodyLayer.contentsGravity = .resizeAspect
+        // Nearest-neighbour in both directions, matching `image-rendering: pixelated`.
+        bodyLayer.magnificationFilter = .nearest
+        bodyLayer.minificationFilter = .nearest
+        bodyLayer.anchorPoint = CGPoint(x: 0.5, y: 0)  // CSS transform-origin: center bottom
+
+        layer?.addSublayer(shadowLayer)
+        layer?.addSublayer(bodyLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { false }
+
+    override func layout() {
+        super.layout()
+        layoutLayers()
+    }
+
+    private func layoutLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)  // never animate a resize or a move
+        bodyLayer.bounds = CGRect(origin: .zero, size: bounds.size)
+        bodyLayer.position = CGPoint(x: bounds.midX, y: 0)
+        shadowLayer.frame = CGRect(
+            x: bounds.midX - 80 * scale,
+            y: Sprite.feetFromBottom * scale - 6 * scale,
+            width: 160 * scale, height: 12 * scale)
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let s = window?.backingScaleFactor ?? 2
+        layer?.contentsScale = s
+        bodyLayer.contentsScale = s
+        shadowLayer.contentsScale = s
+    }
+
+    // MARK: Animation
+
+    func play(expression: String) {
+        let changed = expression != self.expression
+        self.expression = expression
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bodyLayer.contents = Sprite.image(expression)
+        bodyLayer.removeAllAnimations()
+
+        let reaction = Sprite.reaction(expression)
+        bodyLayer.filters = reaction?.filter ?? []
+
+        if expression == "neutral" {
+            bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 0.25, height: 1)
+            if !Sprite.reduceMotion {
+                bodyLayer.add(Sprite.idleAnimation(), forKey: "idle")
+            }
+        } else {
+            bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        }
+        CATransaction.commit()
+
+        // One-shot reactions fire on the change, not on every streamed chunk.
+        guard changed, !Sprite.reduceMotion, let reaction, expression != "neutral" else { return }
+
+        let a = CAKeyframeAnimation(keyPath: "transform")
+        a.values = reaction.frames.map { NSValue(caTransform3D: $0.transform(scale: scale)) }
+        a.keyTimes = reaction.frames.map { NSNumber(value: $0.t) }
+        a.duration = reaction.duration
+        a.timingFunction = CAMediaTimingFunction(name: reaction.timing)
+        bodyLayer.add(a, forKey: "reaction")
+
+        if reaction.jumps {
+            shadowLayer.add(
+                Sprite.shadowAnimation(duration: reaction.duration, timing: reaction.timing),
+                forKey: "shadow")
+        }
+    }
+
+    // MARK: Mouse
+    //
+    // ponytail: no hit-test code here. AppKit already passes clicks over a
+    // non-opaque window's fully transparent pixels through to whatever is
+    // behind, so the sprite's silhouette *is* the hit region for free — as long
+    // as nothing in this view paints an opaque background. If that ever stops
+    // holding, the fallback is a global NSEvent.mouseMoved monitor toggling
+    // window.ignoresMouseEvents against the alpha at the cursor.
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        let before = window.frame.origin
+        // Runs its own event loop until mouse-up, with the OS's drag semantics
+        // (snapping, multi-display handoff). Whether she actually moved is then
+        // the click-vs-drag answer — no threshold to hand-tune.
+        window.performDrag(with: event)
+
+        let moved = hypot(window.frame.origin.x - before.x, window.frame.origin.y - before.y)
+        if moved < 3 {
+            onClick?()
+        } else {
+            (window.windowController as? SpriteWindowController)?.savePosition()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu else { return super.rightMouseDown(with: event) }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+}

@@ -956,6 +956,18 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   background: linear-gradient(180deg, #c0f0ff, var(--text-cyan));
 }
 
+.settings-status {
+  font-size: 7px;
+  line-height: 1.8;
+  letter-spacing: 1px;
+  color: var(--text-dim);
+  word-break: break-word;
+  min-height: 12px;
+}
+.settings-status:empty { display: none; }
+.settings-status.ok  { color: var(--text-cyan); }
+.settings-status.err { color: #ff8080; }
+
 .settings-actions { display: flex; gap: 8px; padding-top: 4px; }
 .settings-actions .ff-btn { flex: 1; }
 
@@ -1025,7 +1037,6 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 }
 
 /* Emotion backgrounds */
-#body-sprite.body-neutral    { background-image: url('body_sprites/neutral.png'); }
 #body-sprite.body-happy      { background-image: url('body_sprites/happy.png'); }
 #body-sprite.body-sad        { background-image: url('body_sprites/sad.png'); }
 #body-sprite.body-surprised  { background-image: url('body_sprites/surprised.png'); }
@@ -1034,7 +1045,44 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 #body-sprite.body-excited    { background-image: url('body_sprites/excited.png'); }
 #body-sprite.body-flustered  { background-image: url('body_sprites/flustered.png'); }
 
-/* Neutral & thinking — static (no idle animation) */
+/* Neutral — idle animation while waiting for input.
+   idle_strip.png is 4 cells wide: open | shut | gaze-left | gaze-right.
+   Every cell shares one identical body; only the eyes differ, so nothing but
+   the eyes can move. Rebuild it with: python3 tools_build_idle.py
+   step-end holds each keyframe, so the eyes cut between frames instead of
+   sliding — background-position is interpolatable and would otherwise scroll. */
+#body-sprite.body-neutral {
+  background-image: url('body_sprites/idle_strip.png');
+  background-size: 400% 100%;      /* 4 cells, each exactly 256x384 */
+  background-position: 0 bottom;   /* frame 0; the base rule's `center` would
+                                      splice two half-cells when not animating */
+  animation: hermesIdle 8s step-end infinite;
+}
+
+/* Offsets are exact pixels, NOT percentages. The strip is downscaled to fit
+   (1184px of source into 1024px), so with image-rendering:pixelated the frame
+   offset decides which source pixel each screen pixel samples. 33.333% of the
+   768px span is -255.9974px — that 0.0026px error re-rounds ~438 body pixels
+   and the whole body appears to shudder on that frame. Exact multiples of the
+   256px cell width sample identically, at any browser zoom. */
+@keyframes hermesIdle {
+  0%     { background-position-x: 0px; }         /* open — long hold */
+  32.5%  { background-position-x: -256px; }    /* blink */
+  34%    { background-position-x: 0px; }
+  52.5%  { background-position-x: -512px; }    /* glance left */
+  62.5%  { background-position-x: -256px; }    /* blink mid-glance */
+  64%    { background-position-x: -768px; }    /* glance right */
+  73.75% { background-position-x: 0px; }         /* back to front */
+  95%    { background-position-x: -256px; }    /* blink */
+  96.5%  { background-position-x: 0px; }
+}
+
+/* Someone who asked for less motion gets a still portrait. */
+@media (prefers-reduced-motion: reduce) {
+  #body-sprite.body-neutral { animation: none; }
+}
+
+/* Thinking — static */
 
 /* Happy bounce */
 @keyframes bodyBounce {
@@ -1165,3 +1213,28 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   }
   .ctx-meter { width: 48px; }
 }
+
+/* ═══════════════════════════════════════════════════════════
+   WIDGET MODE — body.widget, set by app.js when loaded as ?widget=1
+   The macOS widget hosts the sprite as a native NSWindow, so the chat
+   window drops both sprite frames and fills its (small, fixed) window
+   edge to edge instead of centring a 920px shell on a desktop backdrop.
+   ═══════════════════════════════════════════════════════════ */
+body.widget #portrait-frame,
+body.widget #body-sprite-frame { display: none; }
+
+body.widget #stage  { padding: 0; background: var(--panel-deep); }
+body.widget #app    { width: 100%; height: 100%; padding: 6px; }
+body.widget #messages { padding: 12px 12px 14px 20px; }
+
+/* The header's portrait sibling is gone; let it use the full width. */
+body.widget #top-row { display: block; }
+body.widget #header  { width: 100%; }
+
+/* The vignette reads as depth on a full screen and as grime in a 440px
+   window — and it sits over the whole page at z-index 8000. */
+body.widget::after { display: none; }
+
+/* The hint fits one line at 920px and wraps at 460. Tighten rather than cut —
+   the slash commands are the least discoverable thing in the UI. */
+body.widget .cmd-hint { letter-spacing: 0; font-size: 6px; }

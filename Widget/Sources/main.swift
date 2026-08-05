@@ -1,0 +1,221 @@
+import AppKit
+import ServiceManagement
+
+/// Menu items whose title or checkmark is recomputed on open — looked up by tag
+/// rather than by title, since the title is one of the things that changes.
+private enum Tag {
+    static let chat = 1, sprite = 2, size = 3, login = 4
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var proxy: ProxyProcess?
+    private var sprite: SpriteWindowController?
+    private var chat: ChatWindowController?
+    private let bubble = BubbleWindowController()
+    private var push: PushClient?
+    private var statusItem: NSStatusItem?
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        let proxy: ProxyProcess
+        do {
+            proxy = try ProxyProcess()
+        } catch {
+            fatal(error.localizedDescription)
+            return
+        }
+        self.proxy = proxy
+
+        let sprite = SpriteWindowController()
+        let chat = ChatWindowController(url: proxy.url)
+        self.sprite = sprite
+        self.chat = chat
+
+        // Clicking her toggles the chat. If she is mid-bubble, the click is
+        // answering the bubble — dismiss it rather than leaving it hanging over
+        // a conversation the user is now reading.
+        sprite.onClick = { [weak self] in self?.toggleChat() }
+        bubble.onClick = { [weak self] in self?.showChat() }
+
+        chat.onExpression = { [weak sprite] in sprite?.set(expression: $0) }
+        chat.onReply = { [weak self] in self?.messageArrived() }
+
+        // Unprompted messages are held open here rather than in the page — see
+        // PushClient for why the page cannot be trusted to be awake for them.
+        push = PushClient(url: proxy.pushURL) { [weak self] text in
+            self?.chat?.deliverPush(text)
+            self?.messageArrived()
+        }
+
+        buildStatusItem(sprite: sprite)
+        sprite.showWindow(nil)
+
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    func applicationWillTerminate(_ note: Notification) {
+        sprite?.savePosition()
+        push?.stop()
+        proxy?.stop()
+    }
+
+    // MARK: - Chat
+
+    private func toggleChat() {
+        bubble.hide()
+        guard let chat, let frame = sprite?.window?.frame else { return }
+        chat.toggle(besideSprite: frame)
+    }
+
+    private func showChat() {
+        bubble.hide()
+        guard let chat, let frame = sprite?.window?.frame else { return }
+        chat.show(besideSprite: frame)
+    }
+
+    /// The whole point of the bubble: she got something to say while the chat
+    /// was not on screen. If it is already open, the message is already visible.
+    private func messageArrived() {
+        guard let chat, !chat.isShown, let sprite, sprite.isVisible else { return }
+        bubble.show(at: sprite.headAnchor)
+    }
+
+    @objc private func screensChanged() {
+        sprite?.clampToScreen()
+        bubble.hide()
+    }
+
+    // MARK: - Menu bar
+
+    private func buildStatusItem(sprite: SpriteWindowController) {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let url = Bundle.main.url(forResource: "menubar", withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            image.isTemplate = true  // correct in light, dark and Menu Bar 2 spacing
+            image.size = NSSize(width: 18, height: 18)
+            item.button?.image = image
+        } else {
+            item.button?.title = "H"
+        }
+        item.button?.toolTip = "Hermes"
+
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.addItem(withTitle: "Show Chat", action: #selector(menuToggleChat), keyEquivalent: "").tag = Tag.chat
+        menu.addItem(withTitle: "Show Sprite", action: #selector(menuToggleSprite), keyEquivalent: "").tag = Tag.sprite
+        menu.addItem(.separator())
+
+        let sizes = NSMenu()
+        for (title, value) in [("Small", 0.55), ("Medium", 0.75), ("Large", 1.0)] {
+            let entry = NSMenuItem(title: title, action: #selector(menuSetSize), keyEquivalent: "")
+            entry.representedObject = value
+            sizes.addItem(entry)
+        }
+        let sizeItem = NSMenuItem(title: "Sprite Size", action: nil, keyEquivalent: "")
+        sizeItem.submenu = sizes
+        sizeItem.tag = Tag.size
+        menu.addItem(sizeItem)
+        menu.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
+        menu.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
+        menu.addItem(withTitle: "Launch at Login",
+                     action: #selector(menuToggleLogin), keyEquivalent: "").tag = Tag.login
+
+        for entry in menu.items where entry.action != nil { entry.target = self }
+        for entry in sizes.items { entry.target = self }
+
+        // Quit is added after the retargeting loop on purpose: `terminate:` is
+        // NSApplication's, and pointing it at this delegate — which does not
+        // respond to it — is enough for AppKit to grey the item out.
+        menu.addItem(.separator())
+        let quit = menu.addItem(withTitle: "Quit Hermes",
+                                action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+
+        item.menu = menu
+        statusItem = item
+        sprite.contextMenu = menu  // right-clicking her gets the same menu
+    }
+
+    @objc private func menuToggleChat() { toggleChat() }
+
+    @objc private func menuToggleSprite() {
+        guard let sprite else { return }
+        sprite.setVisible(!sprite.isVisible)
+        if !sprite.isVisible { bubble.hide() }
+    }
+
+    @objc private func menuSetSize(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? Double else { return }
+        sprite?.scale = CGFloat(value)
+        sprite?.savePosition()
+        bubble.hide()
+    }
+
+    @objc private func menuResetPosition() {
+        sprite?.resetPosition()
+        bubble.hide()
+    }
+
+    @objc private func menuReload() { chat?.reload() }
+
+    @objc private func menuOpenInBrowser() {
+        guard let url = proxy?.url else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func menuToggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+        } catch {
+            // Unsigned builds can be refused here. Say so rather than silently
+            // leaving the checkmark wrong.
+            let alert = NSAlert()
+            alert.messageText = "Could not change the login item"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    private func fatal(_ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Hermes could not start"
+        alert.informativeText = message
+        alert.runModal()
+        NSApp.terminate(nil)
+    }
+}
+
+// Menu titles and checkmarks are computed when the menu opens — they track
+// state that changes from three different places.
+extension AppDelegate: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.item(withTag: Tag.chat)?.title = (chat?.isShown ?? false) ? "Hide Chat" : "Show Chat"
+        menu.item(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
+        menu.item(withTag: Tag.login)?.state =
+            SMAppService.mainApp.status == .enabled ? .on : .off
+
+        if let sizes = menu.item(withTag: Tag.size)?.submenu {
+            for entry in sizes.items {
+                let value = entry.representedObject as? Double ?? 0
+                entry.state = abs(value - Double(sprite?.scale ?? 0)) < 0.001 ? .on : .off
+            }
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+// Menu bar only, no Dock icon. LSUIElement in Info.plist says the same thing;
+// this makes an un-bundled binary behave the same way when testing.
+app.setActivationPolicy(.accessory)
+app.run()
