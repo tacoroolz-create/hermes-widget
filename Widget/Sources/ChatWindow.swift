@@ -12,9 +12,9 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     /// An expression arrived from the page's `detectExpression()` scan.
     var onExpression: ((String) -> Void)?
     /// The agent finished saying something. The host decides whether that is
-    /// worth a speech bubble — the page cannot see whether it is on screen. The
-    /// text is not passed on: the bubble only ever says "Hey".
-    var onReply: (() -> Void)?
+    /// worth a speech bubble — the page cannot see whether it is on screen — and
+    /// whether to read it out loud.
+    var onReply: ((String) -> Void)?
 
     private let web: WKWebView
     private var retries = 0
@@ -90,6 +90,23 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
         web.evaluateJavaScript("window.hermesPush && window.hermesPush(\(literal)[0])")
     }
 
+    /// Say something as the user. Typed into the real input and submitted, so
+    /// slash commands, history, streaming and the expression scan all behave
+    /// exactly as they do from the keyboard.
+    func send(_ text: String) {
+        guard let json = try? JSONSerialization.data(withJSONObject: [text]),
+              let literal = String(data: json, encoding: .utf8) else { return }
+        web.evaluateJavaScript("""
+          (function (t) {
+            const input = document.getElementById('input');
+            const form = document.getElementById('input-form');
+            if (!input || !form) return;
+            input.value = t;
+            form.requestSubmit();
+          })(\(literal)[0])
+        """)
+    }
+
     // MARK: - Visibility
 
     var isShown: Bool { window?.isVisible ?? false }
@@ -134,7 +151,7 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
             onExpression?(expr)
         }
         switch payload["event"] as? String {
-        case "reply": onReply?()
+        case "reply": onReply?(payload["text"] as? String ?? "")
         case "error": NSLog("chat page error: %@", payload["text"] as? String ?? "")
         default: break
         }

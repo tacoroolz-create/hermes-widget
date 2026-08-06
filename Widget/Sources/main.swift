@@ -4,7 +4,7 @@ import ServiceManagement
 /// Menu items whose title or checkmark is recomputed on open — looked up by tag
 /// rather than by title, since the title is one of the things that changes.
 private enum Tag {
-    static let chat = 1, sprite = 2, size = 3, login = 4
+    static let chat = 1, sprite = 2, size = 3, login = 4, voice = 5, voices = 6
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var chat: ChatWindowController?
     private let bubble = BubbleWindowController()
     private var push: PushClient?
+    /// Lazy so the microphone is not touched before the app is up — creating it
+    /// resumes listening if voice mode was left on.
+    private lazy var voice = Voice()
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -37,13 +40,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubble.onClick = { [weak self] in self?.showChat() }
 
         chat.onExpression = { [weak sprite] in sprite?.set(expression: $0) }
-        chat.onReply = { [weak self] in self?.messageArrived() }
+        chat.onReply = { [weak self] text in
+            self?.voice.speak(text)
+            self?.messageArrived()
+        }
 
         // Unprompted messages are held open here rather than in the page — see
         // PushClient for why the page cannot be trusted to be awake for them.
         push = PushClient(url: proxy.pushURL) { [weak self] text in
             self?.chat?.deliverPush(text)
+            self?.voice.speak(text)
             self?.messageArrived()
+        }
+
+        voice.onCommand = { [weak self] text in
+            // Showing the chat is not politeness. WebKit suspends a page whose
+            // window has never been on screen (see PushClient), and a suspended
+            // page would queue the message instead of sending it.
+            self?.showChat()
+            self?.chat?.send(text)
         }
 
         buildStatusItem(sprite: sprite)
@@ -57,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ note: Notification) {
         sprite?.savePosition()
         push?.stop()
+        voice.stop()
         proxy?.stop()
     }
 
@@ -118,6 +134,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(sizeItem)
         menu.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
         menu.addItem(.separator())
+
+        menu.addItem(withTitle: "Voice Chat (\"Hey Hermes\")",
+                     action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
+        let voices = NSMenu()
+        let systemDefault = NSMenuItem(title: "System Default", action: #selector(menuSetVoice),
+                                       keyEquivalent: "")
+        systemDefault.representedObject = ""
+        voices.addItem(systemDefault)
+        voices.addItem(.separator())
+        for entry in Voice.voices {
+            let item = NSMenuItem(title: entry.name, action: #selector(menuSetVoice), keyEquivalent: "")
+            item.representedObject = entry.identifier
+            voices.addItem(item)
+        }
+        let voiceItem = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
+        voiceItem.submenu = voices
+        voiceItem.tag = Tag.voices
+        menu.addItem(voiceItem)
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
         menu.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
         menu.addItem(withTitle: "Launch at Login",
@@ -125,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         for entry in menu.items where entry.action != nil { entry.target = self }
         for entry in sizes.items { entry.target = self }
+        for entry in voices.items where entry.action != nil { entry.target = self }
 
         // Quit is added after the retargeting loop on purpose: `terminate:` is
         // NSApplication's, and pointing it at this delegate — which does not
@@ -157,6 +193,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuResetPosition() {
         sprite?.resetPosition()
         bubble.hide()
+    }
+
+    @objc private func menuToggleVoice() { voice.enabled.toggle() }
+
+    @objc private func menuSetVoice(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        voice.voiceIdentifier = id
+        voice.speak("Hey. This is how I sound.", force: true)
     }
 
     @objc private func menuReload() { chat?.reload() }
@@ -202,6 +246,13 @@ extension AppDelegate: NSMenuDelegate {
         menu.item(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
         menu.item(withTag: Tag.login)?.state =
             SMAppService.mainApp.status == .enabled ? .on : .off
+
+        menu.item(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
+        if let voices = menu.item(withTag: Tag.voices)?.submenu {
+            for entry in voices.items {
+                entry.state = (entry.representedObject as? String) == voice.voiceIdentifier ? .on : .off
+            }
+        }
 
         if let sizes = menu.item(withTag: Tag.size)?.submenu {
             for entry in sizes.items {

@@ -65,6 +65,7 @@ files, which have no widget mode in them).
 | `Widget/Sources/BubbleWindow.swift` | The "Hey" bubble |
 | `Widget/Sources/PushClient.swift` | The always-awake `/api/push` listener |
 | `Widget/Sources/ProxyProcess.swift` | Spawning and reaping `serve.py` |
+| `Widget/Sources/Voice.swift` | "Hey Hermes", and reading her replies out loud |
 
 ---
 
@@ -89,6 +90,45 @@ This is the answer to handoff §7 Q1 — rather than blocking on how Hermes
 originates an unprompted message, the widget exposes a channel that any hook,
 cron job or `curl` can drive. Wiring Hermes into it is a one-line integration on
 the Hermes side, not a project.
+
+---
+
+## Voice
+
+**Voice Chat** in the menu turns it on (off by default, remembered across
+launches). Say "Hey Hermes", then the message; about a second and a half of
+silence ends it. The reply is spoken back. **Voice ▸** picks from the macOS
+voices installed for your locale and previews each one as you choose it.
+
+Both halves are the system's: `Speech` for recognition, `AVSpeechSynthesizer`
+for playback. No key, no service, no dependency.
+
+Recognition is **on-device only** — `requiresOnDeviceRecognition = true`, and
+voice mode refuses to start rather than fall back. A wake word means a
+microphone open all day; the server recogniser would mean streaming the room to
+Apple all day, and it cuts a task off after about a minute anyway. If the model
+is not installed for your language, add it under System Settings ▸ Keyboard ▸
+Dictation.
+
+Two things worth knowing:
+
+- **A spoken command opens the chat window.** Not politeness — WebKit suspends a
+  page whose window has never been on screen, so a hidden page would queue the
+  message instead of sending it. Same constraint that moved push into
+  `PushClient`.
+- **The microphone is deaf while she talks**, otherwise she transcribes her own
+  reply and answers herself. The recognition task is restarted when she stops.
+
+Speech goes in as if typed: `send()` fills `#input` and calls `requestSubmit()`,
+so slash commands, history, streaming and the expression scan all behave exactly
+as they do from the keyboard.
+
+The wake-word parser and the markdown-to-speech strip are pure functions with a
+check next to them:
+
+```bash
+swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Tests/main.swift && build/voice_test
+```
 
 ---
 

@@ -27,6 +27,13 @@
 	<key>LSUIElement</key>
 	<true/>
 
+	<!-- Voice chat. Both are only ever asked for when Voice Chat is switched
+	     on from the menu, and recognition is on-device only. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Hermes listens for "Hey Hermes" so you can talk to her.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Speech is transcribed on this Mac to hear "Hey Hermes" and what you say next.</string>
+
 	<!-- The chat is served by serve.py over plain HTTP on the loopback
 	     interface. Nothing else is exempted. -->
 	<key>NSAppTransportSecurity</key>
