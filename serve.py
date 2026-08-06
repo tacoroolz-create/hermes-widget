@@ -30,6 +30,62 @@ PORT = int(os.environ.get("HERMES_SKIN_PORT", "8766"))
 UPSTREAM = os.environ.get("HERMES_API_URL", "http://127.0.0.1:8642").rstrip("/")
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
 
+# ── Backend selection ─────────────────────────────────────────────────────────
+#
+# "hermes" is the default and its code path below is exactly what it was before
+# Claude Code existed as an option. Switching is runtime, not launch-time, so
+# flipping backends does not cost a restart or a lost conversation.
+BACKENDS = ("hermes", "claude")
+BACKEND = os.environ.get("HERMES_BACKEND", "hermes").strip().lower()
+if BACKEND not in BACKENDS:
+    BACKEND = "hermes"
+
+# Where the Claude Code process is allowed to work. Pinned rather than inherited:
+# the widget is launched from Finder, so an inherited cwd would be arbitrary,
+# and this backend runs with permissions that make "arbitrary" the wrong answer.
+CLAUDE_CWD = os.environ.get("HERMES_CLAUDE_CWD", str(ROOT))
+CLAUDE_PERMISSION_MODE = os.environ.get("HERMES_CLAUDE_PERMISSION_MODE", "bypassPermissions")
+CLAUDE_MODEL_LABEL = "claude-code"
+
+_backend_lock = threading.Lock()
+_claude_proc = None  # lazily created; a hermes-only session never spawns one
+
+
+def get_backend() -> str:
+    with _backend_lock:
+        return BACKEND
+
+
+def set_backend(name: str) -> bool:
+    """Switch backends. Returns False for an unknown name."""
+    global BACKEND
+    name = (name or "").strip().lower()
+    if name not in BACKENDS:
+        return False
+    with _backend_lock:
+        BACKEND = name
+    return True
+
+
+def claude_process():
+    """The one long-lived CLI process, created on first use."""
+    global _claude_proc
+    with _backend_lock:
+        if _claude_proc is None:
+            from claude_backend import ClaudeProcess
+            _claude_proc = ClaudeProcess(
+                cwd=CLAUDE_CWD, permission_mode=CLAUDE_PERMISSION_MODE
+            )
+        return _claude_proc
+
+
+def stop_claude() -> None:
+    global _claude_proc
+    with _backend_lock:
+        proc, _claude_proc = _claude_proc, None
+    if proc is not None:
+        proc.stop()
+
 
 def load_api_key() -> str:
     env_key = os.environ.get("API_SERVER_KEY", "").strip()
@@ -222,18 +278,26 @@ class SkinHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/api/skin-config":
-            models = get_available_models()
+            active = get_backend()
+            if active == "claude":
+                models = [CLAUDE_MODEL_LABEL]
+                model = CLAUDE_MODEL_LABEL
+            else:
+                models = get_available_models()
+                model = "hermes-agent"
             self._send_json(
                 200,
                 {
                     "endpoint": "/v1",
-                    "model": "hermes-agent",
+                    "model": model,
                     "contextLength": CONTEXT_LENGTH,
                     "upstream": UPSTREAM,
                     "proxyAuth": bool(API_KEY),
                     "hasKey": bool(API_KEY),
                     "profile": ACTIVE_PROFILE,
                     "availableModels": models,
+                    "backend": active,
+                    "backends": list(BACKENDS),
                 },
             )
             return
@@ -251,15 +315,45 @@ class SkinHandler(SimpleHTTPRequestHandler):
         if path == "/api/push":
             self._push_stream()
             return
+        if path == "/api/backend":
+            self._send_json(200, self._backend_state())
+            return
         if path.startswith("/v1/"):
             self._proxy()
             return
         super().do_GET()
 
+    def _backend_state(self) -> dict:
+        active = get_backend()
+        return {
+            "backend": active,
+            "available": list(BACKENDS),
+            "cwd": CLAUDE_CWD if active == "claude" else None,
+            "permissionMode": CLAUDE_PERMISSION_MODE if active == "claude" else None,
+            "model": CLAUDE_MODEL_LABEL if active == "claude" else "hermes-agent",
+        }
+
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path.startswith("/v1/"):
             self._proxy()
+            return
+        if path == "/api/backend":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            try:
+                want = json.loads(raw).get("backend", "") if raw.lstrip().startswith("{") else raw
+            except (json.JSONDecodeError, AttributeError):
+                want = raw
+            if not set_backend(str(want)):
+                self._send_json(400, {"ok": False, "detail": f"unknown backend: {want!r}",
+                                      "available": list(BACKENDS)})
+                return
+            # Leaving the claude backend releases the CLI process; it comes back
+            # with --resume and its history intact if we switch back.
+            if get_backend() != "claude":
+                stop_claude()
+            self._send_json(200, {"ok": True, **self._backend_state()})
             return
         if path == "/api/push":
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -339,10 +433,80 @@ class SkinHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
+    def _claude_completions(self) -> None:
+        """Answer /v1/chat/completions from the Claude Code CLI.
+
+        Only the last user message is forwarded. The CLI owns the transcript —
+        replaying the page's whole history every turn would duplicate it into a
+        session that already remembers.
+        """
+        from claude_backend import SSE_DONE, StreamTranslator, sse
+
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        except json.JSONDecodeError:
+            self._send_json(400, {"error": {"message": "bad JSON", "type": "invalid_request"}})
+            return
+
+        messages = body.get("messages") or []
+        text = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                content = m.get("content")
+                # Content can be a string or the array form; both reach here.
+                if isinstance(content, list):
+                    text = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+                else:
+                    text = str(content or "")
+                break
+        if not text.strip():
+            self._send_json(400, {"error": {"message": "no user message", "type": "invalid_request"}})
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        translator = StreamTranslator(CLAUDE_MODEL_LABEL)
+        try:
+            for event in claude_process().ask(text):
+                for chunk in translator.feed(event):
+                    self.wfile.write(sse(chunk))
+                    self.wfile.flush()
+            self.wfile.write(SSE_DONE)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # page navigated away mid-stream
+        except Exception as e:  # noqa: BLE001
+            # Already committed to a 200 and an SSE body, so the error has to
+            # arrive as content or the chat just stops with no explanation.
+            try:
+                self.wfile.write(sse({
+                    "id": translator.id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": CLAUDE_MODEL_LABEL,
+                    "choices": [{"index": 0, "delta": {"content": f"\n\n⚠ Claude Code backend: {e}"},
+                                 "finish_reason": "stop"}],
+                }))
+                self.wfile.write(SSE_DONE)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
     def _proxy(self) -> None:
         path = self.path  # keep query string
         if not path.startswith("/v1"):
             self.send_error(404, "Not Found")
+            return
+
+        # The only fork in the road. Everything past this point is the original
+        # Hermes proxy, unchanged — if the backend is hermes, this line is the
+        # entire cost of the feature.
+        if get_backend() == "claude" and path.split("?", 1)[0] == "/v1/chat/completions":
+            self._claude_completions()
             return
 
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -466,6 +630,8 @@ def main() -> int:
         print("WARNING: No API_SERVER_KEY found — proxy cannot authenticate to Hermes.", file=sys.stderr)
         print("Set API_SERVER_KEY in ~/.hermes/.env or the environment.", file=sys.stderr)
 
+    print(f"Backend: {get_backend()}" + (f"  (cwd {CLAUDE_CWD}, {CLAUDE_PERMISSION_MODE})"
+                                         if get_backend() == "claude" else ""))
     ok, detail = probe_upstream()
     print(f"Hermes upstream: {UPSTREAM}  ({'OK' if ok else 'UNREACHABLE'} — {detail})")
     print(f"Context length default: {CONTEXT_LENGTH}")
@@ -486,6 +652,9 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\nStopping…")
     finally:
+        # The CLI is a child process; leaving it running would orphan a session
+        # holding this working directory. Harmless no-op on the hermes backend.
+        stop_claude()
         httpd.server_close()
     return 0
 
