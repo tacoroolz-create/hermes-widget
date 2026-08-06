@@ -5,6 +5,41 @@ import ServiceManagement
 /// rather than by title, since the title is one of the things that changes.
 private enum Tag {
     static let chat = 1, sprite = 2, size = 3, login = 4, voice = 5, voices = 6
+    static let backends = 7
+}
+
+/// Which agent answers. serve.py owns the live value; this is only the seed it
+/// is launched with and the memory of what was picked last.
+enum Backend {
+    static let all = [("Hermes Agent", "hermes"), ("Claude Code", "claude")]
+
+    static var saved: String {
+        get { UserDefaults.standard.string(forKey: "backend") ?? "hermes" }
+        set { UserDefaults.standard.set(newValue, forKey: "backend") }
+    }
+
+    /// Switch via the proxy, not by setting a local flag.
+    ///
+    /// The chat window's `/backend` command posts to this same endpoint. One
+    /// mechanism with two front doors — a menu that flipped its own state
+    /// instead would be a second source of truth, and the two would disagree
+    /// the first time either was used alone.
+    static func select(_ name: String, proxy: ProxyProcess?, then done: @escaping (Bool) -> Void) {
+        guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/backend")
+        else { done(false); return }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["backend": name])
+
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let ok = (200..<300).contains(code)
+            if ok { saved = name }
+            DispatchQueue.main.async { done(ok) }
+        }.resume()
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -135,6 +170,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
         menu.addItem(.separator())
 
+        let backends = NSMenu()
+        for (title, value) in Backend.all {
+            let entry = NSMenuItem(title: title, action: #selector(menuSetBackend), keyEquivalent: "")
+            entry.representedObject = value
+            backends.addItem(entry)
+        }
+        let backendItem = NSMenuItem(title: "Backend", action: nil, keyEquivalent: "")
+        backendItem.submenu = backends
+        backendItem.tag = Tag.backends
+        menu.addItem(backendItem)
+        menu.addItem(.separator())
+
         menu.addItem(withTitle: "Voice Chat (\"Hey Hermes\")",
                      action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
         let voices = NSMenu()
@@ -161,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for entry in menu.items where entry.action != nil { entry.target = self }
         for entry in sizes.items { entry.target = self }
         for entry in voices.items where entry.action != nil { entry.target = self }
+        for entry in backends.items { entry.target = self }
 
         // Quit is added after the retargeting loop on purpose: `terminate:` is
         // NSApplication's, and pointing it at this delegate — which does not
@@ -193,6 +241,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuResetPosition() {
         sprite?.resetPosition()
         bubble.hide()
+    }
+
+    @objc private func menuSetBackend(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, name != Backend.saved else { return }
+        Backend.select(name, proxy: proxy) { [weak self] ok in
+            guard ok else { return }
+            // The page caches which backend is answering and holds a transcript
+            // belonging to it. Reloading re-reads both rather than leaving one
+            // agent's conversation on screen under the other's name.
+            self?.chat?.reload()
+        }
     }
 
     @objc private func menuToggleVoice() { voice.enabled.toggle() }
@@ -246,6 +305,12 @@ extension AppDelegate: NSMenuDelegate {
         menu.item(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
         menu.item(withTag: Tag.login)?.state =
             SMAppService.mainApp.status == .enabled ? .on : .off
+
+        if let backends = menu.item(withTag: Tag.backends)?.submenu {
+            for entry in backends.items {
+                entry.state = (entry.representedObject as? String) == Backend.saved ? .on : .off
+            }
+        }
 
         menu.item(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
         if let voices = menu.item(withTag: Tag.voices)?.submenu {

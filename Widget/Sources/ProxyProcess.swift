@@ -39,6 +39,9 @@ final class ProxyProcess {
         // serve.py exits when this pid does, so a crash here cannot leave an
         // orphaned server holding a port and a Hermes API key.
         env["HERMES_SKIN_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        // Which agent answers, remembered from last launch. serve.py owns the
+        // live value once running; this only decides where it starts.
+        env["HERMES_BACKEND"] = Backend.saved
 
         process.executableURL = python
         process.arguments = [script.path]
