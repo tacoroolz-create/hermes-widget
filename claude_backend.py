@@ -231,6 +231,13 @@ class ClaudeProcess:
         return args
 
     def start(self) -> None:
+        # Reap whatever is already running first. An earlier version swapped
+        # self._proc without stopping the old one, so a failed stdin write —
+        # which respawns — orphaned a live agent that nothing held a handle to
+        # any more. It survived quitting the widget, still running with
+        # permission checks bypassed against the working directory.
+        self.stop()
+
         binary = find_claude()
         if not binary:
             raise FileNotFoundError(

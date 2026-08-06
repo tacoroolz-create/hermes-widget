@@ -56,6 +56,9 @@ function toSprite(payload) {
 let cfg = loadConfig();
 let history = [];
 let streaming = false;
+// The in-flight completion, so clearing or switching backends can cancel it
+// rather than being refused until it finishes.
+let inflight = null;
 let sessionId = localStorage.getItem('hermes-session-id') || '';
 let lastTokens = { prompt: 0, completion: 0, total: 0 };
 
@@ -464,8 +467,9 @@ async function send(userText) {
   let toolAccum = {};
 
   try {
+    inflight = new AbortController();
     const res = await fetch(`${apiBase()}/chat/completions`, {
-      method: 'POST', headers, body: JSON.stringify(body),
+      method: 'POST', headers, body: JSON.stringify(body), signal: inflight.signal,
     });
 
     if (!res.ok) {
@@ -531,6 +535,15 @@ async function send(userText) {
   } catch (err) {
     bodyEl.closest('.msg')?.remove();
     history.pop();
+    // An abort is the user cancelling — clearing, or switching backends. That
+    // is not an error and should not put her in a sad face about it.
+    if (err.name === 'AbortError') {
+      setActivity(null);
+      setStatus('STANDBY', 'ready');
+      setStreaming(false);
+      setInputDisabled(false);
+      return;
+    }
     appendError(err.message);
     setActivity(null);
     setStatus('ERROR', 'error');
@@ -732,6 +745,10 @@ function commandAvailable(cmd) {
 }
 
 function cmdClear() {
+  // Cancel anything still streaming before emptying the page under it.
+  // Without this the in-flight reply keeps writing into a detached node and
+  // then pushes its turn onto a history that was just cleared.
+  if (inflight) { inflight.abort(); inflight = null; }
   history = [];
   lastTokens = { prompt: 0, completion: 0, total: 0 };
   sessionId = '';
@@ -876,6 +893,7 @@ async function cmdBackend(args) {
     // on disk. Carrying this window's history across would narrate one agent's
     // replies to the other as if it had said them.
     cmdClear();
+    syncCommandHint();  // which commands exist just changed
     appendSystemMsg(`◆ Backend: ${previous} → ${d.backend}`);
     if (d.backend === 'claude') {
       appendSystemMsg(`◆ Working in ${d.cwd} (${d.permissionMode}).`);
@@ -906,15 +924,10 @@ async function handleSlashCommand(input) {
   // which is how Claude Code's own commands (/compact, /cost) keep working.
   if (!cmd) return false;
 
-  // Every command here either clears the transcript or changes who is
-  // answering. Doing that to a reply still streaming into the page leaves the
-  // in-flight response writing into a detached node and pushing its turn onto
-  // a history that was just emptied.
-  if (streaming) {
-    appendSystemMsg('◆ She is still answering. Wait for the reply to finish.');
-    return true;
-  }
-
+  // Commands are not blocked while she is answering. Blocking them shut the
+  // chat-window route to /backend at exactly the moment someone wants it —
+  // mid-reply — which is what the whole lifecycle fix was for. The ones that
+  // disturb a live reply cancel it first (see cmdClear); the rest are reads.
   if (!commandAvailable(cmd)) {
     appendSystemMsg(`◆ /${cmd.name} is not available on the ${activeBackend} backend.`);
     return true;

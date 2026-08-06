@@ -28,11 +28,17 @@ enum Backend {
         guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/backend")
         else { done(saved); return }
 
+        let issuedAt = generation
         URLSession.shared.dataTask(with: url) { data, _, _ in
             let live = data
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 .flatMap { $0["backend"] as? String }
             DispatchQueue.main.async {
+                // Somebody switched while this was in flight, so what came back
+                // describes the world before that. Reporting it would tick the
+                // wrong item and, worse, persist the backend the widget starts
+                // in next launch.
+                guard issuedAt == generation else { done(saved); return }
                 if let live { saved = live }
                 done(live ?? saved)
             }
@@ -45,9 +51,10 @@ enum Backend {
     /// mechanism with two front doors — a menu that flipped its own state
     /// instead would be a second source of truth, and the two would disagree
     /// the first time either was used alone.
-    static func select(_ name: String, proxy: ProxyProcess?, then done: @escaping (Bool) -> Void) {
+    static func select(_ name: String, proxy: ProxyProcess?,
+                       then done: @escaping (_ ok: Bool, _ changed: Bool) -> Void) {
         guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/backend")
-        else { done(false); return }
+        else { done(false, false); return }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -57,10 +64,23 @@ enum Backend {
         URLSession.shared.dataTask(with: req) { data, response, _ in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             let ok = (200..<300).contains(code)
-            if ok { saved = name }
-            DispatchQueue.main.async { done(ok) }
+            DispatchQueue.main.async {
+                let changed = ok && saved != name
+                if ok {
+                    saved = name
+                    // A refreshLive GET issued before this switch would
+                    // otherwise land afterwards and write the old value back,
+                    // which decides the backend the widget launches into.
+                    generation &+= 1
+                }
+                done(ok, changed)
+            }
         }.resume()
     }
+
+    /// Bumped on every deliberate change so a slower in-flight read knows it
+    /// is stale. All access is on the main queue.
+    private static var generation: UInt64 = 0
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -270,8 +290,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // is what made the menu unable to switch back to the live backend.
         // Posting the same value again is harmless.
         guard let name = sender.representedObject as? String else { return }
-        Backend.select(name, proxy: proxy) { [weak self] ok in
-            guard ok else { return }
+        Backend.select(name, proxy: proxy) { [weak self] ok, changed in
+            // Reloading is how the page picks up the new backend, but it also
+            // destroys the transcript, which lives only in memory. Only worth
+            // it when the backend actually moved — clicking the already-ticked
+            // item should not cost the conversation.
+            guard ok, changed else { return }
             // The page caches which backend is answering and holds a transcript
             // belonging to it. Reloading re-reads both rather than leaving one
             // agent's conversation on screen under the other's name.

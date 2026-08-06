@@ -189,21 +189,57 @@ def test_timeout_on_a_wedged_cli():
         p.stop()
 
 
-def test_session_survives_stop_and_resumes():
-    """Review #5: --resume never fired, so a backend round trip lost history."""
+def test_backend_round_trip_keeps_the_session():
+    """Review #5: --resume never fired, so a backend round trip lost history.
+
+    This exercises serve.stop_claude(), which is where the bug actually was —
+    an earlier version of this test poked ClaudeProcess.stop() instead, and a
+    re-review showed it passed against the broken code. The old stop() did keep
+    session_id; it was stop_claude() dropping the whole object that lost it.
+    """
+    import serve
+
     p = make_proc()
+    serve._claude_proc = p
     try:
         collect(p, "first")
         assert p.session_id == "session-1", p.session_id
 
-        p.stop()                      # what leaving the claude backend does
-        assert p.session_id == "session-1", "session id was thrown away by stop()"
+        serve.stop_claude()           # what leaving the claude backend does
+
+        again = serve.claude_process()
+        assert again is p, "stop_claude() replaced the object holding session_id"
+        assert again.session_id == "session-1", "session id lost on the round trip"
 
         # Next turn must respawn with --resume carrying that id.
-        built = p._args("claude")
+        built = again._args("claude")
         assert "--resume" in built and "session-1" in built, built
 
-        collect(p, "second")          # and must actually work
+        collect(again, "second")      # and must actually work
+    finally:
+        p.stop()
+        serve._claude_proc = None
+
+
+def test_respawn_does_not_orphan_the_old_process():
+    """Re-review #1: the stdin-retry path abandoned a live CLI.
+
+    start() used to overwrite the process handle without stopping the old one,
+    so a failed write respawned and lost the only reference to a process still
+    running with permission checks bypassed. It outlived the widget.
+    """
+    p = make_proc()
+    try:
+        collect(p, "first")
+        first = p._proc
+        assert first is not None and first.poll() is None
+
+        p.start()                     # what the retry path does
+        second = p._proc
+        assert second is not first, "start() reused the same process"
+
+        first.wait(timeout=5)
+        assert first.poll() is not None, "the previous CLI was left running"
     finally:
         p.stop()
 
