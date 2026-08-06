@@ -18,6 +18,27 @@ enum Backend {
         set { UserDefaults.standard.set(newValue, forKey: "backend") }
     }
 
+    /// What serve.py says is answering *right now*.
+    ///
+    /// The chat window's `/backend` command changes this without going near
+    /// UserDefaults, so a menu drawn from the saved value alone shows a
+    /// checkmark against the wrong agent and then refuses to switch to the one
+    /// actually running, on the grounds that it is already selected.
+    static func refreshLive(proxy: ProxyProcess?, then done: @escaping (String) -> Void) {
+        guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/backend")
+        else { done(saved); return }
+
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let live = data
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                .flatMap { $0["backend"] as? String }
+            DispatchQueue.main.async {
+                if let live { saved = live }
+                done(live ?? saved)
+            }
+        }.resume()
+    }
+
     /// Switch via the proxy, not by setting a local flag.
     ///
     /// The chat window's `/backend` command posts to this same endpoint. One
@@ -244,7 +265,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuSetBackend(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String, name != Backend.saved else { return }
+        // Deliberately not skipping when the name matches what is already
+        // selected: the saved value can be stale, and refusing on that basis
+        // is what made the menu unable to switch back to the live backend.
+        // Posting the same value again is harmless.
+        guard let name = sender.representedObject as? String else { return }
         Backend.select(name, proxy: proxy) { [weak self] ok in
             guard ok else { return }
             // The page caches which backend is answering and holds a transcript
@@ -307,9 +332,15 @@ extension AppDelegate: NSMenuDelegate {
             SMAppService.mainApp.status == .enabled ? .on : .off
 
         if let backends = menu.item(withTag: Tag.backends)?.submenu {
-            for entry in backends.items {
-                entry.state = (entry.representedObject as? String) == Backend.saved ? .on : .off
+            // Draw immediately from the last known value, then correct it once
+            // the proxy answers — menuNeedsUpdate cannot wait on the network.
+            let mark = { (live: String) in
+                for entry in backends.items {
+                    entry.state = (entry.representedObject as? String) == live ? .on : .off
+                }
             }
+            mark(Backend.saved)
+            Backend.refreshLive(proxy: proxy) { mark($0) }
         }
 
         menu.item(withTag: Tag.voice)?.state = voice.enabled ? .on : .off

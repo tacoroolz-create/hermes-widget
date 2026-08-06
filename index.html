@@ -81,7 +81,10 @@
           <textarea id="input" rows="2" placeholder="Enter message…" autocomplete="off" spellcheck="false"></textarea>
           <button type="submit" id="send-btn" class="ff-btn primary">OK</button>
         </form>
-        <div class="cmd-hint">Enter · send &nbsp;|&nbsp; Shift+Enter · line &nbsp;|&nbsp; /new /model /learn</div>
+        <!-- Command list is filled in from the COMMANDS table so it cannot
+             drift from what actually exists, or from what the current
+             backend supports. -->
+        <div class="cmd-hint">Enter · send &nbsp;|&nbsp; Shift+Enter · line &nbsp;|&nbsp; <span id="cmd-list">/help</span></div>
       </div>
     </footer>
 

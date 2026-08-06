@@ -792,6 +792,31 @@ function cmdLearn(args) {
   send(msg);
 }
 
+// Model choice is per backend — "hermes-agent-large" means nothing to Claude
+// Code, and claude-code means nothing to Hermes.
+function rememberModel(backend, model) {
+  if (!backend || !model) return;
+  try {
+    const all = JSON.parse(localStorage.getItem('hermes-model-by-backend') || '{}');
+    all[backend] = model;
+    localStorage.setItem('hermes-model-by-backend', JSON.stringify(all));
+  } catch { /* storage unavailable — fall back to the server's default */ }
+}
+
+function recallModel(backend) {
+  try {
+    return JSON.parse(localStorage.getItem('hermes-model-by-backend') || '{}')[backend] || '';
+  } catch { return ''; }
+}
+
+// The footer hint, built from the table so it cannot advertise a command that
+// does not exist or omit one that does.
+function syncCommandHint() {
+  const el = $('cmd-list');
+  if (!el) return;
+  el.textContent = COMMANDS.filter(commandAvailable).map(c => `/${c.name}`).join(' ');
+}
+
 function cmdHelp() {
   let msg = '◆ Commands:\n';
   for (const cmd of COMMANDS) {
@@ -839,8 +864,13 @@ async function cmdBackend(args) {
       return;
     }
     const previous = activeBackend;
+    // Each backend remembers its own model. Without this, a round trip
+    // through claude and back overwrote whatever the user had picked with
+    // /model — a feature that is supposed to leave the Hermes side alone
+    // quietly discarding a Hermes setting.
+    rememberModel(previous, cfg.model);
     activeBackend = d.backend;
-    cfg.model = d.model;
+    cfg.model = recallModel(d.backend) || d.model;
     saveConfig();
     // The two backends keep separate transcripts — the CLI has its own session
     // on disk. Carrying this window's history across would narrate one agent's
@@ -865,7 +895,7 @@ function appendSystemMsg(text) {
   scrollBottom();
 }
 
-function handleSlashCommand(input) {
+async function handleSlashCommand(input) {
   const trimmed = input.trim();
   const parts = trimmed.split(/\s+/);
   const name = parts[0].slice(1).toLowerCase();  // drop the leading '/'
@@ -876,18 +906,28 @@ function handleSlashCommand(input) {
   // which is how Claude Code's own commands (/compact, /cost) keep working.
   if (!cmd) return false;
 
+  // Every command here either clears the transcript or changes who is
+  // answering. Doing that to a reply still streaming into the page leaves the
+  // in-flight response writing into a detached node and pushing its turn onto
+  // a history that was just emptied.
+  if (streaming) {
+    appendSystemMsg('◆ She is still answering. Wait for the reply to finish.');
+    return true;
+  }
+
   if (!commandAvailable(cmd)) {
     appendSystemMsg(`◆ /${cmd.name} is not available on the ${activeBackend} backend.`);
     return true;
   }
 
-  cmd.run(args);
+  await cmd.run(args);
   return true;
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 function syncNameChrome() {
+  syncCommandHint();  // backend-dependent, so it rides the same refresh
   const name = displayName();
   if ($('display-name')) $('display-name').textContent = name;
   if ($('portrait-label')) $('portrait-label').textContent = name;
@@ -1037,15 +1077,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Input form — intercept slash commands
-  $('input-form').addEventListener('submit', e => {
+  $('input-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('input').value.trim();
     if (!text) return;
 
-    // Check for slash commands first
-    if (text.startsWith('/') && handleSlashCommand(text)) {
+    // Awaited: /backend talks to the proxy, and clearing the box before it
+    // lands would let a second command race the first.
+    if (text.startsWith('/')) {
       $('input').value = '';
       autoResize($('input'));
+      if (await handleSlashCommand(text)) return;
+      // Not one of ours — hand it to the backend as typed.
+      send(text);
       return;
     }
 

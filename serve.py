@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -57,6 +58,11 @@ _SELF_ORIGINS = frozenset({
 
 _backend_lock = threading.Lock()
 _claude_proc = None  # lazily created; a hermes-only session never spawns one
+
+
+def _default_hermes_model() -> str:
+    models = get_available_models()
+    return models[0] if models else "hermes-agent"
 
 
 def get_backend() -> str:
@@ -347,7 +353,10 @@ class SkinHandler(SimpleHTTPRequestHandler):
             "available": list(BACKENDS),
             "cwd": CLAUDE_CWD if active == "claude" else None,
             "permissionMode": CLAUDE_PERMISSION_MODE if active == "claude" else None,
-            "model": CLAUDE_MODEL_LABEL if active == "claude" else "hermes-agent",
+            # The Hermes model is whatever the upstream reports, not a constant.
+            # Hardcoding it here meant a switch back to hermes overwrote a model
+            # the user had chosen with /model.
+            "model": CLAUDE_MODEL_LABEL if active == "claude" else _default_hermes_model(),
         }
 
     def do_POST(self) -> None:  # noqa: N802
@@ -707,6 +716,15 @@ def watch_parent() -> None:
 
 def main() -> int:
     watch_parent()
+
+    # The widget quits us with SIGTERM, whose default handler exits without
+    # unwinding — so the `finally` below never ran and the CLI child was left
+    # holding the working directory. Raise it into KeyboardInterrupt's path
+    # instead, which serve_forever() already unwinds cleanly.
+    def _terminate(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _terminate)
 
     if not API_KEY:
         print("WARNING: No API_SERVER_KEY found — proxy cannot authenticate to Hermes.", file=sys.stderr)
