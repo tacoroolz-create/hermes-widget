@@ -47,6 +47,14 @@ CLAUDE_CWD = os.environ.get("HERMES_CLAUDE_CWD", str(ROOT))
 CLAUDE_PERMISSION_MODE = os.environ.get("HERMES_CLAUDE_PERMISSION_MODE", "bypassPermissions")
 CLAUDE_MODEL_LABEL = "claude-code"
 
+# Origins the page itself is served from. Anything else asking for a side
+# effect is another site's tab talking to a server that happens to be listening.
+_SELF_ORIGINS = frozenset({
+    f"http://{HOST}:{PORT}",
+    f"http://127.0.0.1:{PORT}",
+    f"http://localhost:{PORT}",
+})
+
 _backend_lock = threading.Lock()
 _claude_proc = None  # lazily created; a hermes-only session never spawns one
 
@@ -319,6 +327,10 @@ class SkinHandler(SimpleHTTPRequestHandler):
             self._send_json(200, self._backend_state())
             return
         if path.startswith("/v1/"):
+            # GET /v1/models is harmless, but the same handler serves the
+            # streaming endpoints, so it is guarded with the rest.
+            if self._reject_cross_site():
+                return
             self._proxy()
             return
         super().do_GET()
@@ -335,6 +347,10 @@ class SkinHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        # Every POST here has a side effect: it talks to an agent, switches
+        # which agent that is, or puts words in her mouth.
+        if self._reject_cross_site():
+            return
         if path.startswith("/v1/"):
             self._proxy()
             return
@@ -422,16 +438,52 @@ class SkinHandler(SimpleHTTPRequestHandler):
             super().log_request(*args)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
-        # Same-origin proxy — allow preflight just in case
+        # Reflecting the caller's Origin is the same as allowing every site, so
+        # only our own is echoed. Everything here is same-origin anyway; the
+        # page is served by this server.
+        origin = self.headers.get("Origin", "").strip().rstrip("/")
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", "*"))
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header(
-            "Access-Control-Allow-Headers",
-            "Authorization, Content-Type, X-Hermes-Session-Id",
-        )
-        self.send_header("Access-Control-Max-Age", "600")
+        if origin in _SELF_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Authorization, Content-Type, X-Hermes-Session-Id",
+            )
+            self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
+
+    def _cross_site(self) -> bool:
+        """True when the caller is a web page belonging to somebody else.
+
+        Loopback is not a security boundary: any page in any tab can reach this
+        server. It cannot *read* the response cross-origin, but a plain-text
+        body needs no preflight, so it can absolutely cause the side effect.
+        That is survivable when the side effect is talking to Hermes and quite
+        a lot less so now that one of the backends is a shell-capable agent
+        running with permission checks bypassed.
+
+        Browsers attach Origin to state-changing fetches — including no-cors
+        ones, where it is exactly this check the request cannot pass. curl and
+        the widget's own Swift code send none, and a local shell could run the
+        command itself anyway, so an absent Origin stays allowed and the
+        documented `curl /api/push` workflow keeps working.
+        """
+        site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+        if site and site not in ("same-origin", "same-site", "none"):
+            return True
+        origin = self.headers.get("Origin", "").strip().rstrip("/")
+        return bool(origin) and origin not in _SELF_ORIGINS
+
+    def _reject_cross_site(self) -> bool:
+        """Answer and return True if this request must not proceed."""
+        if not self._cross_site():
+            return False
+        self._send_json(403, {"error": {
+            "message": "Cross-site request refused. This endpoint is for the widget itself.",
+            "type": "cross_site_denied",
+        }})
+        return True
 
     def _claude_completions(self) -> None:
         """Answer /v1/chat/completions from the Claude Code CLI.
