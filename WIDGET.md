@@ -66,6 +66,7 @@ files, which have no widget mode in them).
 | `Widget/Sources/PushClient.swift` | The always-awake `/api/push` listener |
 | `Widget/Sources/ProxyProcess.swift` | Spawning and reaping `serve.py` |
 | `Widget/Sources/Voice.swift` | "Hey Hermes", and reading her replies out loud |
+| `claude_backend.py` | The Claude Code CLI as an alternative agent |
 
 ---
 
@@ -132,6 +133,138 @@ swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Tests/main.swift &&
 
 ---
 
+## Tests
+
+```bash
+python3 test_serve.py             # proxy, config detection, push framing
+python3 test_claude_backend.py    # stream translation, against recorded traces
+python3 test_claude_lifecycle.py  # process lifecycle, against a stub CLI
+python3 test_security.py          # the cross-site and Host guards
+node    test_commands.js          # the slash command table
+```
+
+None of them need the network, a key, or a running agent. `test_security.py`
+starts a real server on a spare port; the rest are offline.
+
+---
+
+## Two backends
+
+She can be answered by the Hermes Agent or by Claude Code. **Hermes is the
+default and stays the default** — with no environment set, nothing about this
+feature is reachable, and `_proxy()` is the same function it was before it
+existed, plus one `if` at the top.
+
+Switch from **Backend ▸** in the menu, or type `/backend claude` in the chat.
+Both post to `/api/backend`; there is one mechanism with two front doors,
+because a menu holding its own opinion would be a second source of truth and
+the two would disagree the first time either was used alone.
+
+Each backend keeps its own transcript, so switching clears the window. The
+model choice is remembered per backend — `hermes-agent-large` means nothing to
+Claude Code, and the reverse.
+
+### How it runs
+
+One `claude -p` process for the life of the widget, fed stream-json on stdin:
+
+```
+app.js  ──POST /v1/chat/completions──▶  serve.py  ──stdin──▶  claude -p
+        ◀──────OpenAI SSE deltas──────            ◀─stdout──  (stream-json)
+```
+
+Not one process per message. A cold start costs over a second and replays
+every `SessionStart` hook; a warm second turn skips all of it, measured.
+
+`StreamTranslator` converts between the two wire formats. Three things about
+the CLI's output would break a parser written from a guess, and all three were
+found by recording a real run rather than reasoning about it:
+
+- **One reply is many assistant messages.** The agentic loop emits
+  `message_start`/`message_stop` per tool round-trip, and the block `index`
+  restarts at 0 each time. Ending the completion on `message_stop` truncates
+  the reply at the first tool call; reusing `index` collides tool calls from
+  different turns into one.
+- **Every reply arrives twice**, once as `stream_event` deltas and once as a
+  whole `assistant` message. Translating both doubles every word.
+- **`thinking` and `signature_delta` are not reply text.** The signature is an
+  opaque crypto blob and renders as garbage in the chat.
+
+`tests/fixtures/*.jsonl` are the actual recorded traces, and the tests replay
+them, so this stays caught if the format moves.
+
+Conversation state lives in the CLI's own session file on disk. Leaving the
+claude backend stops the process but keeps the session id, so coming back
+`--resume`s the same conversation — across a backend round trip, a widget
+restart, and a reboot.
+
+### Configuration
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HERMES_BACKEND` | `hermes` | Which agent answers at launch |
+| `HERMES_CLAUDE_CWD` | the repo | Where the CLI is allowed to work |
+| `HERMES_CLAUDE_PERMISSION_MODE` | `bypassPermissions` | How much it may do unattended |
+| `HERMES_CLAUDE_TIMEOUT` | `600` | Silence, in seconds, that counts as wedged |
+
+### The security posture, stated plainly
+
+`bypassPermissions` means she runs tools without asking. During development,
+locating one file cost a `find /` across the whole filesystem — that is the
+normal shape of this mode, not a malfunction.
+
+The working directory is **pinned, not inherited**. A `.app` launched from
+Finder starts wherever Finder feels like, and "wherever" is the wrong answer
+for a process with these permissions.
+
+Loopback is not a security boundary. Every page in every tab can reach this
+server, and a `text/plain` body is a CORS simple request that needs no
+preflight — so before the guards existed, any site you visited could switch
+the backend and hand a prompt to an agent with permission checks bypassed. That
+was reproduced, not theorised.
+
+Two guards, both with tests that were confirmed to fail without them:
+
+- **Cross-site**: a foreign `Origin`, or `Sec-Fetch-Site` that is not
+  `same-origin`/`none`, is refused on anything with a side effect.
+  `same-site` is not accepted, because ports do not distinguish a site and any
+  other localhost port would qualify.
+- **Host**: same-origin GETs carry no `Origin`, so the first guard cannot see
+  them, which left DNS rebinding able to read the working directory, the
+  permission mode, and anything behind `GET /v1/*` using the injected Hermes
+  key. A browser cannot forge `Host`.
+
+An absent `Origin` is still allowed. That is curl and the widget's own Swift,
+and a local shell could run the command itself anyway, so refusing it would
+cost the documented `curl /api/push` workflow and buy nothing.
+
+**None of this makes `bypassPermissions` safe.** It closes the doors that were
+found. The mode itself is a deliberate choice, and it is what turns any
+remaining bug in this widget into a serious one.
+
+### Slash commands
+
+One table, one entry per command, exact lookup:
+
+```
+/help          List the commands available right now  (also /?, /commands)
+/new           Clear the conversation and start fresh (also /clear, /reset)
+/backend       Show or switch which agent answers
+/model         Show or change the current model       — Hermes only
+/learn         Load a skill into the agent session    — Hermes only
+```
+
+This replaced a prefix matcher that resolved any unique abbreviation, so `/n`,
+`/ne` and `/new` were three strings meaning one thing and nothing named the
+real command. `/help` and the footer hint are both generated from the table, so
+neither can drift from what exists. Commands declare which backends they apply
+to rather than failing oddly on the wrong one.
+
+Unknown slashes still fall through to the backend — that is what keeps Claude
+Code's own `/compact` and `/cost` working.
+
+---
+
 ## Three things the handoff got wrong
 
 Documented because each one cost real time to find.
@@ -194,6 +327,66 @@ this, and fails if the framing is removed.
 
 ---
 
+## What two reviews found in the backend work
+
+The builder does not approve its own work here. Two fresh agents reviewed the
+branch with no memory of writing it, and both were asked to break it rather
+than bless it. Between them they found eleven confirmed defects. The ones worth
+remembering:
+
+### Loopback made a drive-by page into a shell
+
+Covered above. The point worth keeping: the unauthenticated proxy was already
+there and had been harmless, because the worst it could do was talk to Hermes.
+Adding a shell-capable backend behind an unchanged door turned a nuisance into
+remote code execution. **The exposure was created by what was put behind the
+door, not by the door.** Nothing about the proxy changed to cause it.
+
+### Every answer came one question late
+
+Abandoning a stream — a page reload, a backend switch — left the rest of that
+turn queued in the pipe. The next question read the leftovers and stopped at
+the stale `result`, so it was answered with the *previous* question's reply,
+and every turn after that stayed one behind for the rest of the session.
+
+The root cause was that the turn lock, the process handle and the session
+identity were all the same object. Now: an incomplete turn kills the process
+(`--resume` brings the conversation straight back), `stop()` never waits on a
+live turn, and a second request is refused rather than queued.
+
+### Two fixes that contradicted each other
+
+The first fix blocked slash commands while she was streaming, to stop `/new`
+clearing the page mid-reply. The second fix existed to make `/backend` work
+mid-reply — which the first one had just prevented. Both commits were coherent
+alone and wrong together.
+
+The resolution was to stop refusing and start cancelling: clearing aborts the
+in-flight completion instead of being blocked by it.
+
+### A regression test that passed on the code it was meant to catch
+
+`test_session_survives_stop_and_resumes` exercised `ClaudeProcess.stop()`. The
+bug was in `serve.stop_claude()`. The re-review ran every new test against the
+pre-fix code and found this one green — it could never have caught the thing it
+was named for.
+
+Every regression test in this branch is now checked the same way: **removed the
+fix, confirmed the test fails, put it back.** Four of the eight security tests
+go green-to-red without the guard; both replacement lifecycle tests fail
+against the old behaviour. A test nobody has seen fail is a test nobody has
+seen work.
+
+### An orphan that outlived the widget
+
+`start()` swapped the process handle without stopping the old process, so a
+transient stdin write failure respawned and abandoned a live agent — running
+with permission checks bypassed, holding the working directory, surviving the
+app quitting, with nothing left holding a handle to it. Found by the second
+review, in the fix written for the first.
+
+---
+
 ## What is verified, and what is not
 
 Verified against the running app on this machine: the sprite renders with
@@ -203,6 +396,29 @@ reactions and colour tints; `flustered` lands on the same foot line as the rest;
 the bubble appears anchored to her head after 35s of idle; the chat window opens
 beside her and flips side at the screen edge; `serve.py` is reaped on both a
 clean quit and a `kill -9`.
+
+On the backend work, verified against a running server on this machine: the
+default with no environment set is hermes; a real Claude Code reply streamed
+through the widget's own SSE format; switching back left the running Hermes
+agent answering normally; a backend switch during a live reply completed in
+0.60s where it previously blocked until the reply finished; the reproduced
+cross-site attack returns 403 on both endpoints; a rebound `Host` returns 421;
+the CLI child is spawned and then gone after `SIGTERM`.
+
+**Not verified for the Claude Code backend: real use.** Everything above is a
+single machine, short sessions, and a handful of turns. Not exercised at all:
+
+- **A long-running session.** Nothing has run for hours, accumulated a large
+  transcript, or hit a context limit. `--resume` is verified across a stop and
+  a restart, not across a day.
+- **Tool-heavy work.** The agentic loop is covered by one recorded trace with
+  three tool calls. A session that edits files, runs a build, or spawns
+  subagents has not been watched end to end.
+- **Failure of the CLI itself** — a crash mid-tool-call, an expired login, a
+  rate limit. The stub covers the *shapes* of dying and stalling; the real
+  thing may die in shapes the stub does not imitate.
+- **Voice into Claude Code.** Speech goes in as typed text, so it should work
+  exactly as it does for Hermes, and that reasoning has not been tested.
 
 **Not verified here: the click itself.** Posting synthetic clicks needs
 Accessibility permission this shell does not have — clicking a Finder title bar
@@ -231,3 +447,15 @@ at the mouse-handling code in `SpriteWindow.swift`.
 - **The webfont.** The bubble uses a bold monospace; 'Press Start 2P' is loaded
   from Google Fonts by the page and is not available to AppKit. Bundling the
   OFL font would make the bubble match exactly.
+- **`bypassPermissions` and the working directory.** The default cwd is the
+  repo, which is a development convenience rather than a decision. Anyone
+  running this in earnest should set `HERMES_CLAUDE_CWD` deliberately, and
+  should reconsider the permission mode — `acceptEdits` or an explicit
+  `--tools` allowlist costs one environment variable.
+- **Approval UI.** With permissions bypassed there is nothing to approve. The
+  tool names do scroll past in the PS1 activity indicator, which is visibility,
+  not consent. A real approval prompt in the chat window is the honest version
+  and is not built.
+- **Two commands with a foot in both worlds.** `/model` and `/learn` are Hermes
+  concepts and say so on the claude backend. Claude Code's own `/model` would
+  be the natural mapping and is not wired.
