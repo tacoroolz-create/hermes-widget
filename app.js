@@ -12,6 +12,7 @@ const DEFAULTS = {
 
 let activeProfile = 'default';       // detected from serve.py
 let availableModels = [];             // detected from serve.py
+let activeBackend = 'hermes';         // detected from serve.py; hermes is the default
 
 // Single source of truth for the agent's shown name — cfg override, else the
 // profile detected by serve.py, else the fallback.
@@ -670,20 +671,65 @@ async function runFirstRunWizard() {
 
 // ── Slash commands ────────────────────────────────────────────────────────────
 
-const SLASH_COMMANDS = {
-  '/new': {
-    desc: 'Clear conversation and start fresh',
-    handler: cmdClear,
+// One entry per command — name, aliases, usage and handler declared together.
+//
+// This replaced a prefix matcher that resolved any unique abbreviation, so
+// `/n`, `/ne` and `/new` were three strings meaning one thing and nothing said
+// which was the real name. Aliases are now spelled out where they earn their
+// place, and lookup is exact: a command has one definition and a known set of
+// names, rather than a name plus every prefix of it.
+//
+// `backends` limits a command to the backends it makes sense on; omit it for
+// commands that work everywhere.
+const COMMANDS = [
+  {
+    name: 'help',
+    aliases: ['?', 'commands'],
+    usage: '/help',
+    desc: 'List the commands available right now',
+    run: cmdHelp,
   },
-  '/model': {
+  {
+    name: 'new',
+    aliases: ['clear', 'reset'],
+    usage: '/new',
+    desc: 'Clear the conversation and start fresh',
+    run: cmdClear,
+  },
+  {
+    name: 'backend',
+    aliases: [],
+    usage: '/backend [hermes|claude]',
+    desc: 'Show or switch which agent answers',
+    run: cmdBackend,
+  },
+  {
+    name: 'model',
+    aliases: [],
+    usage: '/model [name]',
     desc: 'Show or change the current model',
-    handler: cmdModel,
+    run: cmdModel,
+    backends: ['hermes'],
   },
-  '/learn': {
+  {
+    name: 'learn',
+    aliases: ['skill'],
+    usage: '/learn <skill-name>',
     desc: 'Load a skill into the agent session',
-    handler: cmdLearn,
+    run: cmdLearn,
+    backends: ['hermes'],
   },
-};
+];
+
+// name/alias → definition. Built once; every command resolves through it.
+const COMMAND_NAMES = new Map();
+for (const cmd of COMMANDS) {
+  for (const n of [cmd.name, ...cmd.aliases]) COMMAND_NAMES.set(n, cmd);
+}
+
+function commandAvailable(cmd) {
+  return !cmd.backends || cmd.backends.includes(activeBackend);
+}
 
 function cmdClear() {
   history = [];
@@ -746,6 +792,69 @@ function cmdLearn(args) {
   send(msg);
 }
 
+function cmdHelp() {
+  let msg = '◆ Commands:\n';
+  for (const cmd of COMMANDS) {
+    if (!commandAvailable(cmd)) continue;
+    const alt = cmd.aliases.length ? `  (also /${cmd.aliases.join(', /')})` : '';
+    msg += `  ${cmd.usage.padEnd(26)} ${cmd.desc}${alt}\n`;
+  }
+  const hidden = COMMANDS.filter(c => !commandAvailable(c));
+  if (hidden.length) {
+    msg += `◆ Not on this backend: /${hidden.map(c => c.name).join(', /')}\n`;
+  }
+  if (activeBackend === 'claude') {
+    msg += "◆ Anything else starting with / goes to Claude Code as its own command.";
+  }
+  appendSystemMsg(msg);
+}
+
+async function cmdBackend(args) {
+  const want = (args || '').trim().toLowerCase();
+
+  if (!want) {
+    try {
+      const res = await fetch('/api/backend', { cache: 'no-store' });
+      const d = await res.json();
+      let msg = `◆ Backend: ${d.backend}\n◆ Available: ${d.available.join(', ')}`;
+      if (d.backend === 'claude') {
+        msg += `\n◆ Working directory: ${d.cwd}\n◆ Permissions: ${d.permissionMode}`;
+      }
+      appendSystemMsg(msg);
+    } catch (e) {
+      appendSystemMsg(`◆ Could not read backend: ${e.message}`);
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/backend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backend: want }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      appendSystemMsg(`◆ ${d.detail || 'Switch failed.'}`);
+      return;
+    }
+    const previous = activeBackend;
+    activeBackend = d.backend;
+    cfg.model = d.model;
+    saveConfig();
+    // The two backends keep separate transcripts — the CLI has its own session
+    // on disk. Carrying this window's history across would narrate one agent's
+    // replies to the other as if it had said them.
+    cmdClear();
+    appendSystemMsg(`◆ Backend: ${previous} → ${d.backend}`);
+    if (d.backend === 'claude') {
+      appendSystemMsg(`◆ Working in ${d.cwd} (${d.permissionMode}).`);
+    }
+  } catch (e) {
+    appendSystemMsg(`◆ Could not switch backend: ${e.message}`);
+  }
+}
+
 function appendSystemMsg(text) {
   const div = document.createElement('div');
   div.className = 'msg system';
@@ -759,15 +868,20 @@ function appendSystemMsg(text) {
 function handleSlashCommand(input) {
   const trimmed = input.trim();
   const parts = trimmed.split(/\s+/);
-  const cmd = parts[0].toLowerCase();
+  const name = parts[0].slice(1).toLowerCase();  // drop the leading '/'
   const args = parts.slice(1).join(' ');
 
-  // Check for partial matches (/mod, /ne, /lea etc.)
-  const matched = Object.keys(SLASH_COMMANDS).find(c => c.startsWith(cmd) && cmd.length >= 2);
-  if (!matched) return false;
+  const cmd = COMMAND_NAMES.get(name);
+  // Unhandled slashes are not an error — they fall through to the backend,
+  // which is how Claude Code's own commands (/compact, /cost) keep working.
+  if (!cmd) return false;
 
-  const command = SLASH_COMMANDS[matched];
-  command.handler(args);
+  if (!commandAvailable(cmd)) {
+    appendSystemMsg(`◆ /${cmd.name} is not available on the ${activeBackend} backend.`);
+    return true;
+  }
+
+  cmd.run(args);
   return true;
 }
 
@@ -796,6 +910,10 @@ async function hydrateFromProxy() {
       activeProfile = data.profile;
       changed = true;
     }
+
+    // Which agent is answering. Drives /help's visible command set, so it has
+    // to be read before the first command can be dispatched.
+    if (data.backend) activeBackend = data.backend;
 
     // Capture available models for the dropdown
     mergeModels(data.availableModels);
