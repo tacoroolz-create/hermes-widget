@@ -1095,8 +1095,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const text = $('input').value.trim();
     if (!text) return;
 
-    // Awaited: /backend talks to the proxy, and clearing the box before it
-    // lands would let a second command race the first.
+    // Awaited so this handler finishes its own command before returning.
+    // It does not serialise across submissions — two fast Enter presses are
+    // two dispatches and can still overlap. Worth real sequencing only if a
+    // command turns up where overlapping actually corrupts something.
     if (text.startsWith('/')) {
       $('input').value = '';
       autoResize($('input'));

@@ -56,6 +56,10 @@ _SELF_ORIGINS = frozenset({
     f"http://localhost:{PORT}",
 })
 
+# Names this server answers to. Anything else in the Host header means the
+# request was addressed somewhere that merely resolves here.
+_SELF_HOSTNAMES = frozenset({HOST.lower(), "127.0.0.1", "localhost", "::1", ""})
+
 _backend_lock = threading.Lock()
 _claude_proc = None  # lazily created; a hermes-only session never spawns one
 
@@ -295,6 +299,10 @@ class SkinHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
+        # Checked on every route including static files: the page itself is
+        # what a rebound name would be after.
+        if self._reject_bad_host():
+            return
         path = self.path.split("?", 1)[0]
         if path == "/api/skin-config":
             active = get_backend()
@@ -303,7 +311,9 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 model = CLAUDE_MODEL_LABEL
             else:
                 models = get_available_models()
-                model = "hermes-agent"
+                # Same answer /api/backend gives. These disagreed, so which
+                # model you got depended on which endpoint the page asked.
+                model = _default_hermes_model()
             self._send_json(
                 200,
                 {
@@ -363,7 +373,7 @@ class SkinHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         # Every POST here has a side effect: it talks to an agent, switches
         # which agent that is, or puts words in her mouth.
-        if self._reject_cross_site():
+        if self._reject_bad_host() or self._reject_cross_site():
             return
         if path.startswith("/v1/"):
             self._proxy()
@@ -452,6 +462,8 @@ class SkinHandler(SimpleHTTPRequestHandler):
             super().log_request(*args)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        if self._reject_bad_host():
+            return
         # Reflecting the caller's Origin is the same as allowing every site, so
         # only our own is echoed. Everything here is same-origin anyway; the
         # page is served by this server.
@@ -484,10 +496,34 @@ class SkinHandler(SimpleHTTPRequestHandler):
         documented `curl /api/push` workflow keeps working.
         """
         site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
-        if site and site not in ("same-origin", "same-site", "none"):
+        # "same-site" is deliberately not accepted: ports do not distinguish a
+        # site, so anything on another localhost port counts as same-site and
+        # would be waved through. "none" is a typed URL or a bookmark.
+        if site and site not in ("same-origin", "none"):
             return True
         origin = self.headers.get("Origin", "").strip().rstrip("/")
         return bool(origin) and origin not in _SELF_ORIGINS
+
+    def _reject_bad_host(self) -> bool:
+        """Refuse a request addressed to a name that is not ours.
+
+        Same-origin GETs carry no Origin, so the cross-site check cannot see
+        them. That leaves DNS rebinding: a page on evil.com whose name is
+        re-pointed at 127.0.0.1 reaches this server with `Host: evil.com` and
+        reads whatever it likes — the working directory, the permission mode,
+        and anything behind GET /v1/* using the Hermes key this proxy injects.
+
+        A browser cannot forge Host, so pinning it to the names we actually
+        answer to closes that without touching curl, which sends our own.
+        """
+        host = self.headers.get("Host", "").strip().lower()
+        if not host:
+            return False  # HTTP/1.0 client; not a browser, cannot be rebound
+        name = host.rsplit(":", 1)[0].strip("[]") if ":" in host else host
+        if name in _SELF_HOSTNAMES:
+            return False
+        self.send_error(421, "Misdirected Request")
+        return True
 
     def _reject_cross_site(self) -> bool:
         """Answer and return True if this request must not proceed."""
