@@ -164,6 +164,24 @@ def find_claude() -> str | None:
     return shutil.which("claude")
 
 
+class Busy(RuntimeError):
+    """Another turn is already in flight on the single CLI conversation."""
+
+
+class Truncated(RuntimeError):
+    """The CLI stopped talking before finishing its turn."""
+
+
+# A turn can legitimately run long — an agentic loop with many tool calls is
+# still working. This is the point at which silence means wedged, not busy.
+TURN_TIMEOUT = float(os.environ.get("HERMES_CLAUDE_TIMEOUT", "600"))
+
+# How long a second caller waits for the conversation before being told no.
+# Short on purpose: the answer is "you already have a turn running", and
+# discovering that quickly beats discovering it eventually.
+BUSY_TIMEOUT = 2.0
+
+
 class ClaudeProcess:
     """A single long-lived `claude -p` reading stream-json from stdin.
 
@@ -171,19 +189,29 @@ class ClaudeProcess:
     costs over a second and replays every SessionStart hook, and a measured
     second turn on a warm process skips that entirely.
 
-    Conversation state lives in the CLI's own session file on disk, so a
-    respawn with --resume keeps the history — this survives the process dying,
-    the widget restarting, and a reboot.
+    Three locks' worth of care, all of it learned from a review that broke the
+    first version:
+
+    * The *turn* lock serialises conversation, because the CLI holds exactly
+      one. It is never held by anything that isn't a turn — an earlier version
+      let `stop()` block on it, so switching backends mid-reply hung until the
+      reply finished, which is precisely when a user reaches for the switch.
+    * The *handle* lock protects the process reference, and is held only long
+      enough to read or swap it.
+    * `session_id` outlives the process on purpose. Killing the CLI and
+      respawning with --resume keeps the conversation; throwing away the id
+      loses it silently, which is what made an earlier `stop_claude()` a
+      conversation-shredder rather than a pause.
     """
 
-    def __init__(self, cwd: str, permission_mode: str = "bypassPermissions",
-                 tools: str | None = None) -> None:
+    def __init__(self, cwd: str, permission_mode: str = "bypassPermissions") -> None:
         self.cwd = os.path.expanduser(cwd)
         self.permission_mode = permission_mode
-        self.tools = tools
         self.session_id: str | None = None
         self._proc: subprocess.Popen | None = None
-        self._lock = threading.Lock()
+        self._lines: queue.SimpleQueue | None = None
+        self._turn_lock = threading.Lock()
+        self._handle_lock = threading.Lock()
 
     def _args(self, binary: str) -> list[str]:
         args = [
@@ -198,8 +226,6 @@ class ClaudeProcess:
             # an OAuth flow that cannot happen inside a desktop pet.
             "--strict-mcp-config",
         ]
-        if self.tools is not None:
-            args += ["--tools", self.tools]
         if self.session_id:
             args += ["--resume", self.session_id]
         return args
@@ -214,7 +240,7 @@ class ClaudeProcess:
         if not os.path.isdir(self.cwd):
             raise NotADirectoryError(f"Working directory does not exist: {self.cwd}")
 
-        self._proc = subprocess.Popen(
+        proc = subprocess.Popen(
             self._args(binary),
             cwd=self.cwd,
             stdin=subprocess.PIPE,
@@ -223,10 +249,34 @@ class ClaudeProcess:
             text=True,
             bufsize=1,
         )
+        lines: queue.SimpleQueue = queue.SimpleQueue()
+
+        # A reader thread rather than iterating stdout directly, so a wedged
+        # CLI is a queue timeout instead of a blocked read nothing can
+        # interrupt. Same SimpleQueue-per-consumer shape serve.py already uses
+        # for push listeners.
+        def pump(stream, sink) -> None:
+            try:
+                for line in stream:
+                    sink.put(line)
+            except (ValueError, OSError):
+                pass  # stream closed under us by stop()
+            finally:
+                sink.put(None)  # EOF sentinel
+
+        threading.Thread(target=pump, args=(proc.stdout, lines), daemon=True).start()
+
+        with self._handle_lock:
+            self._proc, self._lines = proc, lines
 
     def stop(self) -> None:
-        with self._lock:
-            proc, self._proc = self._proc, None
+        """Kill the CLI. Safe to call during a turn, and never waits for one.
+
+        A turn in flight sees its queue hit EOF and unwinds on its own. The
+        session id is kept, so the next turn resumes the same conversation.
+        """
+        with self._handle_lock:
+            proc, self._proc, self._lines = self._proc, None, None
         if proc and proc.poll() is None:
             proc.terminate()
             try:
@@ -235,35 +285,56 @@ class ClaudeProcess:
                 proc.kill()
 
     def alive(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        with self._handle_lock:
+            return self._proc is not None and self._proc.poll() is None
 
     def ask(self, text: str):
         """Send one user message; yield stream-json events until the result.
 
-        Serialised: the CLI holds one conversation, so two overlapping asks
-        would interleave into the same session. app.js already blocks input
-        while streaming, so the lock is a backstop, not the mechanism.
+        Raises Busy if a turn is already running, Truncated if the CLI stops
+        without finishing, TimeoutError if it goes silent for TURN_TIMEOUT.
         """
-        with self._lock:
-            if not self.alive():
-                self.start()
-            proc = self._proc
-            assert proc is not None and proc.stdin is not None and proc.stdout is not None
+        if not self._turn_lock.acquire(timeout=BUSY_TIMEOUT):
+            raise Busy("She is still answering the previous message.")
+        try:
+            yield from self._turn(text)
+        finally:
+            self._turn_lock.release()
 
-            payload = {"type": "user", "message": {"role": "user", "content": text}}
-            try:
-                proc.stdin.write(json.dumps(payload) + "\n")
-                proc.stdin.flush()
-            except (BrokenPipeError, OSError):
-                # Died between the liveness check and the write. One retry on a
-                # fresh process; --resume means the history is still there.
-                self.start()
-                proc = self._proc
-                assert proc is not None and proc.stdin is not None
-                proc.stdin.write(json.dumps(payload) + "\n")
-                proc.stdin.flush()
+    def _turn(self, text: str):
+        if not self.alive():
+            self.start()
+        with self._handle_lock:
+            proc, lines = self._proc, self._lines
+        if proc is None or lines is None or proc.stdin is None:
+            raise Truncated("The Claude Code process could not be started.")
 
-            for line in proc.stdout:
+        payload = json.dumps({"type": "user", "message": {"role": "user", "content": text}})
+        try:
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            # Died between the liveness check and the write. One retry on a
+            # fresh process; --resume means the history is still there.
+            self.start()
+            with self._handle_lock:
+                proc, lines = self._proc, self._lines
+            if proc is None or lines is None or proc.stdin is None:
+                raise Truncated("The Claude Code process could not be restarted.")
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
+
+        complete = False
+        try:
+            while True:
+                try:
+                    line = lines.get(timeout=TURN_TIMEOUT)
+                except queue.Empty:
+                    raise TimeoutError(
+                        f"No output from Claude Code for {TURN_TIMEOUT:.0f}s."
+                    ) from None
+                if line is None:
+                    raise Truncated("Claude Code stopped before finishing its reply.")
                 line = line.strip()
                 if not line:
                     continue
@@ -274,6 +345,19 @@ class ClaudeProcess:
                 if event.get("type") == "system" and event.get("subtype") == "init":
                     if event.get("session_id"):
                         self.session_id = event["session_id"]
-                yield event
                 if event.get("type") == "result":
+                    if event.get("session_id"):
+                        self.session_id = event["session_id"]
+                    complete = True
+                    yield event
                     return
+                yield event
+        finally:
+            # Anything other than a clean finish leaves unread events sitting
+            # in the pipe — a caller that hung up mid-stream (page reload,
+            # backend switch) most of all. Reading them next turn answers the
+            # new question with the old reply, and every turn after that is off
+            # by one. Killing the process is the only way to be certain the
+            # queue is empty; --resume brings the conversation straight back.
+            if not complete:
+                self.stop()

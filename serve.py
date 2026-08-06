@@ -88,9 +88,14 @@ def claude_process():
 
 
 def stop_claude() -> None:
-    global _claude_proc
+    """Stop the CLI but keep the object holding the session id.
+
+    Dropping the object loses `session_id`, so the next spawn has nothing to
+    --resume and the conversation is silently gone. Keeping it makes a backend
+    round trip a pause rather than an erasure.
+    """
     with _backend_lock:
-        proc, _claude_proc = _claude_proc, None
+        proc = _claude_proc
     if proc is not None:
         proc.stop()
 
@@ -492,7 +497,7 @@ class SkinHandler(SimpleHTTPRequestHandler):
         replaying the page's whole history every turn would duplicate it into a
         session that already remembers.
         """
-        from claude_backend import SSE_DONE, StreamTranslator, sse
+        from claude_backend import SSE_DONE, Busy, StreamTranslator, sse
 
         length = int(self.headers.get("Content-Length", "0") or "0")
         try:
@@ -516,6 +521,22 @@ class SkinHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"error": {"message": "no user message", "type": "invalid_request"}})
             return
 
+        # Refuse a concurrent turn before committing to a 200 and an SSE body,
+        # so the page gets a real status it can show rather than an error
+        # smuggled into the middle of a reply.
+        proc = claude_process()
+        try:
+            stream = proc.ask(text)
+            first = next(stream)
+        except Busy as e:
+            self._send_json(429, {"error": {"message": str(e), "type": "busy"}})
+            return
+        except StopIteration:
+            first = None
+        except Exception as e:  # noqa: BLE001
+            self._send_json(502, {"error": {"message": str(e), "type": "claude_backend"}})
+            return
+
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -523,7 +544,11 @@ class SkinHandler(SimpleHTTPRequestHandler):
 
         translator = StreamTranslator(CLAUDE_MODEL_LABEL)
         try:
-            for event in claude_process().ask(text):
+            for event in ([first] if first is not None else []):
+                for chunk in translator.feed(event):
+                    self.wfile.write(sse(chunk))
+                    self.wfile.flush()
+            for event in stream:
                 for chunk in translator.feed(event):
                     self.wfile.write(sse(chunk))
                     self.wfile.flush()
@@ -547,6 +572,11 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
+        finally:
+            # Closing the generator raises GeneratorExit inside the turn, which
+            # is what tells it the reply was abandoned and the CLI has to be
+            # killed rather than left holding unread events.
+            stream.close()
 
     def _proxy(self) -> None:
         path = self.path  # keep query string
