@@ -52,7 +52,7 @@ and never written back to disk.
 | **API ENDPOINT** | Where chat requests go. Relative path or full URL | `/v1` — routed through the `serve.py` proxy |
 | **API KEY** | Sent as `Authorization: Bearer …` | Blank → the proxy injects `API_SERVER_KEY` for you |
 | **MODEL** | Model id sent in the request body | `hermes-agent`. The dropdown is a convenience — **the text box below it is what gets saved** |
-| **CONTEXT WINDOW** | Token budget used to compute the LVL meter | `131072`, or whatever `serve.py` reads from `config.yaml` |
+| **CONTEXT WINDOW** | Token budget used to compute the LVL meter | Detected per model — Ollama's `num_ctx`/trained length, or `200000` on the Claude backend. Edit it and the number sticks to that model |
 | **SYSTEM PROMPT** | Prepended as a `system` message | Blank → server default |
 | **MAX RESPONSE TOKENS** | Sets `max_tokens` | `0` → no limit sent |
 | **SHOW TOOL ACTIVITY** | Shows the tool-use bar while the agent works | On |
@@ -89,7 +89,8 @@ Read by `serve.py` at startup:
 | `HERMES_SKIN_HOST` | `127.0.0.1` | Bind address |
 | `HERMES_SKIN_PORT` | `8766` | Bind port |
 | `HERMES_PROFILE` | auto-detected | Profile name shown in the UI |
-| `HERMES_CONTEXT_LENGTH` | from `config.yaml`, else `131072` | Default LVL meter budget |
+| `HERMES_CONTEXT_LENGTH` | from `config.yaml`, else `131072` | LVL meter budget when the provider won't say |
+| `HERMES_CLAUDE_CONTEXT_LENGTH` | `200000` | Window reported for the `claude-code` backend |
 
 If `API_SERVER_KEY` is missing, `serve.py` still runs and warns. You can supply
 the key through the CONFIGURATION panel instead — the proxy forwards a
@@ -119,6 +120,7 @@ Stable hooks, so you don't have to scrape the DOM by position:
 - `GET /api/health` → `{ok, upstream, detail, proxyAuth}` — is the upstream live?
 - `GET /api/skin-config` → `{endpoint, model, contextLength, profile, availableModels, hasKey}`
 - `GET /api/models` → `{models, profile}`
+- `GET /api/context-length?model=<id>` → `{model, contextLength, source}` — `source` is `provider`, `claude`, `cache`, or `default`
 - `POST /v1/chat/completions` → proxied to Hermes, OpenAI-compatible, SSE streaming
 
 **Config panel element ids** — every input has a stable `id` and a matching
@@ -152,7 +154,7 @@ wins over the dropdown.
 | `Failed to fetch — UNREACHABLE OR CORS BLOCKED` | Endpoint points at a host that's down, or directly at Hermes without CORS. Use `/v1` and let the proxy handle it |
 | `Proxy failed reaching …: Connection refused` | `serve.py` is up but Hermes isn't. Start the Hermes API server, or fix `HERMES_API_URL` |
 | Header shows `HERMES` instead of the profile | No profile detected. Set `HERMES_PROFILE`, or type a DISPLAY NAME |
-| LVL meter looks wrong | CONTEXT WINDOW doesn't match the real model. Set it to the model's actual context length |
+| LVL meter looks wrong | The provider didn't report a window (`source: default` from `/api/context-length`). Type the real number into CONTEXT WINDOW — it is remembered for that model |
 
 ---
 

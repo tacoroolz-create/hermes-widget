@@ -21,6 +21,7 @@ TMP = Path(tempfile.mkdtemp())
 (TMP / "config.yaml").write_text(
     "model:\n"
     "  default: hermes-agent\n"
+    "  base_url: http://127.0.0.1:1/v1\n"  # dead port — keep it hermetic
     "  context_length: 65536  # trailing comment\n"
     "providers:\n"
     "  ollama:\n"
@@ -65,10 +66,41 @@ def main() -> int:
 
     assert serve.detect_active_profile() == "testprofile", "HERMES_PROFILE ignored"
 
+    check_context_resolution()
     check_push()
 
     print(f"ok — key, context_length={ctx}, {len(models)} models, profile detection, push")
     return 0
+
+
+def check_context_resolution() -> None:
+    """Per-model context: the /api/show parse, and what happens without one.
+
+    The provider is unreachable in this test (config.yaml points nowhere), so
+    resolve_context_length exercises the fallback — which is the case that has
+    to stay quiet rather than 500 the settings panel.
+    """
+    show = {
+        "model_info": {"general.architecture": "qwen3.5", "qwen3.5.context_length": 262144},
+        "parameters": "top_k 64\ntemperature 1\n",
+    }
+    assert serve.parse_ollama_context(show) == 262144, "context_length not found in model_info"
+
+    # num_ctx is what the model is actually run with, so it wins over the
+    # trained length whenever the two disagree.
+    pinned = {**show, "parameters": "num_ctx 8192\ntop_k 64\n"}
+    assert serve.parse_ollama_context(pinned) == 8192, "num_ctx must beat the trained length"
+
+    assert serve.parse_ollama_context({}) == 0, "empty body should report nothing, not a guess"
+
+    assert serve._provider_base_url() == "http://127.0.0.1:1", serve._provider_base_url()
+    assert serve._config_default_model() == "hermes-agent", serve._config_default_model()
+
+    tokens, source = serve.resolve_context_length("claude-code")
+    assert (tokens, source) == (serve.CLAUDE_CONTEXT_LENGTH, "claude"), f"{tokens} {source}"
+
+    tokens, source = serve.resolve_context_length("some-unreachable-model")
+    assert source == "default" and tokens == serve.CONTEXT_LENGTH, f"{tokens} {source}"
 
 
 def check_push() -> None:

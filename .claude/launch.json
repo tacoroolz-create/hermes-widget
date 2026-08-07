@@ -6,6 +6,12 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "7654"],
       "port": 7654
+    },
+    {
+      "name": "hermes-widget",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["serve.py"],
+      "port": 8766
     }
   ]
 }

@@ -229,6 +229,49 @@ function saveConfig() {
   localStorage.setItem('hermes-cfg', JSON.stringify(cfg));
 }
 
+// Context window is a property of the model, not of the widget. Learned once
+// per model — from the server if the provider will say, otherwise from the
+// number typed in CONFIGURATION — and remembered, so switching models back and
+// forth never asks again.
+function ctxByModel() {
+  try { return JSON.parse(localStorage.getItem('hermes-ctx-by-model') || '{}'); }
+  catch { return {}; }
+}
+
+// tokens = 0 forgets the model, which is the only way back to auto-detection
+// once a hand-entered number has been remembered for it.
+function rememberContext(model, tokens) {
+  if (!model) return;
+  try {
+    const all = ctxByModel();
+    if (tokens) all[model] = tokens; else delete all[model];
+    localStorage.setItem('hermes-ctx-by-model', JSON.stringify(all));
+  } catch { /* storage unavailable — the meter just uses the current value */ }
+}
+
+async function contextFor(model) {
+  const known = ctxByModel()[model];
+  if (known) return known;
+  try {
+    const res = await fetch(`/api/context-length?model=${encodeURIComponent(model || '')}`,
+                            { cache: 'no-store' });
+    const d = await res.json();
+    if (d.contextLength && d.source !== 'default') rememberContext(model, d.contextLength);
+    return d.contextLength || DEFAULTS.contextLength;
+  } catch {
+    return DEFAULTS.contextLength;   // static file server, no proxy
+  }
+}
+
+// Every path that changes the model routes through here, so the meter is never
+// left measuring against the previous model's window.
+async function applyModelContext(model = cfg.model, typed = 0) {
+  if (typed) rememberContext(model, typed);
+  cfg.contextLength = typed || await contextFor(model);
+  saveConfig();
+  updateContextUI();
+}
+
 function ensureSessionId() {
   if (!sessionId) {
     sessionId = `skin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -639,7 +682,11 @@ function applySettings() {
   localStorage.setItem('hermes-firstrun', '1');
   saveConfig();
   syncNameChrome();
-  updateContextUI();
+  // A number typed here belongs to the model it was typed for; an emptied field
+  // is how you throw an override away and go back to what the provider says.
+  const override = $('cfg-context').value.trim() ? cfg.contextLength : 0;
+  if (!override) rememberContext(cfg.model, 0);
+  applyModelContext(cfg.model, override);
   closeSettings();
   probeLink();
 }
@@ -768,7 +815,7 @@ function cmdClear() {
   appendSystemMsg('◆ Session cleared.');
 }
 
-function cmdModel(args) {
+async function cmdModel(args) {
   // /model with no args = show current model + available models
   // /model NAME = switch model
   if (!args || !args.trim()) {
@@ -790,7 +837,9 @@ function cmdModel(args) {
   const oldModel = cfg.model;
   cfg.model = newModel;
   saveConfig();
-  appendSystemMsg(`◆ Model switched: ${oldModel} → ${newModel}`);
+  await applyModelContext(newModel);
+  appendSystemMsg(`◆ Model switched: ${oldModel} → ${newModel}`
+                  + `\n◆ Context window: ${cfg.contextLength.toLocaleString()} tokens`);
 }
 
 function cmdLearn(args) {
@@ -889,6 +938,7 @@ async function cmdBackend(args) {
     activeBackend = d.backend;
     cfg.model = recallModel(d.backend) || d.model;
     saveConfig();
+    applyModelContext(cfg.model);   // claude-code and a local model differ by ~2x
     // The two backends keep separate transcripts — the CLI has its own session
     // on disk. Carrying this window's history across would narrate one agent's
     // replies to the other as if it had said them.
@@ -979,11 +1029,10 @@ async function hydrateFromProxy() {
       cfg.model = data.model;
       changed = true;
     }
-    if (data.contextLength && (!cfg.contextLength || cfg.contextLength === DEFAULTS.contextLength)) {
-      cfg.contextLength = data.contextLength;
-      changed = true;
-    }
     if (changed) saveConfig();
+    // Resolved per model, so data.contextLength is only the last-resort answer
+    // this call already folds in.
+    await applyModelContext(cfg.model);
   } catch {
     // static file server without proxy — user may set key/endpoint manually
   }
@@ -1078,8 +1127,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Model select → text input sync
   const modelSelect = $('cfg-model-select');
   if (modelSelect) {
-    modelSelect.addEventListener('change', () => {
+    modelSelect.addEventListener('change', async () => {
       $('cfg-model').value = modelSelect.value;
+      // Show the window that model will actually be measured against, so the
+      // field is a confirmation rather than something to look up.
+      $('cfg-context').value = await contextFor(modelSelect.value);
     });
   }
 

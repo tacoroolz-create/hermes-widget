@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -143,6 +144,90 @@ def load_context_length() -> int:
         except OSError:
             pass
     return 131072
+
+
+# ── Per-model context window ──────────────────────────────────────────────────
+#
+# The LVL meter needs the *model's* window, not one number for every model. The
+# provider knows it, so ask: Ollama's /api/show reports the trained context
+# length, and num_ctx when the Modelfile pins one smaller. Anything the provider
+# won't answer for falls back to CONTEXT_LENGTH and the browser remembers a
+# hand-entered number per model instead.
+CLAUDE_CONTEXT_LENGTH = int(os.environ.get("HERMES_CLAUDE_CONTEXT_LENGTH", "200000"))
+_ctx_cache: "dict[str, int]" = {}
+_ctx_lock = threading.Lock()
+
+
+def _config_text() -> str:
+    cfg = HERMES_HOME / "config.yaml"
+    if not cfg.is_file():
+        return ""
+    try:
+        return cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _provider_base_url() -> str:
+    """The LLM provider behind Hermes — model.base_url in config.yaml."""
+    m = re.search(r"^\s*base_url:\s*(\S+)", _config_text(), re.MULTILINE)
+    url = m.group(1).strip().strip("'\"") if m else "http://127.0.0.1:11434/v1"
+    return url.rstrip("/").removesuffix("/v1")
+
+
+def _config_default_model() -> str:
+    m = re.search(r"^model:\s*$.*?^\s*default:\s*(\S+)", _config_text(), re.MULTILINE | re.DOTALL)
+    return m.group(1).strip().strip("'\"") if m else ""
+
+
+def parse_ollama_context(show: dict) -> int:
+    """Pull a context window out of an Ollama /api/show body. 0 if absent.
+
+    num_ctx wins when set: it is what the model actually runs with, and it is
+    the smaller of the two whenever they disagree.
+    """
+    params = show.get("parameters") or ""
+    m = re.search(r"^num_ctx\s+(\d+)", params, re.MULTILINE)
+    if m:
+        return int(m.group(1))
+    for key, val in (show.get("model_info") or {}).items():
+        if key.endswith(".context_length") and isinstance(val, int):
+            return val
+    return 0
+
+
+def _ollama_context(model: str) -> int:
+    if not model:
+        return 0
+    try:
+        req = urllib.request.Request(
+            f"{_provider_base_url()}/api/show",
+            data=json.dumps({"model": model}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return parse_ollama_context(json.loads(resp.read().decode("utf-8", "replace")))
+    except Exception:
+        return 0
+
+
+def resolve_context_length(model: str) -> tuple[int, str]:
+    """(tokens, source) for `model`. Cached — /api/show is not free."""
+    model = (model or "").strip()
+    if model == CLAUDE_MODEL_LABEL or (not model and get_backend() == "claude"):
+        return CLAUDE_CONTEXT_LENGTH, "claude"
+    with _ctx_lock:
+        if model in _ctx_cache:
+            return _ctx_cache[model], "cache"
+    # "hermes-agent" is the API's own id, not something the provider has heard
+    # of — fall back to the model config.yaml says that agent actually runs.
+    for name in (model, _config_default_model()):
+        n = _ollama_context(name)
+        if n:
+            with _ctx_lock:
+                _ctx_cache[model] = n
+            return n, "provider"
+    return CONTEXT_LENGTH, "default"
 
 
 def detect_active_profile() -> str:
@@ -336,6 +421,12 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 200 if ok else 502,
                 {"ok": ok, "upstream": UPSTREAM, "detail": detail, "proxyAuth": bool(API_KEY)},
             )
+            return
+        if path == "/api/context-length":
+            query = urllib.parse.parse_qs(self.path.partition("?")[2])
+            model = (query.get("model") or [""])[0]
+            tokens, source = resolve_context_length(model)
+            self._send_json(200, {"model": model, "contextLength": tokens, "source": source})
             return
         if path == "/api/models":
             models = get_available_models()
