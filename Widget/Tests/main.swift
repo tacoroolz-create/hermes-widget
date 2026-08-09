@@ -2,7 +2,8 @@
 // markdown strip. Everything else in there is microphone and speaker, which
 // only a human with both can check.
 //
-//   swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Tests/main.swift && build/voice_test
+//   swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Sources/AudioDevice.swift \
+//       Widget/Tests/main.swift && build/voice_test
 
 // Not addressed to her.
 assert(Voice.command(in: "so I said to him, hermes is a courier") == nil)

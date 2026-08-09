@@ -12,17 +12,22 @@ import Speech
 /// streaming the room to Apple all day (it also caps a task at about a minute).
 /// If the on-device model is not installed for the user's language, voice mode
 /// says so and stays off rather than quietly falling back.
-final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     /// A complete spoken command, wake word already stripped.
     var onCommand: ((String) -> Void)?
 
     private let synth = AVSpeechSynthesizer()
-    private let engine = AVAudioEngine()
     /// Only used when a specific output device is chosen — see `route`.
     private let output = AVAudioEngine()
     private var player: AVAudioPlayerNode?
     private var queued = 0
     private var written = false
+    private var watchdog: Timer?
+    private let session = AVCaptureSession()
+    private let audio = AVCaptureAudioDataOutput()
+    private let captureQueue = DispatchQueue(label: "hermes.voice.capture")
+    /// Proof the microphone is live: silence still arrives as buffers.
+    private var heardAudio = false
     private let recognizer = SFSpeechRecognizer(locale: Locale.current)
         ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -61,8 +66,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         get { UserDefaults.standard.string(forKey: "voice.input") ?? "" }
         set {
             UserDefaults.standard.set(newValue, forKey: "voice.input")
-            // The device is bound to the engine's input unit at start, so the
-            // only way to change it is to put the engine down and pick it up.
+            // The device is bound to the capture session at start, so changing
+            // it means putting the session down and picking it up again.
             if enabled { stop(); start() }
         }
     }
@@ -124,11 +129,21 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         let player = AVAudioPlayerNode()
         self.player = player
         output.attach(player)
-        var device = device
-        if let unit = output.outputNode.audioUnit {
-            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                 kAudioUnitScope_Global, 0, &device,
-                                 UInt32(MemoryLayout<AudioDeviceID>.size))
+        do {
+            try output.outputNode.auAudioUnit.setDeviceID(device)
+        } catch {
+            NSLog("voice: speaker could not be opened — \(error.localizedDescription)")
+            return finishOutput()
+        }
+
+        // `speaking` gates the microphone, so a render that never produces a
+        // buffer would leave her deaf. Nothing has arrived in ten seconds means
+        // nothing is coming.
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            guard let self, self.player === player else { return }
+            NSLog("voice: no audio from the synthesiser; giving up on this reply")
+            self.finishOutput()
         }
 
         synth.write(utterance) { [weak self] buffer in
@@ -141,6 +156,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
 
     private func play(_ pcm: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
         guard player === self.player else { return }   // a later utterance took over
+        watchdog?.invalidate()                         // audio is arriving; it did its job
+        watchdog = nil
         // A zero-length buffer is how `write` says that was the last of it.
         guard pcm.frameLength > 0 else {
             written = true
@@ -172,6 +189,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func stopOutput() {
+        watchdog?.invalidate()
+        watchdog = nil
         written = false
         queued = 0
         if output.isRunning { output.stop() }
@@ -229,37 +248,66 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         task = nil
         request?.endAudio()
         request = nil
-        engine.inputNode.removeTap(onBus: 0)
-        if engine.isRunning { engine.stop() }
+        if session.isRunning { session.stopRunning() }
         synth.stopSpeaking(at: .immediate)
         stopOutput()
         speaking = false
     }
 
+    /// Capture, rather than `AVAudioEngine`'s input tap.
+    ///
+    /// The engine can be pointed at a named device, but the change lands
+    /// asynchronously and a tap installed before it does is silently discarded
+    /// — "Failed to create tap, config change pending" — leaving an engine that
+    /// runs on the right microphone and hears nothing. `AVCaptureSession` takes
+    /// the device up front, and the recogniser eats its sample buffers whole.
     private func listen() {
-        guard !engine.isRunning else { return }
-        let input = engine.inputNode
-        // Has to happen before the format is read: the format is the device's.
-        if !inputUID.isEmpty, var device = AudioDevice.id(uid: inputUID, input: true),
-           let unit = input.audioUnit {
-            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                 kAudioUnitScope_Global, 0, &device,
-                                 UInt32(MemoryLayout<AudioDeviceID>.size))
+        guard !session.isRunning else { return }
+        let device = inputUID.isEmpty
+            ? AVCaptureDevice.default(for: .audio)
+            : AVCaptureDevice(uniqueID: inputUID)     // the CoreAudio UID, same string
+        guard let device else {
+            return refuse(inputUID.isEmpty
+                ? "No microphone is available."
+                : "The microphone that was chosen is not connected.")
         }
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { return refuse("No microphone is available.") }
+        guard let input = try? AVCaptureDeviceInput(device: device) else {
+            return refuse("That microphone could not be opened.")
+        }
 
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            guard let self, !self.speaking else { return }
-            self.request?.append(buffer)
+        session.beginConfiguration()
+        for old in session.inputs { session.removeInput(old) }
+        guard session.canAddInput(input) else {
+            session.commitConfiguration()
+            return refuse("That microphone could not be opened.")
         }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            return refuse(error.localizedDescription)
+        session.addInput(input)
+        if session.outputs.isEmpty {
+            audio.setSampleBufferDelegate(self, queue: captureQueue)
+            guard session.canAddOutput(audio) else {
+                session.commitConfiguration()
+                return refuse("The microphone could not be read.")
+            }
+            session.addOutput(audio)
         }
+        session.commitConfiguration()
+
+        heardAudio = false
         restartTask()
+        // startRunning blocks until the device is up — seconds, for Bluetooth.
+        captureQueue.async { [session] in session.startRunning() }
+
+        // Silence still arrives as sample buffers, so none at all means nothing
+        // is coming: most often a Bluetooth speaker with no usable microphone
+        // behind the input it advertises.
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            guard let self, self.session.isRunning, !self.heardAudio else { return }
+            self.refuse("""
+                No audio is arriving from \(device.localizedName). If it is a \
+                Bluetooth speaker it may not have a usable microphone — pick \
+                another one under Microphone, then turn Voice Chat back on.
+                """)
+        }
     }
 
     /// One recognition task per command. Restarting is also how the transcript
@@ -286,12 +334,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         // A task ends on its own after enough silence. Rebuild it — but on a
         // delay, so a recogniser that fails immediately does not spin.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, self.engine.isRunning else { return }
+            guard let self, self.session.isRunning else { return }
             self.restartTask()
         }
     }
 
     private func heard(_ transcript: String) {
+        // Proof the microphone is live, without putting the room in the log.
+        NSLog("voice: transcript, \(transcript.count) characters")
         guard let command = Self.command(in: transcript) else {
             // Nobody is talking to her. Keep a room full of conversation from
             // growing the transcript without bound.
@@ -330,6 +380,19 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
             .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
     }
 
+    // MARK: - AVCaptureAudioDataOutputSampleBufferDelegate
+
+    func captureOutput(_ out: AVCaptureOutput, didOutput sample: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        heardAudio = true
+        // Her own voice comes back through the microphone; nothing she says is
+        // transcribed. `speaking` and `request` belong to the main thread and
+        // are read here without one — same looseness the audio tap had, and the
+        // worst case is one buffer appended to a request that is being replaced.
+        guard !speaking else { return }
+        request?.appendAudioSampleBuffer(sample)
+    }
+
     // MARK: - Failure
 
     /// Voice mode could not start. Turn the preference back off so the menu
@@ -345,21 +408,25 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
 
     // MARK: - AVSpeechSynthesizerDelegate
 
+    /// These fire for `write` as well as for `speak` — and for `write` they mean
+    /// *rendering* finished, which happens long before the sound comes out of
+    /// the speaker. Playback owns the flag on that path, so the delegate keeps
+    /// its hands off it.
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart u: AVSpeechUtterance) {
         speaking = true
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        doneSpeaking()
+        if player == nil { doneSpeaking() }
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) {
-        doneSpeaking()
+        if player == nil { doneSpeaking() }
     }
 
     private func doneSpeaking() {
         speaking = false
         // Whatever half-word was mid-flight when she started talking is stale.
-        if engine.isRunning { restartTask() }
+        if session.isRunning { restartTask() }
     }
 }
