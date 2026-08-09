@@ -5,7 +5,7 @@ import ServiceManagement
 /// rather than by title, since the title is one of the things that changes.
 private enum Tag {
     static let chat = 1, sprite = 2, size = 3, login = 4, voice = 5, voices = 6
-    static let backends = 7
+    static let backends = 7, characters = 8, inputs = 9, outputs = 10
 }
 
 /// Which agent answers. serve.py owns the live value; this is only the seed it
@@ -83,6 +83,67 @@ enum Backend {
     private static var generation: UInt64 = 0
 }
 
+/// Which character is drawn — the desktop sprite and the chat window's portrait.
+///
+/// The roster comes from the bundled `characters.json`, the same file app.js
+/// reads, so adding a character is a manifest edit and never a Swift edit.
+enum Character {
+    struct Entry {
+        let name: String, label: String, dir: String
+        let glow: Sprite.Glow?, idle: Sprite.Idle?
+    }
+
+    static let all: [Entry] = load()
+
+    static var saved: String {
+        get { UserDefaults.standard.string(forKey: "character") ?? fallback }
+        set { UserDefaults.standard.set(newValue, forKey: "character") }
+    }
+
+    /// Resolve the saved name against the roster. A character deleted from the
+    /// manifest since it was chosen would otherwise leave the sprite pointed at
+    /// a directory that is not in the bundle, and every PNG would fail to load.
+    static var current: Entry? {
+        all.first { $0.name == saved } ?? all.first { $0.name == fallback } ?? all.first
+    }
+
+    static func apply() {
+        guard let c = current else { return }
+        Sprite.use(directory: c.dir, glow: c.glow, idle: c.idle)
+    }
+
+    private static var fallback = "hermes"
+
+    private static func load() -> [Entry] {
+        guard let url = Bundle.main.url(forResource: "characters", withExtension: "json",
+                                        subdirectory: "web"),
+              let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dict = root["characters"] as? [String: [String: Any]]
+        else {
+            // No manifest in the bundle: keep the built-in character working
+            // rather than shipping a sprite with no artwork.
+            return [Entry(name: "hermes", label: "Hermes", dir: "body_sprites",
+                          glow: nil, idle: nil)]
+        }
+        if let d = root["default"] as? String { fallback = d }
+
+        // JSON objects have no order. Put the default first, then alphabetical,
+        // so the menu does not reshuffle itself between launches.
+        return dict.map { key, value in
+            Entry(name: key,
+                  label: value["label"] as? String ?? key,
+                  dir: value["dir"] as? String ?? "body_sprites",
+                  glow: Sprite.Glow(value["glow"] as? [String: Any]),
+                  idle: Sprite.Idle(value["idle"] as? [String: Any]))
+        }.sorted {
+            $0.name == fallback ? true
+                : $1.name == fallback ? false
+                : $0.label.localizedStandardCompare($1.label) == .orderedAscending
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var proxy: ProxyProcess?
     private var sprite: SpriteWindowController?
@@ -103,6 +164,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         self.proxy = proxy
+
+        // Before the sprite exists: it draws its first frame in init, and doing
+        // this afterwards would show the default character for one frame.
+        Character.apply()
 
         let sprite = SpriteWindowController()
         let chat = ChatWindowController(url: proxy.url)
@@ -208,6 +273,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sizeItem.submenu = sizes
         sizeItem.tag = Tag.size
         menu.addItem(sizeItem)
+
+        let characters = NSMenu()
+        for entry in Character.all {
+            let item = NSMenuItem(title: entry.label, action: #selector(menuSetCharacter),
+                                  keyEquivalent: "")
+            item.representedObject = entry.name
+            characters.addItem(item)
+        }
+        let characterItem = NSMenuItem(title: "Character", action: nil, keyEquivalent: "")
+        characterItem.submenu = characters
+        characterItem.tag = Tag.characters
+        menu.addItem(characterItem)
         menu.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
         menu.addItem(.separator())
 
@@ -240,6 +317,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voiceItem.submenu = voices
         voiceItem.tag = Tag.voices
         menu.addItem(voiceItem)
+
+        let inputs = deviceMenu(input: true, action: #selector(menuSetInput))
+        let inputItem = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
+        inputItem.submenu = inputs
+        inputItem.tag = Tag.inputs
+        menu.addItem(inputItem)
+
+        let outputs = deviceMenu(input: false, action: #selector(menuSetOutput))
+        let outputItem = NSMenuItem(title: "Speaker", action: nil, keyEquivalent: "")
+        outputItem.submenu = outputs
+        outputItem.tag = Tag.outputs
+        menu.addItem(outputItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
         menu.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
@@ -248,6 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         for entry in menu.items where entry.action != nil { entry.target = self }
         for entry in sizes.items { entry.target = self }
+        for entry in characters.items { entry.target = self }
         for entry in voices.items where entry.action != nil { entry.target = self }
         for entry in backends.items { entry.target = self }
 
@@ -279,6 +369,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubble.hide()
     }
 
+    @objc private func menuSetCharacter(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, name != Character.saved
+        else { return }
+        Character.saved = name
+        Character.apply()
+        // The sprite holds a CGImage per expression, and the chat page holds the
+        // paths in CSS variables. Both are now stale, and neither notices on its
+        // own — the expression did not change, only the art behind it.
+        sprite?.refresh()
+        chat?.setCharacter(name)
+        bubble.hide()
+    }
+
     @objc private func menuResetPosition() {
         sprite?.resetPosition()
         bubble.hide()
@@ -304,6 +407,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuToggleVoice() { voice.enabled.toggle() }
+
+    /// One device submenu, checkmark already set, targets already wired.
+    private func deviceMenu(input: Bool, action: Selector) -> NSMenu {
+        let chosen = input ? voice.inputUID : voice.outputUID
+        let menu = NSMenu()
+        let systemDefault = NSMenuItem(title: "System Default", action: action, keyEquivalent: "")
+        systemDefault.representedObject = ""
+        menu.addItem(systemDefault)
+        menu.addItem(.separator())
+        for entry in AudioDevice.list(input: input) {
+            let item = NSMenuItem(title: entry.name, action: action, keyEquivalent: "")
+            item.representedObject = entry.uid
+            menu.addItem(item)
+        }
+        for entry in menu.items where entry.action != nil {
+            entry.target = self
+            entry.state = (entry.representedObject as? String) == chosen ? .on : .off
+        }
+        // A device saved while it was plugged in, now absent: say so rather than
+        // showing no checkmark anywhere and looking like nothing is selected.
+        if !chosen.isEmpty && !menu.items.contains(where: { $0.state == .on }) {
+            let missing = NSMenuItem(title: "Saved device unavailable", action: nil, keyEquivalent: "")
+            missing.state = .on
+            menu.addItem(.separator())
+            menu.addItem(missing)
+        }
+        return menu
+    }
+
+    @objc private func menuSetInput(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String else { return }
+        voice.inputUID = uid
+    }
+
+    @objc private func menuSetOutput(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String else { return }
+        voice.outputUID = uid
+        voice.speak("Hey. You should be hearing me here.", force: true)
+    }
 
     @objc private func menuSetVoice(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
@@ -371,6 +513,19 @@ extension AppDelegate: NSMenuDelegate {
         if let voices = menu.item(withTag: Tag.voices)?.submenu {
             for entry in voices.items {
                 entry.state = (entry.representedObject as? String) == voice.voiceIdentifier ? .on : .off
+            }
+        }
+
+        // Rebuilt rather than ticked: headphones come and go.
+        menu.item(withTag: Tag.inputs)?.submenu =
+            deviceMenu(input: true, action: #selector(menuSetInput))
+        menu.item(withTag: Tag.outputs)?.submenu =
+            deviceMenu(input: false, action: #selector(menuSetOutput))
+
+        if let characters = menu.item(withTag: Tag.characters)?.submenu {
+            let live = Character.current?.name
+            for entry in characters.items {
+                entry.state = (entry.representedObject as? String) == live ? .on : .off
             }
         }
 

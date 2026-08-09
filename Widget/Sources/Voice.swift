@@ -18,6 +18,11 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
 
     private let synth = AVSpeechSynthesizer()
     private let engine = AVAudioEngine()
+    /// Only used when a specific output device is chosen — see `route`.
+    private let output = AVAudioEngine()
+    private var player: AVAudioPlayerNode?
+    private var queued = 0
+    private var written = false
     private let recognizer = SFSpeechRecognizer(locale: Locale.current)
         ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -51,6 +56,27 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "voice.id") }
     }
 
+    /// Microphone. Empty means whatever the system default is.
+    var inputUID: String {
+        get { UserDefaults.standard.string(forKey: "voice.input") ?? "" }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "voice.input")
+            // The device is bound to the engine's input unit at start, so the
+            // only way to change it is to put the engine down and pick it up.
+            if enabled { stop(); start() }
+        }
+    }
+
+    /// Speaker. Empty means the system default, which is also the plain
+    /// `AVSpeechSynthesizer` path — it has no device of its own to set.
+    var outputUID: String {
+        get { UserDefaults.standard.string(forKey: "voice.output") ?? "" }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "voice.output")
+            stopOutput()
+        }
+    }
+
     /// Installed voices for the user's locale. The unfiltered list is ~150
     /// entries across every language macOS ships and is unusable as a menu.
     /// Region first, then language: "Sandy" exists in both en-US and en-GB, and
@@ -78,7 +104,82 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         // is a ten minute monologue otherwise, and stopping is manual.
         let utterance = AVSpeechUtterance(string: String(clean.prefix(1200)))
         utterance.voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier)
-        synth.speak(utterance)
+        guard !outputUID.isEmpty, let device = AudioDevice.id(uid: outputUID, input: false) else {
+            synth.speak(utterance)   // system default output
+            return
+        }
+        route(utterance, to: device)
+    }
+
+    /// Speak into a named device.
+    ///
+    /// The synthesiser plays to the system default and offers no way to change
+    /// that, so the speech is rendered to buffers instead and played through an
+    /// engine whose output unit is pinned to the device. Nothing about the
+    /// system's own default output is touched.
+    private func route(_ utterance: AVSpeechUtterance, to device: AudioDeviceID) {
+        stopOutput()
+        speaking = true
+
+        let player = AVAudioPlayerNode()
+        self.player = player
+        output.attach(player)
+        var device = device
+        if let unit = output.outputNode.audioUnit {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                 kAudioUnitScope_Global, 0, &device,
+                                 UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
+
+        synth.write(utterance) { [weak self] buffer in
+            guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+            // The callback is not promised a queue, and everything it touches
+            // here — the engine, the counters — is main-thread state.
+            DispatchQueue.main.async { self?.play(pcm, on: player) }
+        }
+    }
+
+    private func play(_ pcm: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
+        guard player === self.player else { return }   // a later utterance took over
+        // A zero-length buffer is how `write` says that was the last of it.
+        guard pcm.frameLength > 0 else {
+            written = true
+            if queued == 0 { finishOutput() }
+            return
+        }
+        if !output.isRunning {
+            output.connect(player, to: output.mainMixerNode, format: pcm.format)
+            do {
+                try output.start()
+            } catch {
+                return finishOutput()   // device gone or busy; say nothing
+            }
+            player.play()
+        }
+        queued += 1
+        player.scheduleBuffer(pcm) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, player === self.player else { return }
+                self.queued -= 1
+                if self.queued == 0 && self.written { self.finishOutput() }
+            }
+        }
+    }
+
+    private func finishOutput() {
+        stopOutput()
+        doneSpeaking()
+    }
+
+    private func stopOutput() {
+        written = false
+        queued = 0
+        if output.isRunning { output.stop() }
+        if let player {
+            player.stop()
+            output.detach(player)
+            self.player = nil
+        }
     }
 
     /// Markdown reads badly out loud, fenced code worst of all.
@@ -131,11 +232,20 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
         synth.stopSpeaking(at: .immediate)
+        stopOutput()
+        speaking = false
     }
 
     private func listen() {
         guard !engine.isRunning else { return }
         let input = engine.inputNode
+        // Has to happen before the format is read: the format is the device's.
+        if !inputUID.isEmpty, var device = AudioDevice.id(uid: inputUID, input: true),
+           let unit = input.audioUnit {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                 kAudioUnitScope_Global, 0, &device,
+                                 UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { return refuse("No microphone is available.") }
 
