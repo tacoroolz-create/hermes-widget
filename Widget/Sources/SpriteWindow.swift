@@ -6,6 +6,10 @@ import QuartzCore
 final class SpriteWindowController: NSWindowController {
     /// Fired on a click that was not a drag.
     var onClick: (() -> Void)?
+    /// Files or folders were dropped on her.
+    var onDrop: (([URL]) -> Void)? {
+        didSet { spriteView.onDrop = onDrop }
+    }
     /// The right-click / status-bar menu, shared with the menu bar item.
     var contextMenu: NSMenu? { didSet { spriteView.menu = contextMenu } }
 
@@ -108,6 +112,10 @@ final class SpriteWindowController: NSWindowController {
         spriteView.play(expression: expression)
     }
 
+    /// Redraw whatever is showing. Called after the character changes: the
+    /// expression is unchanged, but the artwork behind it is not.
+    func refresh() { spriteView.refresh() }
+
     var isVisible: Bool { window?.isVisible ?? false }
 
     func setVisible(_ visible: Bool) {
@@ -128,10 +136,14 @@ private final class SpriteWindow: NSWindow {
 
 private final class SpriteView: NSView {
     var onClick: (() -> Void)?
+    var onDrop: (([URL]) -> Void)?
     var scale: CGFloat = 1 { didSet { layoutLayers() } }
 
     private let shadowLayer = CAGradientLayer()
     private let bodyLayer = CALayer()
+    /// #body-glow. A sublayer of the body, not a sibling, so it rides the
+    /// reaction transforms instead of detaching from the face mid-bounce.
+    private let glowLayer = CAGradientLayer()
     private var expression = ""
 
     override init(frame: NSRect) {
@@ -157,8 +169,17 @@ private final class SpriteView: NSView {
         bodyLayer.minificationFilter = .nearest
         bodyLayer.anchorPoint = CGPoint(x: 0.5, y: 0)  // CSS transform-origin: center bottom
 
+        glowLayer.type = .radial
+        glowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glowLayer.endPoint = CGPoint(x: 1, y: 1)
+        glowLayer.compositingFilter = "screenBlendMode"  // CSS mix-blend-mode: screen
+        glowLayer.isHidden = true
+        bodyLayer.addSublayer(glowLayer)
+
         layer?.addSublayer(shadowLayer)
         layer?.addSublayer(bodyLayer)
+
+        registerForDraggedTypes([.fileURL])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -175,6 +196,16 @@ private final class SpriteView: NSView {
         CATransaction.setDisableActions(true)  // never animate a resize or a move
         bodyLayer.bounds = CGRect(origin: .zero, size: bounds.size)
         bodyLayer.position = CGPoint(x: bounds.midX, y: 0)
+        if let g = Sprite.glow {
+            // Design-box px into the body layer's own (y-up, feet-at-zero) space.
+            glowLayer.bounds = CGRect(x: 0, y: 0, width: g.size * scale, height: g.size * scale)
+            glowLayer.position = CGPoint(x: g.x * scale,
+                                         y: (Sprite.box.height - g.y) * scale)
+            glowLayer.cornerRadius = g.size * scale / 2
+            glowLayer.colors = [g.color.copy(alpha: 0.85)!, g.color.copy(alpha: 0.35)!,
+                                g.color.copy(alpha: 0)!]
+            glowLayer.locations = [0, 0.35, 0.7]
+        }
         shadowLayer.frame = CGRect(
             x: bounds.midX - 80 * scale,
             y: Sprite.feetFromBottom * scale - 6 * scale,
@@ -192,6 +223,9 @@ private final class SpriteView: NSView {
 
     // MARK: Animation
 
+    /// Replay the current expression so it re-reads Sprite.image.
+    func refresh() { play(expression: expression.isEmpty ? "neutral" : expression) }
+
     func play(expression: String) {
         let changed = expression != self.expression
         self.expression = expression
@@ -203,6 +237,16 @@ private final class SpriteView: NSView {
 
         let reaction = Sprite.reaction(expression)
         bodyLayer.filters = reaction?.filter ?? []
+
+        glowLayer.isHidden = Sprite.glow == nil
+        if Sprite.glow != nil {
+            layoutLayers()
+            if Sprite.reduceMotion {
+                glowLayer.opacity = 0.6
+            } else if glowLayer.animation(forKey: "glow") == nil {
+                glowLayer.add(Sprite.glowAnimation(), forKey: "glow")
+            }
+        }
 
         if expression == "neutral" {
             bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 0.25, height: 1)
@@ -259,5 +303,28 @@ private final class SpriteView: NSView {
     override func rightMouseDown(with event: NSEvent) {
         guard let menu else { return super.rightMouseDown(with: event) }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    // MARK: Drag and drop
+    //
+    // Dragging onto a character on the desktop is the gesture the whole app is
+    // arguing for: the file is already on screen, and the alternative is a path
+    // typed out or a Finder window opened to fetch one.
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        urls(from: sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = urls(from: sender)
+        guard !files.isEmpty else { return false }
+        onDrop?(files)
+        return true
+    }
+
+    private func urls(from sender: NSDraggingInfo) -> [URL] {
+        sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 }

@@ -15,6 +15,9 @@ import Speech
 final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     /// A complete spoken command, wake word already stripped.
     var onCommand: ((String) -> Void)?
+    /// The wake word landed and she is now collecting the rest of the sentence.
+    /// Fires once per command, not per partial result.
+    var onWake: (() -> Void)?
 
     private let synth = AVSpeechSynthesizer()
     /// Only used when a specific output device is chosen — see `route`.
@@ -348,6 +351,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             if transcript.count > 400 { restartTask() }
             return
         }
+        if pending == nil { onWake?() }   // first partial of this command
         pending = command
         endOfSpeech?.invalidate()
         endOfSpeech = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in

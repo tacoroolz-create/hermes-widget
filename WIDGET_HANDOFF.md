@@ -1,8 +1,18 @@
 # Hermes Widget — Scope & Handoff
 
+> **Historical. Do not read this as current.**
+>
+> This is the plan the widget was built from, written 2026-08-04, kept for one
+> reason: **§4.1 and §4.2 are the only record of the measured sprite geometry**
+> — the registration table, the alpha bboxes, the foot line — and `Sprite.swift`,
+> `ChatWindow.swift` and `ProxyProcess.swift` cite its section numbers in their
+> comments. Everything else here has been superseded, and three parts of it were
+> simply wrong; `WIDGET.md` documents which.
+>
+> **For what the widget actually is, read [WIDGET.md](WIDGET.md).**
+
 Handoff for building a macOS desktop-pet widget from the Hermes Skin web app.
-Written 2026-08-04. Read this top-to-bottom before writing code; §4 contains
-findings that change what you'd otherwise build.
+§4 contains findings that change what you'd otherwise build.
 
 **Status: built.** See `WIDGET.md` for what shipped, how to build it, and the
 three places this plan met reality and lost — most importantly §4.3's area,
@@ -391,7 +401,7 @@ Note the two name mismatches between the JS keys and the PNG filenames.
 2. ~~**Is `flustered`'s offset a mis-crop or a deliberate pose?**~~ **Mis-crop**,
    as §4.2 assumed — rendered side by side she is in the same standing pose as
    neutral, just drawn ~19% smaller and off-centre in the same canvas. Fixed by
-   `tools_register_sprites.py`, which aligns on the feet rather than the alpha
+   a registration pass (now `tools_build_char.py --state`), which aligns on the feet rather than the alpha
    bbox (arms-out poses make bbox centre-x the wrong anchor).
 3. ~~**Should the chat window be resizable?**~~ **No** — fixed at 460×620, the
    lazy default, and nothing has wanted otherwise.

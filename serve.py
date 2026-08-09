@@ -45,7 +45,12 @@ if BACKEND not in BACKENDS:
 # Where the Claude Code process is allowed to work. Pinned rather than inherited:
 # the widget is launched from Finder, so an inherited cwd would be arbitrary,
 # and this backend runs with permissions that make "arbitrary" the wrong answer.
-CLAUDE_CWD = os.environ.get("HERMES_CLAUDE_CWD", str(ROOT))
+#
+# Home, not this directory. For the widget "this directory" is inside the .app
+# bundle — the agent worked on a throwaway copy of the app's own web assets that
+# the next ./build.sh deletes, and could not see a single thing the user
+# actually wanted an agent for. Changeable at runtime, see set_cwd().
+CLAUDE_CWD = os.path.abspath(os.path.expanduser(os.environ.get("HERMES_CLAUDE_CWD", "~")))
 CLAUDE_PERMISSION_MODE = os.environ.get("HERMES_CLAUDE_PERMISSION_MODE", "bypassPermissions")
 CLAUDE_MODEL_LABEL = "claude-code"
 
@@ -84,6 +89,31 @@ def set_backend(name: str) -> bool:
     with _backend_lock:
         BACKEND = name
     return True
+
+
+def set_cwd(path: str) -> tuple[bool, str]:
+    """Point the CLI at another folder. Returns (ok, detail-or-path).
+
+    The conversation goes with the folder: a session id resumes into the
+    directory it was created in, so keeping it across a move would silently
+    reopen the old one somewhere it no longer means anything.
+    """
+    global CLAUDE_CWD
+    want = os.path.abspath(os.path.expanduser((path or "").strip()))
+    if not want:
+        return False, "No folder given."
+    if not os.path.isdir(want):
+        return False, f"Not a folder: {want}"
+    with _backend_lock:
+        if want == CLAUDE_CWD:
+            return True, want
+        CLAUDE_CWD = want
+        proc = _claude_proc
+    if proc is not None:
+        proc.stop()
+        proc.cwd = want
+        proc.session_id = None
+    return True, want
 
 
 def claude_process():
@@ -289,7 +319,30 @@ def fetch_upstream_models() -> list:
         return []
 
 
+# The scan below reads config.yaml twice and asks the upstream API, and it sits
+# on the path of both /api/skin-config and /api/backend — which the widget's menu
+# hits every single time it opens. With Hermes down that was a 5s upstream
+# timeout per menu open. The answer does not change on that timescale.
+MODELS_TTL = 30.0
+_models_cache: "tuple[float, list]" = (0.0, [])
+_models_lock = threading.Lock()
+
+
 def get_available_models() -> list:
+    global _models_cache
+    with _models_lock:
+        at, cached = _models_cache
+    # Cached even when the scan came back empty: an unreachable upstream is
+    # exactly the case where re-asking every time costs the most.
+    if at and time.monotonic() - at < MODELS_TTL:
+        return cached
+    models = _scan_models()
+    with _models_lock:
+        _models_cache = (time.monotonic(), models)
+    return models
+
+
+def _scan_models() -> list:
     """Get available models from config.yaml providers, plus upstream API."""
     models = set()
     # From config.yaml providers
@@ -445,6 +498,12 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 return
             self._proxy()
             return
+        # The document root is the directory serve.py sits in, which in a
+        # checkout is the whole repo — .git, .env files and all. Nothing the page
+        # loads begins with a dot, so nothing that does is ours to hand out.
+        if any(part.startswith(".") for part in path.split("/")):
+            self.send_error(404, "Not Found")
+            return
         super().do_GET()
 
     def _backend_state(self) -> dict:
@@ -452,8 +511,10 @@ class SkinHandler(SimpleHTTPRequestHandler):
         return {
             "backend": active,
             "available": list(BACKENDS),
-            "cwd": CLAUDE_CWD if active == "claude" else None,
-            "permissionMode": CLAUDE_PERMISSION_MODE if active == "claude" else None,
+            # Reported whichever backend is active: it is what claude *would*
+            # start in, which is what someone about to switch wants to know.
+            "cwd": CLAUDE_CWD,
+            "permissionMode": CLAUDE_PERMISSION_MODE,
             # The Hermes model is whatever the upstream reports, not a constant.
             # Hardcoding it here meant a switch back to hermes overwrote a model
             # the user had chosen with /model.
@@ -472,18 +533,31 @@ class SkinHandler(SimpleHTTPRequestHandler):
         if path == "/api/backend":
             length = int(self.headers.get("Content-Length", "0") or "0")
             raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            # A bare string is still accepted as a backend name, so a hand-typed
+            # curl works; anything structured comes as an object.
             try:
-                want = json.loads(raw).get("backend", "") if raw.lstrip().startswith("{") else raw
+                body = json.loads(raw) if raw.lstrip().startswith("{") else {"backend": raw}
             except (json.JSONDecodeError, AttributeError):
-                want = raw
-            if not set_backend(str(want)):
-                self._send_json(400, {"ok": False, "detail": f"unknown backend: {want!r}",
-                                      "available": list(BACKENDS)})
-                return
-            # Leaving the claude backend releases the CLI process; it comes back
-            # with --resume and its history intact if we switch back.
-            if get_backend() != "claude":
-                stop_claude()
+                body = {"backend": raw}
+            if not isinstance(body, dict):
+                body = {"backend": str(body)}
+
+            if body.get("cwd") is not None:
+                ok, detail = set_cwd(str(body["cwd"]))
+                if not ok:
+                    self._send_json(400, {"ok": False, "detail": detail})
+                    return
+
+            want = body.get("backend")
+            if want is not None and str(want).strip():
+                if not set_backend(str(want)):
+                    self._send_json(400, {"ok": False, "detail": f"unknown backend: {want!r}",
+                                          "available": list(BACKENDS)})
+                    return
+                # Leaving the claude backend releases the CLI process; it comes
+                # back with --resume and its history intact if we switch back.
+                if get_backend() != "claude":
+                    stop_claude()
             self._send_json(200, {"ok": True, **self._backend_state()})
             return
         if path == "/api/push":

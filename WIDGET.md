@@ -66,7 +66,28 @@ files, which have no widget mode in them).
 | `Widget/Sources/PushClient.swift` | The always-awake `/api/push` listener |
 | `Widget/Sources/ProxyProcess.swift` | Spawning and reaping `serve.py` |
 | `Widget/Sources/Voice.swift` | "Hey Hermes", and reading her replies out loud |
+| `Widget/Sources/AudioDevice.swift` | The microphone and speaker lists |
+| `Widget/Sources/Hotkey.swift` | The ⌥Space summon |
 | `claude_backend.py` | The Claude Code CLI as an alternative agent |
+
+---
+
+## Reaching her without looking for her
+
+The premise of the app is not having to find a window, so there are four ways in
+and none of them is "go and locate the sprite":
+
+- **⌥Space, from anywhere.** Shows the chat and focuses the box; pressing it
+  again while she is frontmost hides it. Carbon's `RegisterEventHotKey`, not an
+  `NSEvent` global monitor — the monitor needs Accessibility permission and this
+  needs none. If another launcher already owns ⌥Space the registration fails,
+  the menu quietly stops advertising the shortcut, and everything else still
+  works.
+- **Click the sprite**, or the menu bar item.
+- **Say "Hey Hermes"** with Voice Chat on. She pulls a surprised face the moment
+  the wake word lands, so you know you were heard before you finish the sentence.
+- **Drop a file or a folder on her.** A folder sets the working directory; a
+  file drops its path into the message box, ready to be a sentence.
 
 ---
 
@@ -203,9 +224,27 @@ restart, and a reboot.
 | Variable | Default | What it does |
 |---|---|---|
 | `HERMES_BACKEND` | `hermes` | Which agent answers at launch |
-| `HERMES_CLAUDE_CWD` | the repo | Where the CLI is allowed to work |
+| `HERMES_CLAUDE_CWD` | `~`, or the last folder picked | Where the CLI is allowed to work |
 | `HERMES_CLAUDE_PERMISSION_MODE` | `bypassPermissions` | How much it may do unattended |
 | `HERMES_CLAUDE_TIMEOUT` | `600` | Silence, in seconds, that counts as wedged |
+
+#### The working folder
+
+It used to default to the directory `serve.py` sits in. In a checkout that is
+the repo, which reads sensibly — but the widget's `serve.py` lives *inside the
+app bundle*, so the agent worked on a throwaway copy of the app's own web assets
+that the next `./build.sh` deletes, and could not see a single thing anyone
+installs a desktop agent for. It is home now, and there are three ways to move
+it without touching a terminal:
+
+- **Menu bar ▸ Working Folder…** — a folder picker, remembered across launches.
+- **Drop a folder on the sprite** — the same thing, in one gesture.
+- **`/cwd <path>`** in the chat.
+
+All three go through `POST /api/backend {"cwd": …}`, which validates the path
+and restarts the CLI. The session id is dropped deliberately: it resumes into
+the directory it was created in, so carrying it across a move would reopen the
+old conversation somewhere it no longer means anything.
 
 ### The security posture, stated plainly
 
@@ -250,6 +289,8 @@ One table, one entry per command, exact lookup:
 /help          List the commands available right now  (also /?, /commands)
 /new           Clear the conversation and start fresh (also /clear, /reset)
 /backend       Show or switch which agent answers
+/character     Show or switch the on-screen character (also /char)
+/cwd           Show or change the working folder      — Claude only (also /folder)
 /model         Show or change the current model       — Hermes only
 /learn         Load a skill into the agent session    — Hermes only
 ```
@@ -281,18 +322,15 @@ The CSS version had to pin every frame to an exact pixel offset to get that.
 
 Confirmed as a mis-crop, not a deliberate pose — she is in the same standing
 pose as neutral, just drawn ~19% smaller and off-centre in the same canvas
-(handoff §7 Q2, answered). Fixed by `tools_register_sprites.py`, which is
-re-runnable rather than a one-off binary edit:
+(handoff §7 Q2, answered). The fix aligns on the **feet**, not the alpha bbox —
+happy and surprised have their arms out, so bbox centre-x is not body centre-x.
+The other six states were left alone: `thinking` and `happy` have taller bboxes
+because of a raised hand and a kicked leg, which is pose extent, not
+misregistration. `body_sprites/flustered.orig.png` is the pre-fix original.
 
-```bash
-python3 tools_register_sprites.py            # report
-python3 tools_register_sprites.py flustered  # rewrite, keeping a .orig.png
-```
-
-It aligns on the **feet**, not the alpha bbox — happy and surprised have their
-arms out, so bbox centre-x is not body centre-x. The other six states are left
-alone: `thinking` and `happy` have taller bboxes because of a raised hand and a
-kicked leg, which is pose extent, not misregistration.
+The one-shot script that did it (`tools_register_sprites.py`) has been deleted —
+`tools_build_char.py --state` does the same registration generically, for any
+character, and the fix it was written for is applied and committed.
 
 ### A hidden WKWebView goes to sleep — so the page cannot own push
 

@@ -5,7 +5,19 @@ import ServiceManagement
 /// rather than by title, since the title is one of the things that changes.
 private enum Tag {
     static let chat = 1, sprite = 2, size = 3, login = 4, voice = 5, voices = 6
-    static let backends = 7, characters = 8, inputs = 9, outputs = 10
+    static let backends = 7, characters = 8, inputs = 9, outputs = 10, folder = 11
+}
+
+/// The folder the Claude Code backend is allowed to work in.
+///
+/// serve.py owns the live value; this is the seed it launches with and the
+/// memory of what was picked last, exactly like `Backend`. Empty means serve.py
+/// chooses — home, not the app bundle it happens to be running from.
+enum WorkingFolder {
+    static var saved: String {
+        get { UserDefaults.standard.string(forKey: "claude.cwd") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "claude.cwd") }
+    }
 }
 
 /// Which agent answers. serve.py owns the live value; this is only the seed it
@@ -154,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// resumes listening if voice mode was left on.
     private lazy var voice = Voice()
     private var statusItem: NSStatusItem?
+    private var hotkey: Hotkey?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let proxy: ProxyProcess
@@ -201,9 +214,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showChat()
             self?.chat?.send(text)
         }
+        // Between the wake word and the end of the sentence is a second and a
+        // half of nothing. Say she heard it, or the only way to know is to
+        // finish talking and wait.
+        voice.onWake = { [weak sprite] in sprite?.set(expression: "surprised") }
+
+        // Dropping a folder on her is the shortest possible way to say "work
+        // here" — no panel, no path typed, which is the whole point of the app.
+        sprite.onDrop = { [weak self] urls in self?.handleDrop(urls) }
 
         buildStatusItem(sprite: sprite)
         sprite.showWindow(nil)
+
+        // ponytail: fixed at ⌥Space. Making it configurable means a recorder
+        // control and a preferences window, and the menu already shows what it
+        // is. Nil back means another launcher owns the combination — no alert,
+        // the menu bar and the sprite both still work.
+        hotkey = Hotkey.optionSpace { [weak self] in self?.summon() }
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
@@ -229,6 +256,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubble.hide()
         guard let chat, let frame = sprite?.window?.frame else { return }
         chat.show(besideSprite: frame)
+    }
+
+    /// The hotkey's toggle. Deliberately not `toggleChat()`: the chat floats, so
+    /// it can be visible while another app is frontmost, and hiding it there
+    /// would be the opposite of what the key was pressed for.
+    private func summon() {
+        if chat?.isShown == true && NSApp.isActive {
+            chat?.hide()
+        } else {
+            showChat()
+        }
+    }
+
+    /// Something was dragged onto the sprite. One folder means "work here";
+    /// anything else lands in the message box as a path, which is what an agent
+    /// needs to act on a file.
+    private func handleDrop(_ urls: [URL]) {
+        var isDirectory: ObjCBool = false
+        if urls.count == 1,
+           FileManager.default.fileExists(atPath: urls[0].path, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            setWorkingFolder(urls[0].path)
+            return
+        }
+        showChat()
+        chat?.insert(urls.map { $0.path.contains(" ") ? "\"\($0.path)\"" : $0.path }
+            .joined(separator: " "))
+    }
+
+    /// Tell serve.py where the agent may work, and remember it for next launch.
+    private func setWorkingFolder(_ path: String) {
+        WorkingFolder.saved = path
+        guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/backend")
+        else { return }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["cwd": path])
+
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            let ok = (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+            let detail = data
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                .flatMap { $0["detail"] as? String }
+            DispatchQueue.main.async { [weak self] in
+                // Silently changing where a permission-bypassed agent operates
+                // is not something to do without saying so.
+                self?.showChat()
+                self?.chat?.system(ok
+                    ? "◆ Working folder: \(path)\n◆ New conversation — the last one belonged to the old folder."
+                    : "◆ Could not use that folder: \(detail ?? "the proxy refused it").")
+            }
+        }.resume()
     }
 
     /// The whole point of the bubble: she got something to say while the chat
@@ -298,6 +379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         backendItem.submenu = backends
         backendItem.tag = Tag.backends
         menu.addItem(backendItem)
+        menu.addItem(withTitle: "Working Folder…", action: #selector(menuSetFolder),
+                     keyEquivalent: "").tag = Tag.folder
         menu.addItem(.separator())
 
         menu.addItem(withTitle: "Voice Chat (\"Hey Hermes\")",
@@ -408,6 +491,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuToggleVoice() { voice.enabled.toggle() }
 
+    @objc private func menuSetFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use Folder"
+        panel.message = "Claude Code reads and writes files in this folder."
+        if !WorkingFolder.saved.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: WorkingFolder.saved)
+        }
+        // An accessory app is never frontmost when its status menu is used, and
+        // a modal panel behind everything else looks like a hang.
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setWorkingFolder(url.path)
+    }
+
     /// One device submenu, checkmark already set, targets already wired.
     private func deviceMenu(input: Bool, action: Selector) -> NSMenu {
         let chosen = input ? voice.inputUID : voice.outputUID
@@ -492,8 +592,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 // state that changes from three different places.
 extension AppDelegate: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.item(withTag: Tag.chat)?.title = (chat?.isShown ?? false) ? "Hide Chat" : "Show Chat"
+        if let item = menu.item(withTag: Tag.chat) {
+            item.title = (chat?.isShown ?? false) ? "Hide Chat" : "Show Chat"
+            // Advertised only when it registered — another launcher may own
+            // ⌥Space, and a menu promising a key that does nothing is worse
+            // than one that promises nothing.
+            item.keyEquivalent = hotkey == nil ? "" : " "
+            item.keyEquivalentModifierMask = .option
+        }
         menu.item(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
+        // The folder is the agent's blast radius; showing only its last
+        // component keeps the menu narrow, and the full path is one /cwd away.
+        menu.item(withTag: Tag.folder)?.title = WorkingFolder.saved.isEmpty
+            ? "Working Folder: Home…"
+            : "Working Folder: \((WorkingFolder.saved as NSString).lastPathComponent)…"
         menu.item(withTag: Tag.login)?.state =
             SMAppService.mainApp.status == .enabled ? .on : .off
 

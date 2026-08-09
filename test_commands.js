@@ -38,8 +38,8 @@ vm.runInContext(fs.readFileSync('app.js', 'utf8'), sandbox, { filename: 'app.js'
 
 // Top-level const lives in the context's lexical scope rather than on the
 // sandbox object, so reach it by evaluating in that same context.
-const { COMMANDS, COMMAND_NAMES } = vm.runInContext(
-  '({ COMMANDS, COMMAND_NAMES })', sandbox);
+const { COMMANDS, COMMAND_NAMES, renderMarkdown } = vm.runInContext(
+  '({ COMMANDS, COMMAND_NAMES, renderMarkdown })', sandbox);
 let failed = 0;
 const check = (name, fn) => {
   try { fn(); console.log(`ok   ${name}`); }
@@ -108,6 +108,46 @@ check('core commands work on every backend', () => {
     assert(c, `/${name} is missing`);
     assert(!c.backends, `/${name} must not be gated to one backend`);
   }
+});
+
+// ── Rendering ────────────────────────────────────────────────────────────────
+//
+// renderMarkdown's output goes straight into innerHTML, and its input is
+// whatever the model said — which an agent that reads web pages, repos or email
+// does not fully choose. These are the shapes that used to execute.
+
+check('markup in a reply is escaped, not executed', () => {
+  const out = renderMarkdown('<img src=x onerror="alert(1)">');
+  assert(!out.includes('<img'), `raw tag survived: ${out}`);
+  assert(out.includes('&lt;img'), `not escaped: ${out}`);
+});
+
+check('a script tag is inert', () => {
+  const out = renderMarkdown('hi <script>fetch("/v1/chat/completions")</script>');
+  assert(!/<script/i.test(out), `script tag survived: ${out}`);
+});
+
+check('a javascript: link leads nowhere', () => {
+  const out = renderMarkdown('[click me](javascript:alert(1))');
+  assert(!/href="javascript/i.test(out), `javascript: href survived: ${out}`);
+  assert(out.includes('click me'), 'the label should still be readable');
+});
+
+check('a link cannot break out of its own attribute', () => {
+  // The capture lands inside href="…"; an unescaped quote closed it and the
+  // rest of the URL became attributes of the anchor.
+  const out = renderMarkdown('[x](" onmouseover="alert(1))');
+  assert(!/onmouseover=/.test(out), `attribute injected: ${out}`);
+});
+
+check('ordinary links and code still render', () => {
+  const link = renderMarkdown('[docs](https://example.com/a?b=1&c=2)');
+  assert(link.includes('href="https://example.com/a?b=1&amp;c=2"'), `link broke: ${link}`);
+  const code = renderMarkdown('```\n<b>not bold</b>\n```');
+  assert(code.includes('<pre><code>&lt;b&gt;'), `fence broke: ${code}`);
+  assert(!code.includes('&amp;lt;'), `fence double-escaped: ${code}`);
+  const quote = renderMarkdown('> quoted');
+  assert(quote.includes('<blockquote>quoted</blockquote>'), `blockquote broke: ${quote}`);
 });
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');

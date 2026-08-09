@@ -41,7 +41,7 @@ enum Sprite {
         let name = file[expression] ?? "idle_strip"
         if let hit = cache[name] { return hit }
         guard let url = Bundle.main.url(forResource: name, withExtension: "png",
-                                        subdirectory: "web/body_sprites"),
+                                        subdirectory: "web/\(directory)"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { return nil }
@@ -49,16 +49,95 @@ enum Sprite {
         return image
     }
 
+    /// Where the eight PNGs live, relative to the bundled web root. The built-in
+    /// character keeps the original path so nothing else had to move.
+    private(set) static var directory = "body_sprites"
+
+    /// A pulsing light over the sprite — the robot's lens, which has no eyes to
+    /// blink and idles by breathing instead. Geometry is in the 256×384 design
+    /// box, matching characters.json and style.css `#body-glow`.
+    struct Glow {
+        let x, y, size: CGFloat
+        let color: CGColor
+
+        init?(_ json: [String: Any]?) {
+            guard let json,
+                  let x = json["x"] as? Double, let y = json["y"] as? Double,
+                  let size = json["size"] as? Double else { return nil }
+            let rgb = (json["color"] as? String ?? "255,60,40")
+                .split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            guard rgb.count == 3 else { return nil }
+            self.x = x
+            self.y = y
+            self.size = size
+            self.color = CGColor(red: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255, alpha: 1)
+        }
+    }
+
+    private(set) static var glow: Glow?
+
+    /// How `idle_strip.png` is cut up, for a character whose strip is not the
+    /// usual four cells. `anim` names the same `@keyframes` style.css picks with
+    /// `--idle-anim`, so the two implementations stay described by one manifest.
+    struct Idle {
+        let cells: Int
+        let anim: String
+
+        init?(_ json: [String: Any]?) {
+            guard let json, let cells = json["cells"] as? Int, cells > 0 else { return nil }
+            self.cells = cells
+            self.anim = json["anim"] as? String ?? "hermesIdle"
+        }
+    }
+
+    private(set) static var idle: Idle?
+
+    /// Point at another character's artwork. The cache is keyed on the filename
+    /// alone — `happy` means a different image after this — so it has to go, or
+    /// every expression would keep rendering the previous character.
+    static func use(directory newValue: String, glow newGlow: Glow? = nil,
+                    idle newIdle: Idle? = nil) {
+        glow = newGlow
+        idle = newIdle
+        guard newValue != directory else { return }
+        directory = newValue
+        cache.removeAll()
+    }
+
+    /// `@keyframes lensGlow`, ported. Opacity and scale swell together so the
+    /// light reads as spilling past the lens rim at its peak.
+    static func glowAnimation() -> CAAnimationGroup {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.35
+        fade.toValue = 1.0
+
+        let swell = CABasicAnimation(keyPath: "transform.scale")
+        swell.fromValue = 0.9
+        swell.toValue = 1.15
+
+        let group = CAAnimationGroup()
+        group.animations = [fade, swell]
+        group.duration = 1.7           // half of the CSS 3.4s — autoreverse is the other half
+        group.autoreverses = true
+        group.repeatCount = .infinity
+        group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        group.isRemovedOnCompletion = false
+        return group
+    }
+
     private static var cache: [String: CGImage] = [:]
 
     // MARK: - Idle
 
-    /// idle_strip.png is four 296×444 cells: open · shut · glance-L · glance-R.
+    /// idle_strip.png is four 296×444 cells: open · shut · glance-L · glance-R,
+    /// unless the manifest says the character's strip is a different width.
     private static func cell(_ i: Int) -> CGRect {
-        CGRect(x: CGFloat(i) * 0.25, y: 0, width: 0.25, height: 1)
+        let n = CGFloat(idle?.cells ?? 4)
+        return CGRect(x: CGFloat(i) / n, y: 0, width: 1 / n, height: 1)
     }
 
-    /// The `@keyframes hermesIdle` cycle from style.css, frame-for-frame.
+    /// The idle `@keyframes` from style.css, frame-for-frame — `hermesIdle` for
+    /// a four-cell eye-swap strip, `framesIdle` for an eight-cell pose sheet.
     ///
     /// This is where §4.1 gets collected. The CSS version had to pin every frame
     /// to an exact pixel offset (`-256px`, never `33.333%`) because a 0.0026px
@@ -69,10 +148,18 @@ enum Sprite {
     static func idleAnimation() -> CAKeyframeAnimation {
         let a = CAKeyframeAnimation(keyPath: "contentsRect")
         a.calculationMode = .discrete
-        a.values = [0, 1, 0, 2, 1, 3, 0, 1, 0].map { NSValue(rect: cell($0)) }
+        let cells: [Int]
         // Discrete mode wants one more keyTime than value: each pair brackets
         // the span that value is held for. These are the CSS percentages.
-        a.keyTimes = [0, 0.325, 0.34, 0.525, 0.625, 0.64, 0.7375, 0.95, 0.965, 1.0]
+        if idle?.anim == "framesIdle" {
+            cells = [0, 1, 2, 1, 0, 4, 5, 6, 7, 6, 5, 4, 3, 0, 2, 0]
+            a.keyTimes = [0, 0.30, 0.315, 0.33, 0.34, 0.50, 0.54, 0.58, 0.62,
+                          0.66, 0.70, 0.74, 0.78, 0.82, 0.95, 0.965, 1.0]
+        } else {
+            cells = [0, 1, 0, 2, 1, 3, 0, 1, 0]
+            a.keyTimes = [0, 0.325, 0.34, 0.525, 0.625, 0.64, 0.7375, 0.95, 0.965, 1.0]
+        }
+        a.values = cells.map { NSValue(rect: cell($0)) }
         a.duration = 8
         a.repeatCount = .infinity
         a.isRemovedOnCompletion = false

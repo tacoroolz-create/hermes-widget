@@ -15,3 +15,11 @@ dist/
 build/__pycache__/
 *.pyc
 build/
+
+# tools_build_char.py writes a .orig.png beside anything it rewrites. That is an
+# undo for the run you are in the middle of — git is the undo for everything
+# already committed, so they are not worth 10MB in history. build.sh strips them
+# from the bundle for the same reason.
+# (body_sprites/flustered.orig.png predates this and stays tracked: WIDGET.md
+# cites it as the record of the mis-registration it documents.)
+characters/**/*.orig.png

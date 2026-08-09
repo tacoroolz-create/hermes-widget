@@ -200,6 +200,30 @@ def test_static_page_still_serves():
     assert status == 200 and "dialog-right" in body
 
 
+def test_dotfiles_are_not_served():
+    """The document root is the repo, and the repo has a .git in it.
+
+    SimpleHTTPRequestHandler hands out whatever sits under its root. Nothing the
+    page loads starts with a dot, so nothing that does is ours to serve — and
+    `.git/config` is a working directory listing at minimum.
+    """
+    for path in ("/.git/config", "/.gitignore", "/./.git/HEAD"):
+        status, _ = SRV.request("GET", path)
+        assert status == 404, f"{path} returned {status}"
+
+
+def test_the_working_folder_can_only_be_a_folder():
+    """/api/backend accepts a cwd, and it is a path an agent then runs in."""
+    status, body = SRV.request("POST", "/api/backend",
+                               body='{"cwd":"/nowhere/that/exists"}')
+    assert status == 400, f"a missing folder was accepted ({status})"
+    assert "Not a folder" in body, body
+
+    status, body = SRV.request("POST", "/api/backend", body='{"cwd":"~"}')
+    assert status == 200, f"home was refused ({status}): {body}"
+    assert json.loads(body)["cwd"] == os.path.expanduser("~"), body
+
+
 if __name__ == "__main__":
     SRV = Server()
     try:

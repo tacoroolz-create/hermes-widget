@@ -1,0 +1,35 @@
+{
+  "_comment": "Selectable characters. `dir` holds the 8 emotion sprites plus idle_strip.png; `portrait` is the 4x2 head sheet. The built-in character keeps its original paths rather than being moved, so nothing else in the repo has to be rewritten.",
+
+  "default": "hermes",
+
+  "_bind": "Optional. Maps a detected context to a character, checked in this order: backend:<name>, then profile:<name>. An explicit /character choice always wins over both.",
+  "bind": {},
+
+  "characters": {
+    "hermes": {
+      "label": "Hermes",
+      "dir": "body_sprites",
+      "portrait": "portrait.png"
+    },
+    "vera": {
+      "label": "Vera",
+      "dir": "characters/vera",
+      "portrait": "characters/vera/portrait.png",
+      "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted) and `anim` the @keyframes in style.css that sequences them. Only needed for a strip built by tools_build_char.py --sheet, whose cells are whole drawn frames rather than one body with the eyes swapped.",
+      "idle": { "cells": 8, "anim": "framesIdle" }
+    },
+    "pip": {
+      "label": "Pip",
+      "dir": "characters/pip",
+      "portrait": "characters/pip/portrait.png",
+      "_glow": "Optional. A pulsing light over the sprite, in px of the 256x384 design box. x/y are the centre, size the diameter, colour an unbracketed r,g,b. Measured by tools_build_char.py.",
+      "glow": { "x": 127.4, "y": 136.8, "size": 54, "color": "255,60,40" }
+    },
+    "mubaba": {
+      "label": "Mubaba",
+      "dir": "characters/mubaba",
+      "portrait": "characters/mubaba/portrait.png"
+    }
+  }
+}

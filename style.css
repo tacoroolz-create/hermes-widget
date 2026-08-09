@@ -216,6 +216,14 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 }
 .ff-btn.primary:hover { filter: brightness(1.1); color: #000; }
 
+/* The send button while she is answering. Same button, different verb — the
+   colour is what stops it being read as OK on a glance. */
+.ff-btn.primary.stopping {
+  color: var(--text);
+  background: linear-gradient(180deg, #e07070 0%, #b04040 55%, #7a2020 100%);
+}
+.ff-btn.primary.stopping:hover { filter: brightness(1.15); color: var(--text); }
+
 .icon-btn { min-width: 40px; }
 
 /* ── Top row: portrait + header strip ───────────────────── */
@@ -270,7 +278,7 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 #portrait-sprite {
   width: 128px;
   height: 128px;
-  background-image: url('portrait.png');
+  background-image: var(--sprite-portrait, url('portrait.png'));
   background-size: 400% 200%;
   background-repeat: no-repeat;
   image-rendering: pixelated;
@@ -445,6 +453,7 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 #messages {
   flex: 1;
   min-height: 0;
+  min-width: 0;  /* row-flex item: without this, long text sets the width */
   overflow-y: auto;
   overflow-x: hidden;
   padding: 14px 16px 18px 32px;
@@ -509,7 +518,9 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   flex-direction: column;
   gap: 4px;
   margin-bottom: 14px;
-  max-width: min(92%, 42em);
+  /* 600px is the panel width minus the body sprite, so lines fill the window
+     without running under her. 92% takes over in widget mode, sprite hidden. */
+  max-width: min(92%, 600px);
   animation: fadeIn 0.12s ease;
 }
 
@@ -560,6 +571,9 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 
 .msg-body {
   position: relative;
+  /* align-items on .msg sizes this to its content, so without the clamp long
+     text sets the width and runs past the panel instead of wrapping. */
+  max-width: 100%;
   font-size: var(--msg-size);
   line-height: 1.9;
   word-break: break-word;
@@ -1006,6 +1020,36 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   right: 0;
 }
 
+/* Lens glow. A child of #body-sprite, not a sibling, so it rides along with
+   every reaction transform instead of detaching from the face mid-bounce.
+   Only characters that declare a `glow` in characters.json set these vars; for
+   everyone else --glow-size is unset and the element has no size to paint. */
+#body-glow {
+  position: absolute;
+  left: var(--glow-x, 50%);
+  top: var(--glow-y, 50%);
+  width: var(--glow-size, 0);
+  height: var(--glow-size, 0);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle,
+    rgba(var(--glow-color, 255,60,40), 0.85) 0%,
+    rgba(var(--glow-color, 255,60,40), 0.35) 35%,
+    transparent 70%);
+  mix-blend-mode: screen;   /* adds light to the lens rather than veiling it */
+  animation: lensGlow 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes lensGlow {
+  0%, 100% { opacity: 0.35; transform: translate(-50%, -50%) scale(0.9); }
+  50%      { opacity: 1;    transform: translate(-50%, -50%) scale(1.15); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #body-glow { animation: none; opacity: 0.6; }
+}
+
 #body-shadow {
   position: absolute;
   bottom: 0;
@@ -1036,27 +1080,40 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   animation: shadowShrink 0.5s ease-out;
 }
 
-/* Emotion backgrounds */
-#body-sprite.body-happy      { background-image: url('body_sprites/happy.png'); }
-#body-sprite.body-sad        { background-image: url('body_sprites/sad.png'); }
-#body-sprite.body-surprised  { background-image: url('body_sprites/surprised.png'); }
-#body-sprite.body-annoyed    { background-image: url('body_sprites/angry.png'); }
-#body-sprite.body-thinking   { background-image: url('body_sprites/thinking.png'); }
-#body-sprite.body-excited    { background-image: url('body_sprites/excited.png'); }
-#body-sprite.body-flustered  { background-image: url('body_sprites/flustered.png'); }
+/* Emotion backgrounds.
+   The character is swappable, so these come from custom properties that app.js
+   rewrites on :root from characters.json. A variable has to hold the WHOLE
+   url(...) value — CSS cannot concatenate a directory var into a url() path.
+   The fallback is the built-in character, so the sprite is never blank in the
+   window between first paint and the manifest loading. */
+#body-sprite.body-happy      { background-image: var(--sprite-happy,     url('body_sprites/happy.png')); }
+#body-sprite.body-sad        { background-image: var(--sprite-sad,       url('body_sprites/sad.png')); }
+#body-sprite.body-surprised  { background-image: var(--sprite-surprised, url('body_sprites/surprised.png')); }
+#body-sprite.body-annoyed    { background-image: var(--sprite-annoyed,   url('body_sprites/angry.png')); }
+#body-sprite.body-thinking   { background-image: var(--sprite-thinking,  url('body_sprites/thinking.png')); }
+#body-sprite.body-excited    { background-image: var(--sprite-excited,   url('body_sprites/excited.png')); }
+#body-sprite.body-flustered  { background-image: var(--sprite-flustered, url('body_sprites/flustered.png')); }
 
 /* Neutral — idle animation while waiting for input.
    idle_strip.png is 4 cells wide: open | shut | gaze-left | gaze-right.
    Every cell shares one identical body; only the eyes differ, so nothing but
-   the eyes can move. Rebuild it with: python3 tools_build_idle.py
+   the eyes can move. Rebuild it with: python3 tools_build_idle.py for the
+   built-in character, or tools_build_char.py --idle for one under characters/.
    step-end holds each keyframe, so the eyes cut between frames instead of
-   sliding — background-position is interpolatable and would otherwise scroll. */
+   sliding — background-position is interpolatable and would otherwise scroll.
+
+   A character built from a pose sheet (tools_build_char.py --sheet) has a wider
+   strip whose cells are whole frames, and needs its own timeline to say what
+   those frames mean. Both come from characters.json via app.js; the defaults
+   here are what the built-in character has always used, so leaving the manifest
+   block out keeps the old behaviour exactly. The cell stays 256px wide at any
+   count, which is what keeps the pixel offsets below valid for every strip. */
 #body-sprite.body-neutral {
-  background-image: url('body_sprites/idle_strip.png');
-  background-size: 400% 100%;      /* 4 cells, each exactly 256x384 */
+  background-image: var(--sprite-idle, url('body_sprites/idle_strip.png'));
+  background-size: calc(var(--idle-cells, 4) * 100%) 100%;
   background-position: 0 bottom;   /* frame 0; the base rule's `center` would
                                       splice two half-cells when not animating */
-  animation: hermesIdle 8s step-end infinite;
+  animation: var(--idle-anim, hermesIdle) 8s step-end infinite;
 }
 
 /* Offsets are exact pixels, NOT percentages. The strip is downscaled to fit
@@ -1074,6 +1131,30 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   64%    { background-position-x: -768px; }    /* glance right */
   73.75% { background-position-x: 0px; }         /* back to front */
   95%    { background-position-x: -256px; }    /* blink */
+  96.5%  { background-position-x: 0px; }
+}
+
+/* The 8-cell whole-frame timeline (vera). Two groups of four, held apart by a
+   rest on cell 0 so the cut between them reads as her settling rather than as a
+   strobe — the groups come from different rows of the sheet and differ by more
+   than the pose. Blink cells share the body they cut from; the weight-shift
+   cells do not, which is the cost of animating a body from drawn frames. */
+@keyframes framesIdle {
+  0%     { background-position-x: 0px; }        /* rest — long hold */
+  30%    { background-position-x: -256px; }     /* lids down */
+  31.5%  { background-position-x: -512px; }     /* shut */
+  33%    { background-position-x: -256px; }     /* lids up */
+  34%    { background-position-x: 0px; }
+  50%    { background-position-x: -1024px; }    /* weight shift begins */
+  54%    { background-position-x: -1280px; }
+  58%    { background-position-x: -1536px; }    /* leg crosses behind */
+  62%    { background-position-x: -1792px; }    /* leg at its highest */
+  66%    { background-position-x: -1536px; }
+  70%    { background-position-x: -1280px; }
+  74%    { background-position-x: -1024px; }
+  78%    { background-position-x: -768px; }     /* settles, lids low */
+  82%    { background-position-x: 0px; }
+  95%    { background-position-x: -512px; }     /* blink */
   96.5%  { background-position-x: 0px; }
 }
 

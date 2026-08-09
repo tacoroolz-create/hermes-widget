@@ -102,12 +102,26 @@ browser-supplied `Authorization` header in preference to its own.
 
 | Command | Effect |
 |---|---|
-| `/new` | Clear the conversation and start a new session id |
-| `/model` | Show the current model and everything the server reported |
-| `/model <id>` | Switch model immediately |
-| `/learn <skill>` | Ask the agent to load a named skill |
+| `/help` (`/?`, `/commands`) | List the commands available on the current backend |
+| `/new` (`/clear`, `/reset`) | Clear the conversation and start a new session id |
+| `/backend [name]` | Show or switch which agent answers — `hermes` or `claude` |
+| `/character [name]` | Show or switch the on-screen character |
+| `/cwd [path]` (`/folder`) | *claude only.* Show or change the folder the agent works in |
+| `/model [id]` | *hermes only.* Show or switch the model |
+| `/learn <skill>` | *hermes only.* Ask the agent to load a named skill |
 
-Prefixes work (`/mod`, `/ne`). `Enter` sends, `Shift+Enter` inserts a newline.
+Names are exact — a command owns its name and its aliases, and nothing else.
+(Prefix matching used to resolve `/mod` and `/ne`, which meant every command had
+as many names as it had prefixes and none of them was the real one.)
+
+`Enter` sends, `Shift+Enter` inserts a newline, and `Esc` stops a reply in
+progress — as does the send button, which reads **STOP** while she is answering.
+On the `claude` backend anything else starting with `/` is passed straight
+through, so the CLI's own commands (`/compact`, `/cost`) still work.
+
+The conversation is kept in `localStorage` per backend, so a reload, a relaunch
+or a trip through the other backend and back all come back to what was said.
+`/new` is what throws it away.
 
 ---
 
@@ -212,8 +226,10 @@ Sanity-check the config discovery (no test framework needed):
 python3 test_serve.py
 ```
 
-`_sheet_tiles/`, `_portrait_review/`, `portrait_tiles_raw/` and the
-`body_sprites_*.png` sheets are intermediate art assets, not used at runtime.
+`body_sprites/_source_sheet.png` is the master art for the built-in character
+and the only input `tools_build_idle.py` takes; everything shipped is derived
+from it. The other intermediate sheets and tile dumps were deleted — they were
+byproducts of building it once, and git remembers them.
 
 ---
 

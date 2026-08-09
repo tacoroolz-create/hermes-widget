@@ -90,6 +90,51 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
         web.evaluateJavaScript("window.hermesPush && window.hermesPush(\(literal)[0])")
     }
 
+    /// Point the page at another character, keeping its portrait in step with
+    /// the desktop sprite.
+    ///
+    /// Goes through app.js's own `applyCharacter` rather than poking the CSS
+    /// variables from here: that one function already knows the annoyed/angry
+    /// filename mismatch and the idle-strip special case, and duplicating that
+    /// knowledge in Swift is how the two drift apart. The localStorage write is
+    /// what `/character` does too, so a page reload keeps the menu's choice.
+    func setCharacter(_ name: String) {
+        guard let json = try? JSONSerialization.data(withJSONObject: [name]),
+              let literal = String(data: json, encoding: .utf8) else { return }
+        web.evaluateJavaScript("""
+          (function (n) {
+            localStorage.setItem('hermes-character', n);
+            if (typeof applyCharacter === 'function') applyCharacter(n);
+          })(\(literal)[0])
+        """)
+    }
+
+    /// Put text in the message box without sending it — a dropped file's path,
+    /// which is the start of a sentence, not the whole of one.
+    func insert(_ text: String) {
+        guard let json = try? JSONSerialization.data(withJSONObject: [text]),
+              let literal = String(data: json, encoding: .utf8) else { return }
+        web.evaluateJavaScript("""
+          (function (t) {
+            const input = document.getElementById('input');
+            if (!input) return;
+            input.value = input.value ? input.value.replace(/\\s*$/, ' ') + t : t + ' ';
+            input.dispatchEvent(new Event('input'));   // the auto-resize listens for it
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          })(\(literal)[0])
+        """)
+    }
+
+    /// Say something in the log as the app rather than as either party — the
+    /// same channel `/backend` and `/character` report through, reused so a
+    /// change made from the menu reads identically to one made by command.
+    func system(_ text: String) {
+        guard let json = try? JSONSerialization.data(withJSONObject: [text]),
+              let literal = String(data: json, encoding: .utf8) else { return }
+        web.evaluateJavaScript("window.appendSystemMsg && appendSystemMsg(\(literal)[0])")
+    }
+
     /// Say something as the user. Typed into the real input and submitted, so
     /// slash commands, history, streaming and the expression scan all behave
     /// exactly as they do from the keyboard.

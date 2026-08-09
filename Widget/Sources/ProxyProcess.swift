@@ -42,6 +42,11 @@ final class ProxyProcess {
         // Which agent answers, remembered from last launch. serve.py owns the
         // live value once running; this only decides where it starts.
         env["HERMES_BACKEND"] = Backend.saved
+        // Same shape for the folder the agent may work in. Unset means serve.py
+        // picks — home, deliberately not the bundle this script was read from.
+        if !WorkingFolder.saved.isEmpty {
+            env["HERMES_CLAUDE_CWD"] = WorkingFolder.saved
+        }
 
         process.executableURL = python
         process.arguments = [script.path]

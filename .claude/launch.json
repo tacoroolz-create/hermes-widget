@@ -4,14 +4,22 @@
     {
       "name": "hermes-frontend",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "7654"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "7654"
+      ],
       "port": 7654
     },
     {
       "name": "hermes-widget",
-      "runtimeExecutable": "python3",
-      "runtimeArgs": ["serve.py"],
-      "port": 8766
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "HERMES_SKIN_PORT=${PORT:-8766} exec python3 serve.py"
+      ],
+      "port": 8766,
+      "autoPort": true
     }
   ]
 }

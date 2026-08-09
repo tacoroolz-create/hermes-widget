@@ -27,8 +27,8 @@ echo "==> compiling"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# Whole-module optimization: it is five files, so the build is fast either way,
-# and cross-file inlining is free here.
+# Whole-module optimization: it is a handful of files, so the build is fast
+# either way, and cross-file inlining is free here.
 swiftc -O -wmo \
 	-target arm64-apple-macos13.0 \
 	-sdk "$SDK" \
@@ -52,6 +52,17 @@ cp index.html app.js style.css serve.py "$WEB/"
 cp portrait.png "$WEB/"
 cp body_sprites/*.png "$WEB/body_sprites/"
 rm -f "$WEB/body_sprites/"*.orig.png "$WEB/body_sprites/_source_sheet.png"
+
+# Selectable characters. Both front ends read this same manifest — app.js over
+# HTTP, and Sprite.swift straight out of the bundle — so the roster cannot
+# disagree between the chat portrait and the desktop sprite.
+cp characters.json "$WEB/"
+if [ -d characters ]; then
+	mkdir -p "$WEB/characters"
+	cp -R characters/. "$WEB/characters/"
+	# tools_build_char.py's backups are source history, not artwork to ship.
+	find "$WEB/characters" -name '*.orig.png' -delete
+fi
 
 # Ad-hoc signature. Not distribution signing — it is what lets SMAppService
 # register a login item and stops Gatekeeper treating each rebuild as a brand

@@ -61,6 +61,8 @@ let streaming = false;
 let inflight = null;
 let sessionId = localStorage.getItem('hermes-session-id') || '';
 let lastTokens = { prompt: 0, completion: 0, total: 0 };
+// When the streaming reply was last re-rendered — see the paint budget in send().
+let lastPaint = 0;
 
 // ── Portrait expression system ────────────────────────────────────────────────
 
@@ -92,6 +94,78 @@ const EMOTION_TO_BODY = {
 
 const ALL_EXPR_CLASSES = Object.values(EMOTION_TO_SPRITE);
 const ALL_BODY_CLASSES = Object.values(EMOTION_TO_BODY);
+
+// ── Character selection ───────────────────────────────────────────────────────
+//
+// The sprites live behind CSS custom properties (see style.css), so swapping
+// characters is nine setProperty calls and no DOM work. The variable must carry
+// the whole url(...) value: CSS cannot splice a directory variable into a path.
+//
+// The class suffix and the filename disagree for one state — CSS says
+// `body-annoyed`, the file on disk is `angry.png` — so the mapping is explicit
+// rather than inferred from the class name.
+const BODY_SPRITE_FILES = {
+  happy: 'happy', sad: 'sad', surprised: 'surprised', annoyed: 'angry',
+  thinking: 'thinking', excited: 'excited', flustered: 'flustered',
+};
+
+let characterManifest = null;
+let activeCharacter = '';
+
+function applyCharacter(name) {
+  const c = characterManifest?.characters?.[name];
+  if (!c) return false;
+  const root = document.documentElement.style;
+  for (const [slot, file] of Object.entries(BODY_SPRITE_FILES)) {
+    root.setProperty(`--sprite-${slot}`, `url('${c.dir}/${file}.png')`);
+  }
+  root.setProperty('--sprite-idle', `url('${c.dir}/idle_strip.png')`);
+  root.setProperty('--sprite-portrait', `url('${c.portrait}')`);
+  // Same clear-then-set as the glow below: a wider strip left set behind would
+  // slice the next character's 4 cells into eighths.
+  for (const k of ['cells', 'anim']) root.removeProperty(`--idle-${k}`);
+  if (c.idle) {
+    root.setProperty('--idle-cells', c.idle.cells);
+    root.setProperty('--idle-anim', c.idle.anim);
+  }
+  // Clearing first matters: switching from a glowing character to a plain one
+  // would otherwise leave the previous lens burning over the new sprite.
+  for (const k of ['x', 'y', 'size', 'color']) root.removeProperty(`--glow-${k}`);
+  if (c.glow) {
+    root.setProperty('--glow-x', `${c.glow.x}px`);
+    root.setProperty('--glow-y', `${c.glow.y}px`);
+    root.setProperty('--glow-size', `${c.glow.size}px`);
+    root.setProperty('--glow-color', c.glow.color);
+  }
+  activeCharacter = name;
+  return true;
+}
+
+// Explicit choice beats a binding beats the default. Without the first rule a
+// user who picked a character would silently lose it every time the backend
+// changed, since /backend re-runs this.
+function resolveCharacter() {
+  const pinned = localStorage.getItem('hermes-character');
+  if (pinned && characterManifest?.characters?.[pinned]) return pinned;
+  const bind = characterManifest?.bind || {};
+  return bind[`backend:${activeBackend}`]
+      || bind[`profile:${activeProfile}`]
+      || characterManifest?.default
+      || 'hermes';
+}
+
+async function loadCharacters() {
+  try {
+    const res = await fetch('characters.json', { cache: 'no-store' });
+    if (!res.ok) return;                 // no manifest: CSS fallbacks still work
+    characterManifest = await res.json();
+    applyCharacter(resolveCharacter());
+  } catch {
+    /* Same as above — a missing or malformed manifest leaves the built-in
+       character rendering from the CSS fallback values, so the widget still
+       runs. Not worth a visible error. */
+  }
+}
 
 let currentExpression = '';
 let reactTimeout = null;
@@ -272,6 +346,50 @@ async function applyModelContext(model = cfg.model, typed = 0) {
   updateContextUI();
 }
 
+// ── Transcript ────────────────────────────────────────────────────────────────
+//
+// The conversation used to live only in `history`, so a reload, a relaunch or a
+// backend switch — which reloads the page — threw it away with no warning. It is
+// stored per backend because the two are separate conversations: hermes replays
+// this array to the API every turn, and Claude Code keeps its own transcript on
+// disk that this only mirrors.
+const HISTORY_MAX = 60;   // messages kept; the chat log is not an archive
+const historyKey = (backend = activeBackend) => `hermes-history-${backend}`;
+
+function saveHistory(backend = activeBackend) {
+  try {
+    localStorage.setItem(historyKey(backend), JSON.stringify(history.slice(-HISTORY_MAX)));
+    // The LVL meter goes with it. A restored conversation beside a meter reading
+    // 00 is a small lie about how full the window is.
+    localStorage.setItem(`${historyKey(backend)}-tokens`, JSON.stringify(lastTokens));
+  } catch { /* quota or private mode — the session works, it just won't survive */ }
+}
+
+function loadHistory(backend = activeBackend) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(historyKey(backend)) || '[]');
+    return Array.isArray(saved) ? saved.filter(m => m?.role && typeof m.content === 'string') : [];
+  } catch { return []; }
+}
+
+// Replace what is on screen with `history`, or the welcome block if it is empty.
+function showTranscript(note = '') {
+  $('messages').innerHTML = '';
+  if (history.length) {
+    for (const m of history) appendMessage(m.role, m.content);
+    if (note) appendSystemMsg(note);
+    return;
+  }
+  const welcome = document.createElement('div');
+  welcome.id = 'welcome';
+  welcome.innerHTML = `
+    <p class="welcome-name">${escHtml(displayName())}</p>
+    <p class="ready-text">${escHtml(note || 'System ready.')}<br>Awaiting your command<span class="blink">…</span></p>
+    <p class="endpoint-hint">ENDPOINT: ${escHtml(cfg.endpoint)}</p>
+  `;
+  $('messages').appendChild(welcome);
+}
+
 function ensureSessionId() {
   if (!sessionId) {
     sessionId = `skin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -282,6 +400,15 @@ function ensureSessionId() {
 
 // ── Markdown (minimal) ────────────────────────────────────────────────────────
 
+// Everything outside a fence is escaped *before* any markup is inserted.
+//
+// Model output is not trusted input. An agent that reads a web page, a repo or
+// an email can be told by that content what to write, and this page renders the
+// result with innerHTML into a document that holds the API key in localStorage,
+// can POST to /v1/chat/completions on its own origin, and — in the widget —
+// owns a bridge into the native host. Unescaped output meant a single
+// `<img src=x onerror=…>` in a reply was script execution with all of that in
+// reach. Escaping first is why the blockquote pattern matches `&gt;`.
 function renderMarkdown(text) {
   const blocks = [];
   text = text.replace(/```([\w]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
@@ -290,16 +417,18 @@ function renderMarkdown(text) {
     return `\x00BLOCK${i}\x00`;
   });
 
-  text = text.replace(/`([^`]+)`/g, (_, c) => `<code>${escHtml(c)}</code>`);
+  text = escHtml(text);
+
+  text = text.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
   text = text.replace(/^### (.+)$/gm, '<h3>$1</h3>');
   text = text.replace(/^## (.+)$/gm,  '<h2>$1</h2>');
   text = text.replace(/^# (.+)$/gm,   '<h1>$1</h1>');
   text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   text = text.replace(/\*(.+?)\*/g,     '<em>$1</em>');
   text = text.replace(/^---+$/gm, '<hr>');
-  text = text.replace(/^> (.+)$/gm, '<blockquote>$1</blockquote>');
+  text = text.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
   text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    (_, label, href) => `<a href="${safeUrl(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
 
   text = text.replace(/((?:^[*\-] .+\n?)+)/gm, match => {
     const items = match.trim().split('\n')
@@ -323,8 +452,19 @@ function renderMarkdown(text) {
   return text;
 }
 
+// Quotes included: the link rule below drops a captured URL into an attribute,
+// and without them `[x](" onerror="…)` closes the attribute and opens another.
 function escHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+          .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// A link is a click away from running whatever its scheme says. Only schemes
+// that navigate survive; javascript:, data: and friends keep their visible label
+// but lead nowhere.
+function safeUrl(href) {
+  const url = href.trim();
+  return /^(https?:\/\/|mailto:|#|\.{0,2}\/)/i.test(url) ? url : '#';
 }
 
 // ── DOM helpers ───────────────────────────────────────────────────────────────
@@ -385,10 +525,19 @@ function setActivity(label) {
   }
 }
 
+// The send button turns into STOP rather than going dead. A reply you did not
+// want is exactly when you need a control, and the only way to stop one used to
+// be /new — which also threw away the conversation to do it.
 function setInputDisabled(v) {
   $('input').disabled = v;
-  $('send-btn').disabled = v;
+  $('send-btn').textContent = v ? 'STOP' : 'OK';
+  $('send-btn').classList.toggle('stopping', v);
   streaming = v;
+}
+
+// Cancel whatever is in flight. Safe to call when nothing is.
+function abortStream() {
+  if (inflight) { inflight.abort(); inflight = null; }
 }
 
 function setStatus(text, mode = 'ready') {
@@ -484,6 +633,7 @@ async function send(userText) {
   if (!userText.trim() || streaming) return;
 
   history.push({ role: 'user', content: userText });
+  saveHistory();
   appendMessage('user', userText);
   setInputDisabled(true);
   setActivity(cfg.activity ? 'PROCESSING' : null);
@@ -516,8 +666,12 @@ async function send(userText) {
     });
 
     if (!res.ok) {
-      const err = await res.text().catch(() => res.statusText);
-      throw new Error(`HTTP ${res.status}: ${err}`);
+      const raw = await res.text().catch(() => res.statusText);
+      let detail = raw;
+      try { detail = JSON.parse(raw)?.error?.message || raw; } catch { /* not JSON */ }
+      // 429 is "she is still answering the last one" — a state with a sentence
+      // that already explains itself, not an HTTP failure to paste at the user.
+      throw new Error(res.status === 429 ? detail : `HTTP ${res.status}: ${detail}`);
     }
 
     const reader = res.body.getReader();
@@ -547,9 +701,17 @@ async function send(userText) {
 
         if (delta.content) {
           fullContent += delta.content;
-          bodyEl.innerHTML = renderMarkdown(fullContent);
+          // Markdown is re-parsed from the whole reply each paint, so painting
+          // per chunk is quadratic — a long answer spends more time re-rendering
+          // than it does arriving. 20fps is faster than anyone reads; the final
+          // render after the loop is what guarantees nothing is left unpainted.
+          const now = Date.now();
+          if (now - lastPaint > 50) {
+            lastPaint = now;
+            bodyEl.innerHTML = renderMarkdown(fullContent);
+            scrollBottom();
+          }
           bodyEl.classList.add('stream-cursor');
-          scrollBottom();
           setPortraitExpression(detectExpression(fullContent));
           setStatus('STREAMING', 'busy');
         }
@@ -566,9 +728,12 @@ async function send(userText) {
       }
     }
 
+    bodyEl.innerHTML = renderMarkdown(fullContent);
     bodyEl.classList.remove('stream-cursor');
+    scrollBottom();
     setActivity(null);
     history.push({ role: 'assistant', content: fullContent || '(no content)' });
+    saveHistory();
     setStatus('READY', 'ready');
     setTimeout(() => setPortraitExpression('neutral'), 2500);
     // The host decides whether this warrants a bubble — it knows whether the
@@ -576,23 +741,35 @@ async function send(userText) {
     toSprite({ event: 'reply', text: fullContent });
 
   } catch (err) {
-    bodyEl.closest('.msg')?.remove();
-    history.pop();
-    // An abort is the user cancelling — clearing, or switching backends. That
-    // is not an error and should not put her in a sad face about it.
+    // An abort is the user cancelling — STOP, clearing, or switching backends.
+    // That is not an error and should not put her in a sad face about it. What
+    // did arrive before the stop is kept: half an answer is often the half you
+    // wanted, and throwing it away was a second surprise on top of the first.
     if (err.name === 'AbortError') {
+      bodyEl.classList.remove('stream-cursor');
+      if (fullContent) {
+        bodyEl.innerHTML = renderMarkdown(fullContent);
+        history.push({ role: 'assistant', content: fullContent });
+        saveHistory();
+      } else {
+        bodyEl.closest('.msg')?.remove();
+        history.pop();
+        saveHistory();
+      }
       setActivity(null);
       setStatus('STANDBY', 'ready');
-      setStreaming(false);
-      setInputDisabled(false);
       return;
     }
+    bodyEl.closest('.msg')?.remove();
+    history.pop();
+    saveHistory();
     appendError(err.message);
     setActivity(null);
     setStatus('ERROR', 'error');
     setPortraitExpression('sad');
     setTimeout(() => setPortraitExpression('neutral'), 3000);
   } finally {
+    inflight = null;
     setInputDisabled(false);
     $('input').focus();
   }
@@ -764,6 +941,21 @@ const COMMANDS = [
     run: cmdBackend,
   },
   {
+    name: 'character',
+    aliases: ['char'],
+    usage: '/character [name]',
+    desc: 'Show or switch the on-screen character',
+    run: cmdCharacter,
+  },
+  {
+    name: 'cwd',
+    aliases: ['folder'],
+    usage: '/cwd [path]',
+    desc: 'Show or change the folder Claude Code works in',
+    run: cmdCwd,
+    backends: ['claude'],
+  },
+  {
     name: 'model',
     aliases: [],
     usage: '/model [name]',
@@ -795,23 +987,16 @@ function cmdClear() {
   // Cancel anything still streaming before emptying the page under it.
   // Without this the in-flight reply keeps writing into a detached node and
   // then pushes its turn onto a history that was just cleared.
-  if (inflight) { inflight.abort(); inflight = null; }
+  abortStream();
   history = [];
+  saveHistory();
   lastTokens = { prompt: 0, completion: 0, total: 0 };
   sessionId = '';
   localStorage.removeItem('hermes-session-id');
   updateContextUI();
-  $('messages').innerHTML = '';
   setPortraitExpression('neutral');
   setStatus('STANDBY', 'ready');
-  const welcome = document.createElement('div');
-  welcome.id = 'welcome';
-  welcome.innerHTML = `
-    <p class="welcome-name">${escHtml(displayName())}</p>
-    <p class="ready-text">Session cleared.<br>Awaiting your command<span class="blink">…</span></p>
-    <p class="endpoint-hint">ENDPOINT: ${escHtml(cfg.endpoint)}</p>
-  `;
-  $('messages').appendChild(welcome);
+  showTranscript('Session cleared.');
   appendSystemMsg('◆ Session cleared.');
 }
 
@@ -900,6 +1085,71 @@ function cmdHelp() {
   appendSystemMsg(msg);
 }
 
+function cmdCharacter(args) {
+  const want = (args || '').trim().toLowerCase();
+  const all = characterManifest?.characters;
+
+  if (!all) {
+    appendSystemMsg('◆ No characters.json loaded — using the built-in character.');
+    return;
+  }
+
+  const names = Object.keys(all);
+  if (!want) {
+    const list = names
+      .map(n => `${n === activeCharacter ? '▸' : ' '} ${n}${all[n].label ? ` (${all[n].label})` : ''}`)
+      .join('\n');
+    appendSystemMsg(`◆ Character: ${activeCharacter}\n${list}`);
+    return;
+  }
+
+  if (!all[want]) {
+    appendSystemMsg(`◆ No such character: ${want}\n◆ Available: ${names.join(', ')}`);
+    return;
+  }
+
+  const previous = activeCharacter;
+  applyCharacter(want);
+  localStorage.setItem('hermes-character', want);
+  appendSystemMsg(`◆ Character: ${previous} → ${want}`);
+}
+
+// Where the agent is allowed to work — the single most consequential setting on
+// this backend, and the one with no way to reach it before. The CLI reads and
+// writes files there, so a default of "wherever serve.py happens to live" meant
+// the widget's agent worked inside its own app bundle, on a copy of itself that
+// the next build deletes.
+async function cmdCwd(args) {
+  const want = (args || '').trim();
+  try {
+    const res = want
+      ? await fetch('/api/backend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cwd: want }),
+        })
+      : await fetch('/api/backend', { cache: 'no-store' });
+    const d = await res.json();
+    if (!res.ok || (want && !d.ok)) {
+      appendSystemMsg(`◆ ${d.detail || 'Could not change the working folder.'}`);
+      return;
+    }
+    if (!want) {
+      appendSystemMsg(`◆ Working folder: ${d.cwd}\n◆ Permissions: ${d.permissionMode}`);
+      return;
+    }
+    // The CLI's session is bound to the folder it was started in, so moving
+    // folders starts a new conversation on both sides rather than resuming the
+    // old one somewhere it no longer makes sense.
+    history = [];
+    saveHistory();
+    showTranscript();
+    appendSystemMsg(`◆ Working folder: ${d.cwd}\n◆ New conversation — the last one belonged to the old folder.`);
+  } catch (e) {
+    appendSystemMsg(`◆ Could not reach the proxy: ${e.message}`);
+  }
+}
+
 async function cmdBackend(args) {
   const want = (args || '').trim().toLowerCase();
 
@@ -935,15 +1185,25 @@ async function cmdBackend(args) {
     // /model — a feature that is supposed to leave the Hermes side alone
     // quietly discarding a Hermes setting.
     rememberModel(previous, cfg.model);
+    abortStream();
+    saveHistory(previous);          // this conversation belongs to the old agent
     activeBackend = d.backend;
     cfg.model = recallModel(d.backend) || d.model;
     saveConfig();
     applyModelContext(cfg.model);   // claude-code and a local model differ by ~2x
     // The two backends keep separate transcripts — the CLI has its own session
     // on disk. Carrying this window's history across would narrate one agent's
-    // replies to the other as if it had said them.
-    cmdClear();
+    // replies to the other as if it had said them, so the window swaps to the
+    // conversation that belongs to the agent now answering rather than binning
+    // both of them.
+    history = loadHistory();
+    lastTokens = { prompt: 0, completion: 0, total: 0 };
+    updateContextUI();
+    showTranscript();
     syncCommandHint();  // which commands exist just changed
+    // A backend may be bound to its own character. resolveCharacter keeps an
+    // explicit /character pick, so this only moves when nothing was pinned.
+    if (characterManifest) applyCharacter(resolveCharacter());
     appendSystemMsg(`◆ Backend: ${previous} → ${d.backend}`);
     if (d.backend === 'claude') {
       appendSystemMsg(`◆ Working in ${d.cwd} (${d.permissionMode}).`);
@@ -1062,8 +1322,10 @@ async function probeLink() {
 // Deliver one, however it got here.
 window.hermesPush = function (text) {
   if (!text) return;
+  $('welcome')?.remove();
   appendMessage('assistant', text);
   history.push({ role: 'assistant', content: text });
+  saveHistory();
   setPortraitExpression(detectExpression(text));
   setTimeout(() => setPortraitExpression('neutral'), 2500);
 };
@@ -1091,6 +1353,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   await hydrateFromProxy();
   syncNameChrome();
   updateContextUI();
+  // After hydrate: the transcript is stored per backend and the manifest can
+  // bind a character to the detected profile or backend, and none of those are
+  // known until the proxy has answered.
+  history = loadHistory();
+  if (history.length) {
+    try { lastTokens = { ...lastTokens, ...JSON.parse(
+      localStorage.getItem(`${historyKey()}-tokens`) || '{}') }; } catch { /* meter starts at 0 */ }
+    showTranscript();
+    updateContextUI();
+  }
+  await loadCharacters();
 
   if ($('endpoint-hint')) $('endpoint-hint').textContent = `ENDPOINT: ${cfg.endpoint}`;
   probeLink();
@@ -1119,9 +1392,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !$('settings-panel').classList.contains('hidden')) {
-      closeSettings();
-    }
+    if (e.key !== 'Escape') return;
+    if (!$('settings-panel').classList.contains('hidden')) closeSettings();
+    else if (streaming) abortStream();   // the keyboard half of the STOP button
   });
 
   // Model select → text input sync
@@ -1135,15 +1408,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Clear button
-  $('clear-btn').addEventListener('click', () => {
-    if (streaming) return;
-    cmdClear();
-  });
+  // Clear button. No longer refused mid-stream — cmdClear cancels the reply
+  // first, and being unable to clear was only ever a symptom of having no way
+  // to stop one.
+  $('clear-btn').addEventListener('click', cmdClear);
 
   // Input form — intercept slash commands
   $('input-form').addEventListener('submit', async e => {
     e.preventDefault();
+    // Checked before the empty-text guard: while streaming the button is STOP
+    // and the box is disabled, so there is never any text to submit with it.
+    if (streaming) { abortStream(); return; }
     const text = $('input').value.trim();
     if (!text) return;
 
