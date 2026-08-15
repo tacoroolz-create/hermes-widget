@@ -30,7 +30,12 @@ ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("HERMES_SKIN_HOST", "127.0.0.1")
 PORT = int(os.environ.get("HERMES_SKIN_PORT", "8766"))
 UPSTREAM = os.environ.get("HERMES_API_URL", "http://127.0.0.1:8642").rstrip("/")
+UPSTREAM_PINNED = bool(os.environ.get("HERMES_API_URL", "").strip())
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
+# HERMES_HOME follows the active profile; profiles are always found under the
+# home we started from.
+HERMES_ROOT = HERMES_HOME
+_profile_lock = threading.Lock()
 
 # ── Backend selection ─────────────────────────────────────────────────────────
 #
@@ -139,6 +144,98 @@ def stop_claude() -> None:
         proc = _claude_proc
     if proc is not None:
         proc.stop()
+
+
+# ── Starting the hermes gateway ──────────────────────────────────────────────
+#
+# The claude backend spawns its CLI on first message (claude_process()); the
+# hermes backend had no equivalent, so a message sent while the gateway was down
+# just came back as a 502 the user could do nothing about from inside the
+# widget. Same shape as the other backend now: first message starts it.
+_gateway_proc = None
+_gateway_profile = None  # which profile _gateway_proc was spawned for
+
+
+def _upstream_listening() -> bool:
+    parts = urllib.parse.urlsplit(UPSTREAM)
+    try:
+        with socket.create_connection((parts.hostname or "127.0.0.1",
+                                       parts.port or 80), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _find_hermes() -> str:
+    """Launched from Finder the app inherits a minimal PATH, so look first."""
+    env_bin = os.environ.get("HERMES_BIN", "").strip()
+    candidates = [env_bin] if env_bin else []
+    candidates += [
+        os.path.expanduser("~/.local/bin/hermes"),
+        "/opt/homebrew/bin/hermes",
+        "/usr/local/bin/hermes",
+    ]
+    for path in candidates:
+        if path and os.access(path, os.X_OK):
+            return path
+    from shutil import which
+    return which("hermes") or ""
+
+
+def ensure_upstream(timeout: float = 30.0) -> bool:
+    """Start this profile's gateway if nothing is answering on its port.
+
+    Only for the port we derived from the profile's own config: a pinned
+    HERMES_API_URL points somewhere we did not choose and do not own.
+    """
+    global _gateway_proc, _gateway_profile
+    if _upstream_listening():
+        return True
+    if UPSTREAM_PINNED:
+        return False
+    with _profile_lock:
+        if (_gateway_proc is not None and _gateway_proc.poll() is None
+                and _gateway_profile == ACTIVE_PROFILE):
+            pass  # already starting — fall through and wait on the port
+        else:
+            # Find the binary before killing anything: terminating the old
+            # gateway and then failing to spawn a replacement would leave the
+            # profile we came from broken too.
+            hermes = _find_hermes()
+            if not hermes:
+                return False
+            # A live gateway for a *different* profile will never bind this
+            # port; replace it (we only ever stop gateways we started).
+            if _gateway_proc is not None and _gateway_proc.poll() is None:
+                _gateway_proc.terminate()
+            args = [hermes]
+            if ACTIVE_PROFILE and ACTIVE_PROFILE != "default":
+                args += ["--profile", ACTIVE_PROFILE]
+            args += ["gateway", "run"]
+            try:
+                _gateway_proc = subprocess.Popen(
+                    args, cwd=str(Path.home()),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                return False
+            _gateway_profile = ACTIVE_PROFILE
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _upstream_listening():
+            return True
+        if _gateway_proc is not None and _gateway_proc.poll() is not None:
+            return False  # it died; no point waiting out the clock
+        time.sleep(0.4)
+    return False
+
+
+def stop_gateway() -> None:
+    """Only ever stops a gateway *we* started — never a pre-existing one."""
+    proc = _gateway_proc
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
 
 
 def load_api_key() -> str:
@@ -303,6 +400,79 @@ def detect_active_profile() -> str:
     return "default"
 
 
+# ── Profile selection ─────────────────────────────────────────────────────────
+#
+# A Hermes profile is a whole home directory: its own config.yaml, its own .env,
+# and its own api_server port. So switching profile is not one setting, it is
+# every setting this proxy reads — which is why HERMES_HOME is a variable rather
+# than the constant it looks like.
+PROFILES_DIR = HERMES_ROOT / "profiles"
+
+
+def list_profiles() -> list:
+    """'default' (the top-level home) plus every profile directory under it."""
+    names = ["default"]
+    try:
+        names += sorted(p.name for p in PROFILES_DIR.iterdir()
+                        if (p / "config.yaml").is_file())
+    except OSError:
+        pass
+    return names
+
+
+def _profile_home(name: str) -> Path:
+    return HERMES_ROOT if name == "default" else PROFILES_DIR / name
+
+
+def _profile_port(home: Path) -> int:
+    """The port that profile's gateway binds `platforms.api_server` to.
+
+    config.yaml has more than one `api_server:` key and only one of them carries
+    a port, so this walks each block rather than grabbing the first `port:` in
+    the file — which is how you end up talking to the dashboard.
+    """
+    try:
+        text = (home / "config.yaml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 8642
+    for m in re.finditer(r"^(\s*)api_server:\s*$", text, re.MULTILINE):
+        indent = len(m.group(1))
+        for line in text[m.end():].splitlines()[1:]:
+            if line.strip() and (len(line) - len(line.lstrip())) <= indent:
+                break  # dedented out of the block
+            pm = re.match(r"\s*port:\s*(\d+)", line)
+            if pm:
+                return int(pm.group(1))
+    return 8642
+
+
+def set_profile(name: str) -> bool:
+    """Point the proxy at another profile's home, key and port.
+
+    Returns False for a name with no profile directory. An explicit
+    HERMES_API_URL still wins — someone who pinned the upstream by hand meant it.
+    """
+    global HERMES_HOME, UPSTREAM, API_KEY, CONTEXT_LENGTH, ACTIVE_PROFILE, _models_cache
+    name = (name or "").strip()
+    if name not in list_profiles():
+        return False
+    with _profile_lock:
+        HERMES_HOME = _profile_home(name)
+        ACTIVE_PROFILE = name
+        # Each profile signs with its own key; carrying the old one over is a
+        # 401 that looks like the server being down.
+        API_KEY = load_api_key()
+        CONTEXT_LENGTH = load_context_length()
+        if not UPSTREAM_PINNED:
+            UPSTREAM = f"http://127.0.0.1:{_profile_port(HERMES_HOME)}"
+    # Both of these describe the profile we just left.
+    with _models_lock:
+        _models_cache = (0.0, [])
+    with _ctx_lock:
+        _ctx_cache.clear()
+    return True
+
+
 def fetch_upstream_models() -> list:
     """Fetch available model IDs from the upstream Hermes API."""
     if not API_KEY:
@@ -397,6 +567,11 @@ def _scan_models() -> list:
 API_KEY = load_api_key()
 CONTEXT_LENGTH = load_context_length()
 ACTIVE_PROFILE = detect_active_profile()
+# Adopt the detected profile's home/key/port when it really is a profile on
+# disk. A name with no profile directory would otherwise haunt /api/profile
+# while the proxy actually serves the default home, so drop it outright.
+if not set_profile(ACTIVE_PROFILE):
+    ACTIVE_PROFILE = "default"
 
 # ── Proactive push ───────────────────────────────────────────────────────────
 # The widget needs the agent to be able to speak first, which the chat API alone
@@ -462,6 +637,7 @@ class SkinHandler(SimpleHTTPRequestHandler):
                     "proxyAuth": bool(API_KEY),
                     "hasKey": bool(API_KEY),
                     "profile": ACTIVE_PROFILE,
+                    "profiles": list_profiles(),
                     "availableModels": models,
                     "backend": active,
                     "backends": list(BACKENDS),
@@ -491,6 +667,9 @@ class SkinHandler(SimpleHTTPRequestHandler):
         if path == "/api/backend":
             self._send_json(200, self._backend_state())
             return
+        if path == "/api/profile":
+            self._send_json(200, self._profile_state())
+            return
         if path.startswith("/v1/"):
             # GET /v1/models is harmless, but the same handler serves the
             # streaming endpoints, so it is guarded with the rest.
@@ -519,6 +698,21 @@ class SkinHandler(SimpleHTTPRequestHandler):
             # Hardcoding it here meant a switch back to hermes overwrote a model
             # the user had chosen with /model.
             "model": CLAUDE_MODEL_LABEL if active == "claude" else _default_hermes_model(),
+        }
+
+    def _profile_state(self) -> dict:
+        ok, detail = probe_upstream()
+        return {
+            "profile": ACTIVE_PROFILE,
+            "available": list_profiles(),
+            "upstream": UPSTREAM,
+            "pinned": UPSTREAM_PINNED,
+            # Not "ok": the POST reply merges this dict over its own {"ok": True},
+            # and "the switch worked" and "something is listening there" are
+            # different answers. Switching to a profile whose gateway is down is
+            # a successful switch.
+            "upstreamOk": ok,
+            "detail": detail,
         }
 
     def do_POST(self) -> None:  # noqa: N802
@@ -559,6 +753,20 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 if get_backend() != "claude":
                     stop_claude()
             self._send_json(200, {"ok": True, **self._backend_state()})
+            return
+        if path == "/api/profile":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            try:
+                body = json.loads(raw) if raw.lstrip().startswith("{") else {"profile": raw}
+            except (json.JSONDecodeError, AttributeError):
+                body = {"profile": raw}
+            want = body.get("profile") if isinstance(body, dict) else raw
+            if not set_profile(str(want or "")):
+                self._send_json(400, {"ok": False, "detail": f"unknown profile: {want!r}",
+                                      "available": list_profiles()})
+                return
+            self._send_json(200, {"ok": True, **self._profile_state()})
             return
         if path == "/api/push":
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -801,6 +1009,10 @@ class SkinHandler(SimpleHTTPRequestHandler):
             self._claude_completions()
             return
 
+        # The hermes half of the same idea: the agent that answers has to be
+        # running, and on the first message of a cold boot it is not.
+        ensure_upstream()
+
         length = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(length) if length > 0 else None
         url = f"{UPSTREAM}{path}"
@@ -956,6 +1168,7 @@ def main() -> int:
         # The CLI is a child process; leaving it running would orphan a session
         # holding this working directory. Harmless no-op on the hermes backend.
         stop_claude()
+        stop_gateway()
         httpd.server_close()
     return 0
 

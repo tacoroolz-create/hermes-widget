@@ -317,7 +317,10 @@ Three things this settled:
   the hat brim are redrawn on every cell — an alpha diff lights up the entire
   figure, not just the face. Only the eye rectangle can come from a donor. This
   is the same conclusion `tools_build_idle.py` reached for the built-in
-  character, arrived at from a different sheet.
+  character, arrived at from a different sheet. It is a conclusion about
+  *sheets*, not about whole frames: the built-in character's idle now does play
+  frames, off a video clip where consecutive frames are consecutive renders of
+  one moment rather than independent redraws (`tools_build_video_idle.py`).
 - **The sheet has no leftward glance.** Six cells, and the eyes only ever sit
   forward or right. Cell 6 measures as a strong left glance until you notice its
   face is at a different scale — the alignment search runs to the end of its

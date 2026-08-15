@@ -84,7 +84,8 @@ and none of them is "go and locate the sprite":
   the menu quietly stops advertising the shortcut, and everything else still
   works.
 - **Click the sprite**, or the menu bar item.
-- **Say "Hey Hermes"** with Voice Chat on. She pulls a surprised face the moment
+- **Say "Hey Hermes"** (or whatever wake word you set) with Voice Chat on. She
+  pulls a surprised face the moment
   the wake word lands, so you know you were heard before you finish the sentence.
 - **Drop a file or a folder on her.** A folder sets the working directory; a
   file drops its path into the message box, ready to be a sentence.
@@ -122,6 +123,12 @@ launches). Say "Hey Hermes", then the message; about a second and a half of
 silence ends it. The reply is spoken back. **Voice ▸** picks from the macOS
 voices installed for your locale and previews each one as you choose it.
 
+**Wake Word…** changes what she answers to. The phrase is this app's own — no
+part of macOS knows it — so it can be anything the recogniser hears reliably;
+two or three distinct words work best. Its last word is matched on the first
+four letters, because the recogniser spells a name a dozen ways ("Hermes",
+"Hermès", "Herme's"). Blank restores "hey hermes".
+
 Both halves are the system's: `Speech` for recognition, `AVSpeechSynthesizer`
 for playback. No key, no service, no dependency.
 
@@ -149,7 +156,7 @@ The wake-word parser and the markdown-to-speech strip are pure functions with a
 check next to them:
 
 ```bash
-swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Tests/main.swift && build/voice_test
+swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Sources/AudioDevice.swift Widget/Sources/SpeechService.swift Widget/Sources/Voicebox.swift Widget/Tests/main.swift && build/voice_test
 ```
 
 ---
@@ -184,6 +191,25 @@ the two would disagree the first time either was used alone.
 Each backend keeps its own transcript, so switching clears the window. The
 model choice is remembered per backend — `hermes-agent-large` means nothing to
 Claude Code, and the reverse.
+
+### Profiles
+
+On the Hermes side, **Profile ▸** (or `/profile <name>`) chooses *which* Hermes
+answers. A profile is a whole home directory — `~/.hermes` for `default`,
+`~/.hermes/profiles/<name>` for the rest — with its own `config.yaml`, its own
+`.env`, and its own `platforms.api_server` port. So the switch moves the
+upstream, the API key and the model list together; moving any one of them alone
+is a 401 or a reply from the wrong agent, and both look like the server being
+down.
+
+The port is read from that profile's `config.yaml` rather than configured here,
+which is what lets the widget hold one profile while a gateway on `:8642` keeps
+working on something else. The roster is whatever directories exist, so a new
+profile needs no code change. `HERMES_API_URL` still overrides everything — set
+it and the port stops following the profile.
+
+Nothing starts a gateway for you. Switching to a profile that has none reports
+the refused connection and the command that fixes it.
 
 ### How it runs
 

@@ -18,6 +18,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// The wake word landed and she is now collecting the rest of the sentence.
     /// Fires once per command, not per partial result.
     var onWake: (() -> Void)?
+    /// Set by the settings panel while it is open: input level, 0…1, and every
+    /// transcript with whatever the wake-word match made of it. Nil the rest of
+    /// the time, which is also what turns the level maths off.
+    var onLevel: ((Float) -> Void)?
+    var onTranscript: ((String, String?) -> Void)?
+    /// Fires when she finishes speaking a reply — used to resume media that
+    /// was paused on the wake word.
+    var onDoneSpeaking: (() -> Void)?
 
     private let synth = AVSpeechSynthesizer()
     /// Only used when a specific output device is chosen — see `route`.
@@ -31,20 +39,60 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     private let captureQueue = DispatchQueue(label: "hermes.voice.capture")
     /// Proof the microphone is live: silence still arrives as buffers.
     private var heardAudio = false
+    /// Capture-queue only, and only when a speech service is doing the
+    /// listening: the current utterance, and whether one is already in flight.
+    private var utterance = Data()
+    private var uploading = false
+    /// Capture-queue only. When the level was last above `noiseFloor`.
+    private var lastLoud: CFTimeInterval = 0
     private let recognizer = SFSpeechRecognizer(locale: Locale.current)
         ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    /// Bumped for every task. A cancelled task still delivers its error, and
+    /// acting on that would restart the task that just replaced it — which is
+    /// how a single reply used to turn into a permanent restart loop.
+    private var generation = 0
     /// Fires when she has stopped hearing new words — that is what ends a command.
     private var endOfSpeech: Timer?
     private var pending: String?
+    /// "hold on" was heard: the end-of-speech timer stays frozen until new words
+    /// arrive, so a pause to think mid-command is not read as the end of it.
+    private var holding = false
+    /// Character count at which "hold on" was spoken, so the freeze fires
+    /// once and resumes only when the command grows past it. Without this,
+    /// the rolling partial transcript re-triggers the hold on every word.
+    private var heldAt: Int?
+    /// True between the wake word and the first real word — the window where the
+    /// thinking gap (if any) applies instead of the normal end-of-speech delay.
+    private var wakeLanded = false
     /// Her own voice comes back through the microphone. Nothing is transcribed
     /// while she is talking.
     private var speaking = false
+    /// Speech from outside Voice — the Reader's own synthesiser. Gates the
+    /// microphone exactly like `speaking`, or the open mic transcribes the
+    /// book being read aloud and can trip the wake word mid-chapter.
+    var externallySpeaking = false
+    /// Bumped per reply. A Voicebox generation outlives the reply that asked
+    /// for it often enough to matter.
+    private var spoken = 0
+    /// True while `speak` cancels the previous utterance to start a new one.
+    /// That cancel must not count as "done speaking" — it would un-duck the
+    /// music right over the reply that is about to play.
+    private var replacingUtterance = false
 
     override init() {
         super.init()
         synth.delegate = self
+        // The voice menu is built before anyone opens it, and the profiles it
+        // lists live in another app that may have gained one since last launch.
+        Voicebox.refresh(voiceboxURL)
+        // The engine outlives every reply, and CoreAudio reconfiguring under it
+        // — a speaker appearing, the system default changing, Bluetooth waking —
+        // silently returns it to the default device. This is the only warning.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(audioConfigurationChanged),
+            name: .AVAudioEngineConfigurationChange, object: output)
         if enabled { start() }
     }
 
@@ -58,10 +106,138 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
     }
 
-    /// Empty means the system default voice.
+    static let defaultWake = "hey hermes"
+
+    /// What she answers to. Nothing outside this app knows the phrase — it is
+    /// only the gate on an always-open microphone — so it is free to be
+    /// anything the recogniser hears reliably. Blank falls back to the default
+    /// rather than making every sentence a command.
+    var wakeWord: String {
+        get {
+            let saved = UserDefaults.standard.string(forKey: "voice.wake") ?? ""
+            return saved.isEmpty ? Self.defaultWake : saved
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.wake") }
+    }
+
+    /// How long a pause ends a command. The whole of voice mode's feel lives
+    /// here: too short cuts a sentence in half at the first breath, too long
+    /// makes every command feel hung. Hardware and how fast someone talks both
+    /// move it, so it is a knob rather than a constant.
+    var endOfSpeechDelay: Double {
+        get {
+            let saved = UserDefaults.standard.double(forKey: "voice.endDelay")
+            return saved > 0 ? saved : 2.5
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.endDelay") }
+    }
+
+    /// Background mode: voice commands are sent without showing the chat
+    /// window, replies don't show the bubble, and the wake word doesn't
+    /// animate the sprite. The reply is still in the chat log for later
+    /// reading. Off by default — the sprite and bubble are the point.
+    var backgroundMode: Bool {
+        get { UserDefaults.standard.bool(forKey: "voice.backgroundMode") }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.backgroundMode") }
+    }
+
+    /// Soft ticks that mark "she heard you" and "she stopped listening". Off is
+    /// silence; the default is on, because a microphone that gives no sign of
+    /// life is easy to talk past.
+    var earcons: Bool {
+        get { UserDefaults.standard.object(forKey: "voice.earcons") == nil
+            ? true : UserDefaults.standard.bool(forKey: "voice.earcons") }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.earcons") }
+    }
+
+    /// Short mood sounds (Glass, Hero, …) played before a reply that carries an
+    /// expression, instead of the synthesiser reading emoji names out loud. Off
+    /// only silences the sound — emoji are still stripped from spoken text.
+    var expressionSounds: Bool {
+        get { UserDefaults.standard.object(forKey: "voice.expressionSounds") == nil
+            ? true : UserDefaults.standard.bool(forKey: "voice.expressionSounds") }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.expressionSounds") }
+    }
+
+    /// Pause music/podcasts when the wake word fires, resume when she finishes
+    /// speaking. The pause is the system media key — every player honors it.
+    /// Off leaves the music running through her listening and her reply.
+    var duckMedia: Bool {
+        get { UserDefaults.standard.object(forKey: "voice.duckMedia") == nil
+            ? true : UserDefaults.standard.bool(forKey: "voice.duckMedia") }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.duckMedia") }
+    }
+
+    /// Extra grace before the first real word: after the wake word fires, the
+    /// end-of-speech timer uses this delay instead of `endOfSpeechDelay` until
+    /// words arrive. Zero is off — the wake word and the sentence run together.
+    var thinkingGap: Double {
+        get { UserDefaults.standard.double(forKey: "voice.thinkingGap") }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.thinkingGap") }
+    }
+
+    /// Anything quieter than this never reaches the recogniser. A fan, a
+    /// road outside, a room of other people — the recogniser will happily
+    /// transcribe all of it, which keeps the transcript growing and makes the
+    /// end of a sentence hard to find. Stored as linear RMS; zero is off, which
+    /// is the default, since a floor set blind is a microphone that hears
+    /// nothing. The settings panel sets it against a live meter.
+    var noiseFloor: Float {
+        get { UserDefaults.standard.float(forKey: "voice.floor") }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.floor") }
+    }
+
+    /// Where speech is transcribed. Empty is Apple's on-device recogniser;
+    /// anything else is the address of a service speaking the OpenAI
+    /// transcription shape — see `SpeechService`.
+    var speechURL: String {
+        get { UserDefaults.standard.string(forKey: "voice.stt") ?? "" }
+        set {
+            UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      forKey: "voice.stt")
+            // Which recogniser is used decides the capture format, so the
+            // session has to come back up on the other one.
+            if enabled { stop(); start() }
+        }
+    }
+
+    /// Empty means the system default voice. A Voicebox profile is stored here
+    /// too, under the `voicebox:` prefix — the choice is one list to the person
+    /// making it, so it is one setting.
     var voiceIdentifier: String {
         get { UserDefaults.standard.string(forKey: "voice.id") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "voice.id") }
+    }
+
+    static let voiceboxPrefix = "voicebox:"
+
+    /// The Apple voice matching `voice.id`, or nil for the system default.
+    /// A Voicebox selection ("voicebox:<id>") has no Apple counterpart, so
+    /// callers that can only use AVSpeechSynthesizer (the Reader) get the
+    /// default deliberately instead of a silently failed identifier lookup.
+    static func appleVoice() -> AVSpeechSynthesisVoice? {
+        let id = UserDefaults.standard.string(forKey: "voice.id") ?? ""
+        guard !id.isEmpty, !id.hasPrefix(voiceboxPrefix) else { return nil }
+        return AVSpeechSynthesisVoice(identifier: id)
+    }
+
+    /// The chosen Voicebox profile id, or nil when she speaks with Apple's
+    /// synthesiser.
+    var voiceboxProfile: String? {
+        guard !voiceboxURL.isEmpty, voiceIdentifier.hasPrefix(Self.voiceboxPrefix)
+        else { return nil }
+        return String(voiceIdentifier.dropFirst(Self.voiceboxPrefix.count))
+    }
+
+    /// Where speech is generated. Empty is `AVSpeechSynthesizer`; anything else
+    /// is the address of a Voicebox server — see `Voicebox`.
+    var voiceboxURL: String {
+        get { UserDefaults.standard.string(forKey: "voice.tts") ?? "" }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.set(clean, forKey: "voice.tts")
+            Voicebox.refresh(clean)
+        }
     }
 
     /// Microphone. Empty means whatever the system default is.
@@ -107,16 +283,77 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         guard enabled || force else { return }
         let clean = Self.plain(text)
         guard !clean.isEmpty else { return }
+        replacingUtterance = true
         synth.stopSpeaking(at: .immediate)
+        // didCancel may land later in this runloop turn; clear on the next one.
+        DispatchQueue.main.async { [weak self] in self?.replacingUtterance = false }
+        if let profile = voiceboxProfile {
+            // Generation is slow enough that a second reply can start before the
+            // first is spoken; only the newest one is still worth hearing.
+            spoken += 1
+            let mine = spoken
+            let url = voiceboxURL
+            Voicebox.speak(String(clean.prefix(1200)), base: url, profile: profile) {
+                [weak self] audio in
+                guard let self, mine == self.spoken else { return }
+                guard let audio else { return self.speakWithApple(clean) }
+                self.play(audio)
+            }
+            return
+        }
+        speakWithApple(clean)
+    }
+
+    /// Everything Voicebox is not: the system synthesiser, which is also the
+    /// fallback when the server is down — silence would look like a hang.
+    private func speakWithApple(_ clean: String) {
         // ponytail: a hard cap, not a summariser. A reply that pastes a log file
         // is a ten minute monologue otherwise, and stopping is manual.
         let utterance = AVSpeechUtterance(string: String(clean.prefix(1200)))
         utterance.voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier)
-        guard !outputUID.isEmpty, let device = AudioDevice.id(uid: outputUID, input: false) else {
-            synth.speak(utterance)   // system default output
+        guard !outputUID.isEmpty else {
+            synth.speak(utterance)   // the system default, chosen on purpose
             return
         }
-        route(utterance, to: device)
+        // Whether the device can be opened is decided inside `route`, at the
+        // moment the engine starts. Deciding it here meant one unlucky lookup
+        // sent the reply to the system default with nothing said about it.
+        route(utterance)
+    }
+
+    /// Point the engine's output at the chosen speaker. Called before every
+    /// start rather than once: the engine is long-lived, and it comes back from
+    /// a CoreAudio reconfiguration pointed at the system default.
+    ///
+    /// False means a speaker was chosen and could not be opened — the caller
+    /// decides whether that is worth falling back to the default for. The
+    /// choice itself is never cleared, so she returns to it when it comes back.
+    @discardableResult
+    private func pinOutput() -> Bool {
+        guard !outputUID.isEmpty else { return true }
+        guard let device = AudioDevice.id(uid: outputUID, input: false) else {
+            NSLog("voice: the chosen speaker is not connected")
+            return false
+        }
+        do {
+            try output.outputNode.auAudioUnit.setDeviceID(device)
+            return true
+        } catch {
+            NSLog("voice: speaker could not be opened — \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// CoreAudio reconfigured under the engine: its connections are torn down
+    /// and its output is back on the system default. Whatever was mid-reply is
+    /// already dead, so end it — otherwise `speaking` stays true and the
+    /// microphone never opens again. The next reply re-pins on its way up.
+    @objc private func audioConfigurationChanged() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.player != nil || self.output.isRunning else { return }
+            NSLog("voice: audio devices changed mid-reply")
+            self.finishOutput()
+        }
     }
 
     /// Speak into a named device.
@@ -125,18 +362,20 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// that, so the speech is rendered to buffers instead and played through an
     /// engine whose output unit is pinned to the device. Nothing about the
     /// system's own default output is touched.
-    private func route(_ utterance: AVSpeechUtterance, to device: AudioDeviceID) {
+    private func route(_ utterance: AVSpeechUtterance) {
         stopOutput()
         speaking = true
 
         let player = AVAudioPlayerNode()
         self.player = player
         output.attach(player)
-        do {
-            try output.outputNode.auAudioUnit.setDeviceID(device)
-        } catch {
-            NSLog("voice: speaker could not be opened — \(error.localizedDescription)")
-            return finishOutput()
+        guard pinOutput() else {
+            // The chosen speaker is not there. Say it out of the default rather
+            // than not at all — silence reads as a hang, and the choice is kept
+            // so the next reply goes back to it the moment it reappears.
+            stopOutput()
+            synth.speak(utterance)
+            return
         }
 
         // `speaking` gates the microphone, so a render that never produces a
@@ -157,6 +396,40 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
     }
 
+    /// Play a finished audio file — what Voicebox hands back. The same engine
+    /// as `route`, so the chosen speaker and the microphone gate both still
+    /// apply; the file replaces the render callback.
+    private func play(_ audio: Data) {
+        let file = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("hermes-voice.wav")
+        guard (try? audio.write(to: file)) != nil,
+              let sound = try? AVAudioFile(forReading: file)
+        else {
+            NSLog("voice: voicebox returned something that is not playable audio")
+            return doneSpeaking()
+        }
+        stopOutput()
+        speaking = true
+
+        let player = AVAudioPlayerNode()
+        self.player = player
+        output.attach(player)
+        pinOutput()
+        output.connect(player, to: output.mainMixerNode, format: sound.processingFormat)
+        do {
+            try output.start()
+        } catch {
+            return finishOutput()   // device gone or busy; say nothing
+        }
+        player.scheduleFile(sound, at: nil) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, player === self.player else { return }
+                self.finishOutput()
+            }
+        }
+        player.play()
+    }
+
     private func play(_ pcm: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
         guard player === self.player else { return }   // a later utterance took over
         watchdog?.invalidate()                         // audio is arriving; it did its job
@@ -168,6 +441,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             return
         }
         if !output.isRunning {
+            // Re-pin rather than trust what `route` set: the devices can have
+            // been reshuffled in the time the first buffer took to render.
+            pinOutput()
             output.connect(player, to: output.mainMixerNode, format: pcm.format)
             do {
                 try output.start()
@@ -215,12 +491,65 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         s = s.replacingOccurrences(
             of: "(?m)^\\s{0,3}([#>]+|[*\\-+]\\s)\\s*", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "[*_~]", with: "", options: .regularExpression)
+        // Strip pictographic emoji so the synthesiser doesn't read out "smiley
+        // face" or "thumbs up". Replaced with a space, then spaces collapse.
+        // Check marks and dingbats go too — "check mark" spoken aloud is
+        // no more useful than "smiley face".
+        s = s.replacingOccurrences(
+            of: "[\\u{1F600}-\\u{1F64F}\\u{1F300}-\\u{1F5FF}\\u{1F680}-\\u{1F6FF}"
+                + "\\u{1F1E0}-\\u{1F1FF}\\u{2600}-\\u{26FF}\\u{2700}-\\u{27BF}"
+                + "\\u{1F900}-\\u{1F9FF}\\u{1FA00}-\\u{1FA6F}]",
+            with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Earcons
+
+    /// Soft cue sounds, loaded once from the system's sound folder. "Tink"
+    /// is a short high ping for the wake word; "Pop" is a low click for the
+    /// end of a command. Both are quiet enough to sit under speech.
+    static let wakeSound: NSSound? = NSSound(contentsOfFile: "/System/Library/Sounds/Tink.aiff", byReference: true)
+    static let endSound: NSSound? = NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true)
+
+    /// One short sound per expression, played before the spoken reply so the
+    /// mood lands without the synthesiser reading emoji names. Neutral has no
+    /// sound. Loaded once, same pattern as wakeSound/endSound — optionals, not
+    /// force-unwrapped, so a missing file is silence rather than a crash.
+    static let expressionSounds: [String: NSSound] = {
+        var d: [String: NSSound] = [:]
+        for (key, file) in [
+            ("happy", "Glass.aiff"), ("excited", "Hero.aiff"), ("sad", "Bottle.aiff"),
+            ("surprised", "Ping.aiff"), ("thinking", "Morse.aiff"), ("blush", "Purr.aiff"),
+            ("annoyed", "Basso.aiff"),
+        ] {
+            if let s = NSSound(contentsOfFile: "/System/Library/Sounds/\(file)", byReference: true) {
+                d[key] = s
+            }
+        }
+        return d
+    }()
+
+    /// Play the mood sound for an expression (happy, sad, …). No-op for neutral
+    /// or unknown expressions, and silent when the preference is off.
+    func playExpression(_ expression: String) {
+        guard expressionSounds, let sound = Self.expressionSounds[expression] else { return }
+        sound.play()
     }
 
     // MARK: - Listening
 
     private func start() {
+        // A speech service replaces the recogniser outright, so none of what
+        // Apple's needs — a language pack, an on-device model — applies.
+        if !speechURL.isEmpty {
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                DispatchQueue.main.async {
+                    granted ? self?.listen() : self?.refuse("Microphone access was not allowed.")
+                }
+            }
+            return
+        }
         guard let recognizer else { return refuse("No speech recogniser for this language.") }
         guard recognizer.supportsOnDeviceRecognition else {
             return refuse("""
@@ -247,14 +576,29 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     func stop() {
         endOfSpeech?.invalidate()
         pending = nil
+        holding = false
+        heldAt = nil
+        wakeLanded = false
         task?.cancel()
         task = nil
         request?.endAudio()
         request = nil
         if session.isRunning { session.stopRunning() }
+        captureQueue.async { [weak self] in self?.utterance.removeAll() }
+        synth.stopSpeaking(at: .immediate)
+        spoken += 1        // a generation still in flight is no longer wanted
+        stopOutput()
+        speaking = false
+    }
+
+    /// Stop the current reply without touching recognition — "stop talking"
+    /// silences her voice, not the microphone. `stop()` tears the whole
+    /// pipeline down; this only kills the synthesiser and any routed output.
+    func stopSpeaking() {
         synth.stopSpeaking(at: .immediate)
         stopOutput()
         speaking = false
+        spoken += 1
     }
 
     /// Capture, rather than `AVAudioEngine`'s input tap.
@@ -285,6 +629,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             return refuse("That microphone could not be opened.")
         }
         session.addInput(input)
+        // A service is sent WAV, so capture is asked for WAV's own format;
+        // Apple's recogniser takes the device's native buffers as they come.
+        audio.audioSettings = speechURL.isEmpty ? [:] : SpeechService.captureSettings
         if session.outputs.isEmpty {
             audio.setSampleBufferDelegate(self, queue: captureQueue)
             guard session.canAddOutput(audio) else {
@@ -296,7 +643,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         session.commitConfiguration()
 
         heardAudio = false
-        restartTask()
+        if speechURL.isEmpty { restartTask() }
         // startRunning blocks until the device is up — seconds, for Bluetooth.
         captureQueue.async { [session] in session.startRunning() }
 
@@ -316,68 +663,165 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// One recognition task per command. Restarting is also how the transcript
     /// gets cleared — a task run for hours accumulates every word said near the
     /// machine, and the wake word has to be findable in what it returns.
+    ///
+    /// It deliberately does *not* touch `pending`: a restart that lands in the
+    /// second and a half between the wake word and the end of the sentence used
+    /// to throw the command away, which looked exactly like a sprite that hears
+    /// its name and then does nothing.
     private func restartTask() {
-        endOfSpeech?.invalidate()
-        pending = nil
         task?.cancel()
         request?.endAudio()
 
+        generation += 1
+        let gen = generation
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
         self.request = request
         task = recognizer?.recognitionTask(with: request) { [weak self] result, error in
-            DispatchQueue.main.async { self?.handle(result, error) }
+            DispatchQueue.main.async { self?.handle(result, error, gen) }
         }
     }
 
-    private func handle(_ result: SFSpeechRecognitionResult?, _ error: Error?) {
+    private func handle(_ result: SFSpeechRecognitionResult?, _ error: Error?, _ gen: Int) {
+        guard gen == generation else { return }   // a task we already replaced
         if let text = result?.bestTranscription.formattedString { heard(text) }
         guard error != nil || result?.isFinal == true else { return }
         // A task ends on its own after enough silence. Rebuild it — but on a
-        // delay, so a recogniser that fails immediately does not spin.
+        // delay, so a recogniser that fails immediately does not spin, and not
+        // while a command is being collected: that one restarts itself once it
+        // has been sent.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, self.session.isRunning else { return }
-            self.restartTask()
+            guard let self, self.session.isRunning, gen == self.generation else { return }
+            if self.pending == nil { self.restartTask(); return }
+            // The task died mid-command. Normally the end-of-speech timer will
+            // send it and restart — but a "hold on" froze the timer, and a dead
+            // task hears no fresh words to unfreeze it, so pending would be
+            // stuck forever and the guard above would block every rebuild.
+            // Resume normal timing so the held command sends.
+            if self.holding, self.endOfSpeech?.isValid != true {
+                self.holding = false
+                self.heldAt = nil
+                self.endOfSpeech = Timer.scheduledTimer(
+                    withTimeInterval: self.endOfSpeechDelay, repeats: false
+                ) { [weak self] _ in self?.sendCommand() }
+            }
         }
     }
 
     private func heard(_ transcript: String) {
         // Proof the microphone is live, without putting the room in the log.
         NSLog("voice: transcript, \(transcript.count) characters")
-        guard let command = Self.command(in: transcript) else {
+        let match = Self.command(in: transcript, wake: wakeWord)
+        onTranscript?(transcript, match)
+        guard let command = match else {
             // Nobody is talking to her. Keep a room full of conversation from
             // growing the transcript without bound.
-            if transcript.count > 400 { restartTask() }
+            if transcript.count > 400, pending == nil { restartTask() }
             return
         }
-        if pending == nil { onWake?() }   // first partial of this command
+        if pending == nil {                       // first partial of this command
+            onWake?()
+            if earcons { Self.wakeSound?.play() }
+            wakeLanded = true
+            holding = false
+            heldAt = nil
+        }
         pending = command
         endOfSpeech?.invalidate()
-        endOfSpeech = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            let command = self.pending ?? ""
-            self.restartTask()          // clears `pending`, so read it first
-            if !command.isEmpty { self.onCommand?(command) }
+
+        // "hold on" at the end of the command freezes the timer — she is
+        // thinking, not finished. Tracked with `heldAt` so the freeze only
+        // fires once per hold: without it, "hold on" stays in the rolling
+        // partial transcript and re-triggers on every new word, trapping the
+        // speaker in a permanent hold.
+        if command.lowercased().hasSuffix("hold on") && heldAt == nil {
+            holding = true
+            heldAt = command.count
+            return
+        }
+        // New words after a hold: the command grew past where "hold on" was,
+        // so resume normal timing.
+        if holding, let at = heldAt, command.count > at {
+            holding = false
+            heldAt = nil
+        } else if holding {
+            return   // still holding — no timer until fresh words arrive
+        }
+
+        // Thinking gap: before any real words arrive, give the speaker time to
+        // gather their thoughts. Once the command has content, switch to the
+        // normal end-of-speech delay.
+        let inGap = wakeLanded && command.isEmpty && thinkingGap > 0
+        let delay = inGap ? max(thinkingGap, endOfSpeechDelay) : endOfSpeechDelay
+        if !command.isEmpty { wakeLanded = false }
+
+        // Explicit end phrases send at once — no waiting for the timer.
+        let stripped = Self.stripEndPhrase(command)
+        if stripped != command {
+            sendCommand(stripped)
+            return
+        }
+
+        endOfSpeech = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.sendCommand()
         }
     }
 
-    /// Everything said after "hey hermes", or nil if she was not addressed.
+    /// Send the pending command (or the one handed in), play the end earcon,
+    /// and reset the collection state.
+    private func sendCommand(_ explicit: String? = nil) {
+        let command = explicit ?? (pending ?? "")
+        pending = nil
+        wakeLanded = false
+        holding = false
+        heldAt = nil
+        endOfSpeech?.invalidate()
+        restartTask()                              // fresh transcript for the next one
+        if earcons, !command.isEmpty { Self.endSound?.play() }
+        if !command.isEmpty { onCommand?(command) }
+    }
+
+    /// Strip trailing "over" / "go ahead" — explicit end phrases. Returns the
+    /// command unchanged if no phrase matched. Word-boundary checked so
+    /// "clover" is not "cl" + "over" and "recover" is not "rec" + "over".
+    static func stripEndPhrase(_ command: String) -> String {
+        let lower = command.lowercased()
+        for phrase in ["go ahead", "over"] {
+            if lower == phrase || lower.hasSuffix(" " + phrase) {
+                let end = command.index(command.endIndex, offsetBy: -phrase.count)
+                return command[command.startIndex..<end]
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
+            }
+        }
+        return command
+    }
+
+    /// Everything said after the wake word, or nil if she was not addressed.
     ///
-    /// The recogniser spells her a dozen ways — Hermes, Hermès, Herme's, Hermez
-    /// — so the second word is matched on its first four letters rather than
-    /// spelled out. The *last* wake word in a transcript wins: a false start
-    /// ("hey hermes — hey hermes, what time is it") should not be sent.
-    static func command(in transcript: String) -> String? {
+    /// The recogniser spells a name a dozen ways — Hermes, Hermès, Herme's,
+    /// Hermez — so the *last* word of the phrase is matched on its first four
+    /// letters rather than spelled out. Earlier words ("hey") are short and
+    /// common enough that the recogniser gets them right, so they match whole.
+    /// The last occurrence in a transcript wins: a false start ("hey hermes —
+    /// hey hermes, what time is it") should not be sent.
+    static func command(in transcript: String, wake phrase: String = defaultWake) -> String? {
         let words = transcript.split(whereSeparator: { $0 == " " || $0.isNewline }).map(String.init)
         func bare(_ word: String) -> String {
             word.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
                 .filter { $0.isLetter }
         }
+        let cue = phrase.split(whereSeparator: { $0 == " " }).map { bare(String($0)) }
+            .filter { !$0.isEmpty }
+        guard let last = cue.last else { return nil }   // no phrase, never addressed
+        let stem = String(last.prefix(4))
+
         var wake: Int?
-        for i in words.indices.dropLast()
-        where bare(words[i]) == "hey" && bare(words[i + 1]).hasPrefix("herm") {
-            wake = i + 2
+        for i in words.indices where i + cue.count <= words.count {
+            let heard = words[i..<(i + cue.count)].map(bare)
+            guard heard.dropLast() == cue.dropLast(), heard[cue.count - 1].hasPrefix(stem)
+            else { continue }
+            wake = i + cue.count
         }
         guard let start = wake else { return nil }
         return words[start...].joined(separator: " ")
@@ -389,12 +833,132 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     func captureOutput(_ out: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         heardAudio = true
+        let endpoint = speechURL
+        guard endpoint.isEmpty else { return collect(sample, for: endpoint) }
+        let floor = noiseFloor
+        if onLevel != nil || floor > 0 {
+            let level = Self.level(of: sample)
+            if level >= floor { lastLoud = CACurrentMediaTime() }
+            if onLevel != nil {
+                DispatchQueue.main.async { [weak self] in self?.onLevel?(level) }
+            }
+            // A gate that shuts the instant the level dips eats the quiet end of
+            // a word, so it stays open a moment after the last loud buffer.
+            guard floor <= 0 || CACurrentMediaTime() - lastLoud < 0.4 else { return }
+        }
         // Her own voice comes back through the microphone; nothing she says is
         // transcribed. `speaking` and `request` belong to the main thread and
         // are read here without one — same looseness the audio tap had, and the
         // worst case is one buffer appended to a request that is being replaced.
-        guard !speaking else { return }
+        guard !speaking, !externallySpeaking else { return }
         request?.appendAudioSampleBuffer(sample)
+    }
+
+    /// Gather one utterance for a speech service, and send it when the talking
+    /// stops.
+    ///
+    /// Apple's recogniser is handed audio continuously and decides for itself
+    /// where a sentence ends; a service is sent one file and has no idea what
+    /// came before it, so the silence has to do the cutting here. That is the
+    /// noise gate, which therefore cannot be off in this mode — hence a floor
+    /// of its own when none has been set.
+    private func collect(_ sample: CMSampleBuffer, for endpoint: String) {
+        let level = Self.level(of: sample)
+        if onLevel != nil {
+            DispatchQueue.main.async { [weak self] in self?.onLevel?(level) }
+        }
+        // Her own voice comes back through the microphone.
+        guard !speaking, !externallySpeaking else {
+            utterance.removeAll(keepingCapacity: true)
+            return
+        }
+        let floor = noiseFloor > 0 ? noiseFloor : 0.01
+        let now = CACurrentMediaTime()
+        if level >= floor {
+            lastLoud = now
+            // ponytail: a hard cap rather than chunking. Half a minute of
+            // unbroken speech into a wake-word box is a stuck gate, not a
+            // sentence, and sending it would only make the service time out.
+            if utterance.count < Int(SpeechService.sampleRate) * 2 * 30 {
+                utterance.append(Self.bytes(of: sample))
+            }
+            return
+        }
+        // Trailing silence is kept: a word's quiet tail is inside it, and every
+        // recogniser reads better with a little room at the end.
+        if !utterance.isEmpty { utterance.append(Self.bytes(of: sample)) }
+        guard !utterance.isEmpty, now - lastLoud >= endOfSpeechDelay else { return }
+        let speech = utterance
+        utterance.removeAll(keepingCapacity: true)
+        // One request at a time. The reply to the last one is still being
+        // spoken half the time, and the second transcript would arrive out of
+        // order behind it.
+        guard !uploading, speech.count > Int(SpeechService.sampleRate) else { return }
+        uploading = true
+        SpeechService.transcribe(speech, to: endpoint) { [weak self] text in
+            guard let self else { return }
+            self.captureQueue.async { self.uploading = false }
+            // The completion lands on URLSession's queue, and every one of these
+            // callbacks ends up in AppKit or WebKit.
+            DispatchQueue.main.async {
+                guard let text, let command = Self.command(in: text, wake: self.wakeWord)
+                else {
+                    self.onTranscript?(text ?? "", nil)
+                    return
+                }
+                self.onTranscript?(text, command)
+                self.onWake?()
+                self.onCommand?(command)
+            }
+        }
+    }
+
+    /// The raw samples of one capture buffer. Only used in the service path,
+    /// where `captureSettings` has already fixed the format.
+    static func bytes(of sample: CMSampleBuffer) -> Data {
+        guard let block = CMSampleBufferGetDataBuffer(sample) else { return Data() }
+        var length = 0
+        var pointer: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil,
+                                          totalLengthOut: &length,
+                                          dataPointerOut: &pointer) == noErr,
+              let pointer else { return Data() }
+        return Data(bytes: pointer, count: length)
+    }
+
+    /// RMS of one capture buffer, 0…1. Only the first buffer of the list is
+    /// measured — that is one channel of a non-interleaved device, which is
+    /// plenty for "is this microphone hearing me".
+    static func level(of sample: CMSampleBuffer) -> Float {
+        guard let format = CMSampleBufferGetFormatDescription(sample),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
+        else { return 0 }
+        var block: CMBlockBuffer?
+        var list = AudioBufferList()
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sample, bufferListSizeNeededOut: nil, bufferListOut: &list,
+            bufferListSize: MemoryLayout<AudioBufferList>.size,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &block) == noErr,
+            let data = list.mBuffers.mData else { return 0 }
+        let bytes = Int(list.mBuffers.mDataByteSize)
+        var sum = 0.0
+        var count = 0
+        if asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0 {
+            count = bytes / MemoryLayout<Float>.size
+            let samples = data.bindMemory(to: Float.self, capacity: count)
+            for i in 0..<count { sum += Double(samples[i]) * Double(samples[i]) }
+        } else if asbd.mBitsPerChannel == 16 {
+            count = bytes / MemoryLayout<Int16>.size
+            let samples = data.bindMemory(to: Int16.self, capacity: count)
+            for i in 0..<count {
+                let value = Double(samples[i]) / 32768
+                sum += value * value
+            }
+        }
+        guard count > 0 else { return 0 }
+        return Float((sum / Double(count)).squareRoot())
     }
 
     // MARK: - Failure
@@ -425,12 +989,13 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) {
-        if player == nil { doneSpeaking() }
+        if player == nil, !replacingUtterance { doneSpeaking() }
     }
 
     private func doneSpeaking() {
         speaking = false
         // Whatever half-word was mid-flight when she started talking is stale.
-        if session.isRunning { restartTask() }
+        if session.isRunning && speechURL.isEmpty { restartTask() }
+        onDoneSpeaking?()
     }
 }

@@ -31,6 +31,26 @@ TMP = Path(tempfile.mkdtemp())
     "    default_model: qwen3.5:4B\n"
 )
 
+# A second profile: its own home, its own key, its own port. The decoy
+# `api_server:` block is the shape the real config.yaml has — one without a
+# port, one with — and taking the first `port:` in the file finds the wrong one.
+BETA = TMP / "profiles" / "beta"
+BETA.mkdir(parents=True)
+(BETA / ".env").write_text("API_SERVER_KEY=sk-beta\n")
+(BETA / "config.yaml").write_text(
+    "dashboard:\n"
+    "  port: 9119\n"
+    "streaming:\n"
+    "  api_server:\n"
+    "    max_concurrent_runs: 10\n"
+    "platforms:\n"
+    "  api_server:\n"
+    "    enabled: true\n"
+    "    extra:\n"
+    "      host: 127.0.0.1\n"
+    "      port: 8643\n"
+)
+
 # Point serve.py at the fixture before it evaluates its module-level constants.
 os.environ["HERMES_HOME"] = str(TMP)
 os.environ.pop("API_SERVER_KEY", None)
@@ -66,11 +86,45 @@ def main() -> int:
 
     assert serve.detect_active_profile() == "testprofile", "HERMES_PROFILE ignored"
 
+    check_profiles()
     check_context_resolution()
     check_push()
+    check_gateway_launch()
 
-    print(f"ok — key, context_length={ctx}, {len(models)} models, profile detection, push")
+    print(f"ok — key, context_length={ctx}, {len(models)} models, profile switching, "
+          f"push, gateway launch")
     return 0
+
+
+def check_profiles() -> None:
+    """Switching profile has to move the home, the key and the port together.
+
+    Any one of them left behind is a 401 or a reply from the wrong agent, and
+    both look like the server being down.
+    """
+    assert serve.list_profiles() == ["default", "beta"], serve.list_profiles()
+    assert serve._profile_port(BETA) == 8643, "took a port from the wrong block"
+    assert serve._profile_port(TMP) == 8642, "no api_server block should mean the default"
+
+    assert not serve.set_profile("nope"), "unknown profile accepted"
+
+    pinned, serve.UPSTREAM_PINNED = serve.UPSTREAM_PINNED, False
+    try:
+        assert serve.set_profile("beta"), "known profile refused"
+        assert serve.API_KEY == "sk-beta", f"key did not follow the profile: {serve.API_KEY!r}"
+        assert serve.UPSTREAM == "http://127.0.0.1:8643", serve.UPSTREAM
+        assert serve.ACTIVE_PROFILE == "beta"
+
+        serve.set_profile("default")
+        assert serve.API_KEY == "sk-from-dotenv", "key did not come back"
+        assert serve.UPSTREAM == "http://127.0.0.1:8642", serve.UPSTREAM
+
+        serve.UPSTREAM_PINNED = True
+        serve.set_profile("beta")
+        assert serve.UPSTREAM == "http://127.0.0.1:8642", "a pinned HERMES_API_URL must win"
+    finally:
+        serve.UPSTREAM_PINNED = pinned
+        serve.set_profile("default")
 
 
 def check_context_resolution() -> None:
@@ -161,6 +215,55 @@ def check_push() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def check_gateway_launch() -> None:
+    """First message on a cold boot has to start the gateway itself.
+
+    Three cases: a gateway already up is left alone, a missing one is started
+    and waited for, and a pinned upstream is somebody else's to run.
+    """
+    import socket
+    import stat
+    import time
+
+    live = socket.socket()
+    live.bind(("127.0.0.1", 0))
+    live.listen(1)
+    serve.UPSTREAM = f"http://127.0.0.1:{live.getsockname()[1]}"
+    serve.UPSTREAM_PINNED = False
+    assert serve.ensure_upstream(timeout=2), "an answering upstream read as down"
+    assert serve._gateway_proc is None, "spawned a second gateway over a live one"
+    live.close()
+
+    # A stand-in for the real CLI: binds the port, then sits there.
+    free = socket.socket()
+    free.bind(("127.0.0.1", 0))
+    port = free.getsockname()[1]
+    free.close()
+    fake = TMP / "hermes"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import socket, time\n"
+        f"s = socket.socket(); s.bind(('127.0.0.1', {port})); s.listen(1)\n"
+        "time.sleep(30)\n"
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    os.environ["HERMES_BIN"] = str(fake)
+    serve.UPSTREAM = f"http://127.0.0.1:{port}"
+    assert not serve._upstream_listening(), f"port {port} was not free after all"
+    assert serve.ensure_upstream(timeout=15), "gateway was never started"
+    assert serve._gateway_proc.poll() is None, "gateway exited immediately"
+
+    serve.stop_gateway()
+    time.sleep(0.5)
+    serve._gateway_proc = None
+    del os.environ["HERMES_BIN"]
+
+    serve.UPSTREAM_PINNED = True
+    serve.UPSTREAM = "http://127.0.0.1:1"
+    assert not serve.ensure_upstream(timeout=1), "started a pinned upstream"
+    assert serve._gateway_proc is None, "pinned upstream must never be spawned"
 
 
 if __name__ == "__main__":

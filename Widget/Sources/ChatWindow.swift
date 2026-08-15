@@ -138,6 +138,11 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     /// Say something as the user. Typed into the real input and submitted, so
     /// slash commands, history, streaming and the expression scan all behave
     /// exactly as they do from the keyboard.
+    ///
+    /// Mid-stream the submit handler reads as STOP and would *cancel* the reply
+    /// instead of sending — spoken words silently killing a typed answer. So it
+    /// waits its turn, and whatever is already half-typed in the box is put back
+    /// afterwards rather than being overwritten by something said out loud.
     func send(_ text: String) {
         guard let json = try? JSONSerialization.data(withJSONObject: [text]),
               let literal = String(data: json, encoding: .utf8) else { return }
@@ -146,8 +151,30 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
             const input = document.getElementById('input');
             const form = document.getElementById('input-form');
             if (!input || !form) return;
-            input.value = t;
-            form.requestSubmit();
+            (function go(waited) {
+              // The button is the only honest signal from out here: `streaming`
+              // is a module-scoped binding and never lands on `window`.
+              if (document.getElementById('send-btn')?.textContent === 'STOP') {
+                // ponytail: two minutes, then give up on auto-sending — but
+                // never swallow the words: park them in the input box instead.
+                if (waited > 240) {
+                  input.value = input.value
+                    ? input.value.replace(/\\s*$/, ' ') + t : t;
+                  input.dispatchEvent(new Event('input'));
+                  return;
+                }
+                return setTimeout(() => go(waited + 1), 500);
+              }
+              // Snapshot at submit time, not when the wait began — anything
+              // typed during the wait must survive the restore.
+              const typed = input.value;
+              input.value = t;
+              form.requestSubmit();
+              if (typed) {
+                input.value = typed;
+                input.dispatchEvent(new Event('input'));
+              }
+            })(0);
           })(\(literal)[0])
         """)
     }
@@ -156,10 +183,36 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
 
     var isShown: Bool { window?.isVisible ?? false }
 
+    /// Whether the window has ever been on screen. WebKit suspends a page
+    /// whose window has never appeared; `wake()` gets it past that.
+    private(set) var hasAppeared = false
+
+    /// Get the page past WebKit's suspension without showing a window. The
+    /// first voice command in background mode needs the page awake to run
+    /// its JS. WebKit's visibility is tracked by the window server via
+    /// async IPC, so a synchronous orderFront → orderOut in the same tick
+    /// can race: the page may never see "visible" before it's gone again.
+    /// Moving the window off-screen keeps it on the window server's books
+    /// (and therefore unsuspended) without a visible flash.
+    func wake() {
+        guard let window, !hasAppeared else { return }
+        let saved = window.frame
+        window.setFrameOrigin(CGPoint(x: -100_000, y: -100_000))
+        window.orderFront(nil)
+        hasAppeared = true
+        // Restore after a tick — long enough for the window server to
+        // register the page as visible, short enough to never be seen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.window?.orderOut(nil)
+            self?.window?.setFrameOrigin(saved.origin)
+        }
+    }
+
     func show(besideSprite spriteFrame: NSRect) {
         guard let window else { return }
         position(beside: spriteFrame)
         window.makeKeyAndOrderFront(nil)
+        hasAppeared = true
         NSApp.activate(ignoringOtherApps: true)
         web.evaluateJavaScript("document.getElementById('input')?.focus()")
     }

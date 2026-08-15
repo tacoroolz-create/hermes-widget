@@ -123,10 +123,11 @@ function applyCharacter(name) {
   root.setProperty('--sprite-portrait', `url('${c.portrait}')`);
   // Same clear-then-set as the glow below: a wider strip left set behind would
   // slice the next character's 4 cells into eighths.
-  for (const k of ['cells', 'anim']) root.removeProperty(`--idle-${k}`);
+  for (const k of ['cells', 'anim', 'seconds']) root.removeProperty(`--idle-${k}`);
   if (c.idle) {
     root.setProperty('--idle-cells', c.idle.cells);
     root.setProperty('--idle-anim', c.idle.anim);
+    if (c.idle.seconds) root.setProperty('--idle-seconds', `${c.idle.seconds}s`);
   }
   // Clearing first matters: switching from a glowing character to a plain one
   // would otherwise leave the previous lens burning over the new sprite.
@@ -941,6 +942,14 @@ const COMMANDS = [
     run: cmdBackend,
   },
   {
+    name: 'profile',
+    aliases: [],
+    usage: '/profile [name]',
+    desc: 'Show or switch which Hermes profile answers',
+    run: cmdProfile,
+    backends: ['hermes'],
+  },
+  {
     name: 'character',
     aliases: ['char'],
     usage: '/character [name]',
@@ -1210,6 +1219,61 @@ async function cmdBackend(args) {
     }
   } catch (e) {
     appendSystemMsg(`◆ Could not switch backend: ${e.message}`);
+  }
+}
+
+// Profiles are separate Hermes homes on separate ports, so this is the one
+// switch that changes the personality, the model list and the key at once. The
+// transcript is *not* per profile: /new is there for anyone who wants a clean
+// one, and silently binning a conversation is worse than carrying it over.
+async function cmdProfile(args) {
+  const want = (args || '').trim();
+
+  if (!want) {
+    try {
+      const res = await fetch('/api/profile', { cache: 'no-store' });
+      const d = await res.json();
+      let msg = `◆ Profile: ${d.profile}\n◆ Available: ${d.available.join(', ')}`
+              + `\n◆ Upstream: ${d.upstream}${d.upstreamOk ? '' : ` — ${d.detail}`}`;
+      if (d.pinned) msg += '\n◆ HERMES_API_URL is pinned, so switching will not move the port.';
+      appendSystemMsg(msg);
+    } catch (e) {
+      appendSystemMsg(`◆ Could not read profile: ${e.message}`);
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: want }),
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      appendSystemMsg(`◆ ${d.detail || 'Switch failed.'}`
+        + (d.available ? `\n◆ Available: ${d.available.join(', ')}` : ''));
+      return;
+    }
+    const previous = activeProfile;
+    abortStream();
+    // Model choice is per profile for the same reason it is per backend: each
+    // one serves its own ids, and the old pick means nothing to the new one.
+    rememberModel(`hermes:${previous}`, cfg.model);
+    activeProfile = d.profile;
+    availableModels = [];
+    cfg.model = recallModel(`hermes:${d.profile}`);
+    await hydrateFromProxy();   // fills cfg.model from the new upstream if blank
+    saveConfig();
+    syncNameChrome();
+    if (characterManifest) applyCharacter(resolveCharacter());
+    appendSystemMsg(`◆ Profile: ${previous} → ${d.profile} (${d.upstream})`);
+    if (!d.upstreamOk) {
+      appendSystemMsg(`◆ Nothing is answering on ${d.upstream} yet: ${d.detail}`
+        + `\n◆ Start it with: hermes -p ${d.profile} gateway run`);
+    }
+  } catch (e) {
+    appendSystemMsg(`◆ Could not switch profile: ${e.message}`);
   }
 }
 

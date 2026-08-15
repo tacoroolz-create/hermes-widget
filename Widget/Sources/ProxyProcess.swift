@@ -39,6 +39,13 @@ final class ProxyProcess {
         // serve.py exits when this pid does, so a crash here cannot leave an
         // orphaned server holding a port and a Hermes API key.
         env["HERMES_SKIN_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        // Which Hermes profile answers, remembered from last launch. serve.py
+        // reads that profile's own home, key and api_server port, so this is
+        // also what decides the upstream — hence no port here. A hand-set
+        // HERMES_API_URL still overrides the lot.
+        if !Profile.saved.isEmpty {
+            env["HERMES_PROFILE"] = Profile.saved
+        }
         // Which agent answers, remembered from last launch. serve.py owns the
         // live value once running; this only decides where it starts.
         env["HERMES_BACKEND"] = Backend.saved

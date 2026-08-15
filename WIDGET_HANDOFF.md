@@ -55,7 +55,8 @@ index.html          168 lines   chat shell + config panel
 app.js              895 lines   config, SSE streaming, markdown, expression engine
 style.css          1215 lines   the entire PS1 look
 serve.py            ~370 lines  static server + authenticated /v1 proxy + /api/* discovery
-tools_build_idle.py 180 lines   rebuilds idle_strip.png from the raw character sheet
+tools_build_video_idle.py       rebuilds idle_strip.png from a green-screen clip
+tools_build_idle.py 180 lines   the older 4-cell eye swap, off the raw character sheet
 body_sprites/                   9 sprite PNGs (see §6)
 ```
 
@@ -191,9 +192,11 @@ Measured alpha bounding boxes for all 9 sprite states, projected into the
 | excited | 77.8 | 175.7 | 111.9 | 372.8 | 97.8 | 260.9 | 126.8 |
 | **flustered** | **37.0** | **140.8** | **161.6** | 373.0 | 103.8 | **211.4** | **88.9** |
 
-Good news: **idle matches neutral within ~2px** on every edge.
-`tools_build_idle.py` registered correctly, so the idle→emotion transition is
-clean for 7 of 8 states.
+Good news: **idle matches neutral within ~2px** on every edge. That was measured
+of the 4-cell strip, which shared neutral's body outright; the clip that
+replaced it is registered to the same feet and the same total height, and holds
+the figure inside ±3px of those numbers across all 40 cells. Either way the
+idle→emotion transition is clean for 7 of 8 states.
 
 Bad news: **`flustered` sits ~41px left and ~50px lower than every other
 state.** When the blush emotion fires, the character jumps left and appears to
@@ -330,20 +333,25 @@ python3 test_serve.py
 
 | file | source px | notes |
 |---|---|---|
-| `idle_strip.png` | 1184×444 | 4 cells of 296×444: open, shut, glance-L, glance-R |
+| `idle_strip.png` | 11840×444 | 40 cells of 296×444, one whole frame each |
 | `neutral.png` and 7 others | 1024×1853 | one per emotion |
 | `_source_sheet.png` | 768×1390 | raw sheet, input to `tools_build_idle.py` |
 
 All have alpha. Rendered into a 256×384 CSS box — emotions via
 `background-size: contain` (fits by height → 212×384), idle via
-`background-size: 400% 100%` (cell fills the box → 256×384). Two different
-auto-fit behaviors that happen to land in the same place; native rendering needs
-explicit geometry, so use the §4.2 table.
+`background-size: calc(cells * 100%) 100%` (cell fills the box → 256×384). Two
+different auto-fit behaviors that happen to land in the same place; native
+rendering needs explicit geometry, so use the §4.2 table.
 
-Rebuild the idle strip after editing the sheet:
+The cell count is not fixed: it comes from the character's `idle` block in
+`characters.json`, and `pip` and `mubaba` still ship the older 4-cell eye swap
+(open, shut, glance-L, glance-R). Rebuild the built-in character's strip from
+the clip's frames:
 
 ```bash
-python3 tools_build_idle.py body_sprites/_source_sheet.png
+python3 tools_build_video_idle.py ~/Desktop/hermes_animation_frames body_sprites \
+    --seconds 180 --fps 6
+python3 test_idle_strip.py     # the @keyframes, the manifest and the strip agree
 ```
 
 ### Regenerate the §4.2 registration table

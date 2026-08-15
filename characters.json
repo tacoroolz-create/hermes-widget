@@ -10,14 +10,15 @@
     "hermes": {
       "label": "Hermes",
       "dir": "body_sprites",
-      "portrait": "portrait.png"
+      "portrait": "portrait.png",
+      "idle": { "cells": 40, "anim": "hermesFramesIdle", "fps": 6, "seconds": 180 }
     },
     "vera": {
       "label": "Vera",
       "dir": "characters/vera",
       "portrait": "characters/vera/portrait.png",
-      "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted) and `anim` the @keyframes in style.css that sequences them. Only needed for a strip built by tools_build_char.py --sheet, whose cells are whole drawn frames rather than one body with the eyes swapped.",
-      "idle": { "cells": 8, "anim": "framesIdle" }
+      "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted), `anim` the @keyframes in style.css that sequences them, `seconds` how long one cycle runs (8 if omitted) and `fps` the rate the cells were sampled at, which is the rate they play back at. Only needed for a strip whose cells are whole frames rather than one body with the eyes swapped — tools_build_char.py --sheet off a pose sheet, or tools_build_video_idle.py off a clip. Both print the block to paste.",
+      "idle": { "cells": 41, "anim": "framesIdle", "fps": 12, "seconds": 24 }
     },
     "pip": {
       "label": "Pip",

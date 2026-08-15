@@ -23,3 +23,4 @@ build/
 # (body_sprites/flustered.orig.png predates this and stays tracked: WIDGET.md
 # cites it as the record of the mis-registration it documents.)
 characters/**/*.orig.png
+body_sprites/*.orig.png

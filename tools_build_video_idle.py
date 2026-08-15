@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Build an idle strip from a green-screen animation clip.
+
+    python3 tools_build_video_idle.py ~/Desktop/hermes_animation_frames body_sprites
+
+The counterpart to `tools_build_idle.py`, which composites one body and swaps the
+eye rectangle. This plays whole frames, so the *body* animates — but they come
+off a video model rather than a contact sheet, which changes three things:
+
+The backdrop is a green gradient, not a flat studio colour, so the corner flood
+fill in `tools_build_char.cutout` cannot key it: the shade drifts further across
+the frame than the fill's threshold allows, and what it does key comes back full
+of speckle. A chroma key does it in one pass instead. Green is the safe hue for
+*this* character and not in general — the test is that green is the brightest
+channel, and vera's green-tinted sclera would key away (CHARACTERS.md).
+
+Every frame shares one camera, so they get one shared transform, measured off the
+clip's median pose and applied to all of them. Registering each frame separately
+— which is right for a contact sheet, where every cell is drawn at its own scale
+— would pin her head and feet in place and cancel the animation.
+
+A generated clip does not loop: played end to end it snaps back on the wrap. So
+the usable idle is a sub-range whose ends meet, which this searches for. Frames
+are then dropped to fit `--cells`, because the strip becomes one texture and a
+wide enough one stops uploading.
+
+It writes the strip, then prints the `idle` block for characters.json and the
+`@keyframes` for style.css — the same timeline spelled three ways, which
+`test_idle_strip.py` exists to catch drifting apart.
+
+    --range i,j[,step]  use these frames instead of searching for the loop
+    --cells n           most cells the strip may hold (default 40)
+    --seconds n         how long one cycle runs (default 8)
+    --fps n             rate the cells play at (default: fill the whole cycle)
+
+`--seconds` longer than the movement takes is what makes an idle *occasional*:
+cell 0 holds for the remainder, so `--seconds 180 --fps 6` is a gesture every
+three minutes rather than one that never stops. Give `--fps` the rate the cells
+were sampled at and the movement plays at the speed it was rendered.
+"""
+
+import statistics
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageStat
+
+from tools_build_char import CELL, FRAME, head_metrics, reference, save
+
+ROOT = Path(__file__).resolve().parent
+SPILL = 6          # g-max(r,b) below this is the character, and fully opaque
+BACKDROP = 20      # and above this is backdrop; between, the anti-aliased edge
+SOLID = 128        # alpha a pixel needs before it counts towards head and feet
+PROBE = (180, 320) # frames are compared for the loop search at this size
+
+
+def key(src: Image.Image) -> Image.Image:
+    """Green screen -> alpha, plus the spill it left on her edges.
+
+    Green being the *brightest* channel is what separates backdrop from
+    character here, not distance from a sampled colour: the backdrop is a
+    gradient, and a distance test wide enough to cover it reaches her gold trim.
+    Her whole palette — white coat, blue hair, skin, gold — is green-neutral or
+    green-last, so the margin is the full width of the histogram's empty middle.
+
+    The same test then fixes the fringe. Every edge pixel is part backdrop, so it
+    carries a green cast that reads as a halo on any background; clamping green
+    to the brighter of the other two channels takes the cast out and leaves the
+    pixel's own colour. It would flatten a genuinely green pixel, which is why
+    this is not in `cutout`.
+    """
+    r, g, b = src.convert("RGB").split()
+    excess = ImageChops.subtract(g, ImageChops.lighter(r, b))
+    alpha = excess.point(lambda v: 255 if v <= SPILL else 0 if v >= BACKDROP else
+                         round(255 * (BACKDROP - v) / (BACKDROP - SPILL)))
+    return Image.merge("RGBA", (r, ImageChops.darker(g, ImageChops.lighter(r, b)), b, alpha))
+
+
+def loop(paths: list[Path], probes: list[Image.Image]) -> tuple[int, int]:
+    """The sub-range whose last frame most nearly meets its first.
+
+    A video model is not asked to loop and does not; the whole clip played round
+    reads as a stumble once a cycle. Scored on mean absolute difference at
+    thumbnail size, which is enough to tell "her arms are somewhere else" from
+    "her hair moved a little" and cheap enough to run over every pair.
+
+    The range has to be most of the clip or the search trims away the movement
+    and returns a few near-identical frames, which loop perfectly and do nothing.
+    """
+    least = len(probes) * 2 // 3
+    best = min(((ImageStat.Stat(ImageChops.difference(probes[i], probes[j])).mean[0], i, j)
+                for i in range(len(probes) - least)
+                for j in range(i + least, len(probes))), default=None)
+    if best is None:
+        raise SystemExit(f"{len(paths)} frames is too short a clip to find a loop in")
+    seam, i, j = best
+    near = statistics.median(
+        ImageStat.Stat(ImageChops.difference(probes[k], probes[k + 1])).mean[0]
+        for k in range(len(probes) - 1))
+    print(f"  loop --range {i},{j} = {paths[i].stem}..{paths[j].stem} ({j - i + 1} frames), "
+          f"seam {seam:.1f} against {near:.1f} between neighbours")
+    if seam > near * 4:
+        print("  ! the ends do not really meet — the idle will visibly snap on the wrap")
+    return i, j
+
+
+def flag(args: list[str], name: str, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    rng = flag(argv, "--range")
+    cap = int(flag(argv, "--cells", 40))
+    seconds = float(flag(argv, "--seconds", 8))
+    rate = float(flag(argv, "--fps", 0))
+    args = [a for a in argv if not a.startswith("--")
+            and a not in {v for f in ("--range", "--cells", "--seconds", "--fps")
+                          if (v := flag(argv, f)) is not None}]
+    if len(args) != 2 or cap < 2 or seconds <= 0 or rate < 0:
+        raise SystemExit(__doc__)
+    src, out = Path(args[0]).expanduser(), ROOT / args[1]
+    ref = out / "neutral.png"
+    if not ref.is_file():
+        raise SystemExit(f"{ref} does not exist — the clip is registered against the neutral "
+                         "already in the directory, so the body does not jump when a reaction "
+                         "replaces it")
+
+    paths = sorted(p for p in src.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg"))
+    if not paths:
+        raise SystemExit(f"no frames in {src}")
+    print(f"  {len(paths)} frames in {src}")
+
+    if rng:
+        i, j, *rest = [int(v) for v in rng.split(",")]
+        step = rest[0] if rest else 1
+        pick = paths[i:j + 1:step]
+    else:
+        probes = [Image.open(p).convert("L").resize(PROBE) for p in paths]
+        i, j = loop(paths, probes)
+        # Whole frames, evenly: an uneven step would play the idle at a rate that
+        # changes mid-cycle, which reads as the character hesitating.
+        step = -(-(j - i + 1) // cap)
+        pick = paths[i:j + 1:step]
+    if len(pick) > cap:
+        raise SystemExit(f"--range picks {len(pick)} frames, more than the {cap} cells the strip "
+                         "may hold; widen the step")
+    fps = rate or len(pick) / seconds
+    if fps * seconds < len(pick):
+        raise SystemExit(f"{len(pick)} cells at {fps:g}fps is {len(pick) / fps:.1f}s of movement, "
+                         f"longer than the {seconds:g}s cycle it has to fit inside")
+    print(f"  every {step} of them -> {len(pick)} cells at {fps:g}fps, "
+          f"{len(pick) / fps:.1f}s of movement in a {seconds:g}s cycle")
+
+    frames = [key(Image.open(p)) for p in pick]
+    solid = [f.getchannel("A").point(lambda v: 255 if v >= SOLID else 0) for f in frames]
+    for p, a in zip(pick, solid):
+        # A clip that opens on its still — the image the model was given, on
+        # whatever the still's own backdrop was — keys to a solid rectangle here.
+        kept = sum(a.histogram()[255:]) / (a.width * a.height)
+        if kept > 0.5:
+            raise SystemExit(f"{p.name} keeps {kept:.0%} of the frame — green is not its backdrop. "
+                             "Drop it with --range, or re-render the clip on green.")
+
+    # One transform for the whole clip, off its median pose: the frames already
+    # share a camera, and re-measuring each would cancel the movement.
+    #
+    # Sized on total height, not head width. A contact sheet needs head width,
+    # because its rows are drawn at scales of their own and a raised arm grows
+    # the silhouette — but a clip has one camera, and matching height is what
+    # keeps the idle exactly the size of the reaction sprite that replaces it.
+    # It would be wrong for a clip that puts anything above her head.
+    metrics = [(*head_metrics(a), *a.getbbox()[1::2]) for a in solid]
+    hcx = statistics.median(m[2] for m in metrics)
+    feet = statistics.median(m[4] for m in metrics)
+    height = statistics.median(m[4] - m[3] for m in metrics)
+
+    # `fit_cell` on a registered frame, composed into one resize rather than two:
+    # the clip is downscaled about three times and each LANCZOS pass softens it.
+    ref_hw, _, ref_hcx, ref_feet, ref_h = reference(ref)
+    fit = min(CELL[0] / FRAME[0], CELL[1] / FRAME[1])
+    pad = (CELL[0] - round(FRAME[0] * fit)) // 2
+    scale = ref_h * fit / height
+    dx = round(pad + ref_hcx * fit - hcx * scale)
+    dy = round(ref_feet * fit - feet * scale)
+    print(f"  {height:g}px tall against the neutral's {ref_h} -> scale x{scale:.3f}, "
+          f"offset ({dx:+d},{dy:+d}); head {statistics.median(m[0] for m in metrics) * scale:.0f}px "
+          f"against its {ref_hw * fit:.0f}")
+
+    strip = Image.new("RGBA", (CELL[0] * len(frames), CELL[1]), (0, 0, 0, 0))
+    for n, f in enumerate(frames):
+        c = f.resize((round(f.width * scale), round(f.height * scale)), Image.LANCZOS)
+        strip.paste(c, (n * CELL[0] + dx, dy), c)
+    save(strip, out / "idle_strip.png")
+    print(f"  idle_strip.png {strip.size} — {len(frames)} cells")
+
+    # style.css and Sprite.swift each spell this timeline out again; printing both
+    # is what keeps the three copies test_idle_strip.py checks from drifting.
+    # Cell 0 holds, then the rest run out to the wrap at one frame per 1/fps of
+    # the cycle — the sequence Sprite.swift derives, written the way CSS wants it.
+    anim = ("hermes" if out.name == "body_sprites" else out.name) + "FramesIdle"
+    n = len(frames)
+    print(f"\ncharacters.json:\n"
+          f'      "idle": {{ "cells": {n}, "anim": "{anim}", '
+          f'"fps": {fps:g}, "seconds": {seconds:g} }}\n')
+    print(f"style.css:\n@keyframes {anim} {{")
+    for k in range(n):
+        at = 0 if k == 0 else round(100 - 100 * (n - k) / (fps * seconds), 4)
+        print(f"  {f'{at:g}%':<9} {{ background-position-x: "
+              f"{'0' if k == 0 else f'-{k * 256}'}px; }}")
+    print("}")
+
+
+if __name__ == "__main__":
+    main()

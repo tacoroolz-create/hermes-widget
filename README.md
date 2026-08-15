@@ -83,12 +83,12 @@ Read by `serve.py` at startup:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HERMES_API_URL` | `http://127.0.0.1:8642` | Upstream Hermes API |
+| `HERMES_API_URL` | from the active profile's `api_server` port, else `http://127.0.0.1:8642` | Upstream Hermes API. Setting it pins the upstream, and `/profile` then changes everything *but* the port |
 | `API_SERVER_KEY` | read from `$HERMES_HOME/.env` | Key the proxy injects |
 | `HERMES_HOME` | `~/.hermes` | Where `.env` and `config.yaml` live |
 | `HERMES_SKIN_HOST` | `127.0.0.1` | Bind address |
 | `HERMES_SKIN_PORT` | `8766` | Bind port |
-| `HERMES_PROFILE` | auto-detected | Profile name shown in the UI |
+| `HERMES_PROFILE` | auto-detected | Profile to start on — sets the home, key and upstream port, not just the name |
 | `HERMES_CONTEXT_LENGTH` | from `config.yaml`, else `131072` | LVL meter budget when the provider won't say |
 | `HERMES_CLAUDE_CONTEXT_LENGTH` | `200000` | Window reported for the `claude-code` backend |
 
@@ -107,6 +107,7 @@ browser-supplied `Authorization` header in preference to its own.
 | `/backend [name]` | Show or switch which agent answers — `hermes` or `claude` |
 | `/character [name]` | Show or switch the on-screen character |
 | `/cwd [path]` (`/folder`) | *claude only.* Show or change the folder the agent works in |
+| `/profile [name]` | *hermes only.* Show or switch which Hermes profile answers |
 | `/model [id]` | *hermes only.* Show or switch the model |
 | `/learn <skill>` | *hermes only.* Ask the agent to load a named skill |
 
@@ -134,6 +135,7 @@ Stable hooks, so you don't have to scrape the DOM by position:
 - `GET /api/health` → `{ok, upstream, detail, proxyAuth}` — is the upstream live?
 - `GET /api/skin-config` → `{endpoint, model, contextLength, profile, availableModels, hasKey}`
 - `GET /api/models` → `{models, profile}`
+- `GET /api/profile` → `{profile, available, upstream, pinned, upstreamOk, detail}`; `POST` the same path with `{"profile": name}` to switch
 - `GET /api/context-length?model=<id>` → `{model, contextLength, source}` — `source` is `provider`, `claude`, `cache`, or `default`
 - `POST /v1/chat/completions` → proxied to Hermes, OpenAI-compatible, SSE streaming
 
@@ -180,37 +182,60 @@ app.js              config, streaming, markdown, portrait expression engine
 style.css           the entire PS1 look
 serve.py            static server + authenticated /v1 proxy + /api/* discovery
 test_serve.py       self-check for serve.py's config discovery
-tools_build_idle.py rebuilds the idle animation from the raw character sheet
+test_idle_strip.py  self-check that the three copies of the idle timeline agree
+tools_build_idle.py builds a 4-cell eye-swap idle from the raw character sheet
+tools_build_video_idle.py  builds a whole-frame idle from a green-screen clip
 portrait.png, body_sprites/   sprite assets
 ```
 
 ### Idle animation
 
-While the agent is waiting for input the full-body sprite blinks and glances
-around. It is driven entirely by CSS — `#body-sprite.body-neutral` plays
-`hermesIdle` over `body_sprites/idle_strip.png`, a 4-cell strip:
+While the agent is waiting for input the full-body sprite animates. It is driven
+entirely by CSS — `#body-sprite.body-neutral` steps across
+`body_sprites/idle_strip.png`, one 296×444 cell per frame, and which cells and
+how fast comes from the character's `idle` block in `characters.json`.
 
-| cell | pose | used for |
-|---|---|---|
-| 0 | eyes open | the resting pose, ~60% of the loop |
-| 1 | eyes shut | three blinks per 8s cycle |
-| 2 | glance left | one look-away |
-| 3 | glance right | the return |
+There are two kinds of strip.
 
-Every cell shares **one identical body** — only the eye rectangle differs. That
-matters: the raw sheet redraws the whole character on each frame, so playing the
-frames as-is makes the body shimmer. `tools_build_idle.py` composites instead,
-and the two glance cells are synthesised by sliding the base frame's own iris.
-
-To rebuild after editing the sheet:
+**Whole frames.** The built-in character's is 40 cells cut from a generated
+video clip: she stands, brings her hands together, and lowers them again. The
+whole body moves, because every cell is a separate render. The gesture runs at
+6fps — the rate the cells were sampled at — and takes 6.7s of a 180s cycle;
+cell 0 holds for the rest, so it happens about once every three minutes rather
+than never stopping. Rebuild it from a directory of frames:
 
 ```bash
-python3 tools_build_idle.py body_sprites/_source_sheet.png
+python3 tools_build_video_idle.py ~/Desktop/hermes_animation_frames body_sprites \
+    --seconds 180 --fps 6
 ```
 
-Timing lives in the `@keyframes hermesIdle` block in `style.css` — the
-percentages are frame hold points, and `step-end` makes the eyes cut rather than
-slide. The animation is disabled under `prefers-reduced-motion`.
+The clip has to be on a **green** backdrop — the keyer's test is that green is
+the brightest channel, which is true of the backdrop and of nothing this
+character wears. A white backdrop cannot be keyed at all: her uniform is white,
+and every threshold that removes the background also removes her coat. The tool
+picks the sub-range whose ends meet (a video model is not asked to loop, and
+does not), drops frames to fit the cell count, and prints the `characters.json`
+and `style.css` blocks to paste. `pip` and `mubaba` still use the older kind:
+
+**One body, eyes swapped.** A 4-cell strip — open, shut, glance-left,
+glance-right — where every cell shares one identical body and only the eye
+rectangle differs, so nothing but the eyes can move. It is what a character with
+no `idle` block gets, and it is right when the source sheet redraws the whole
+character per frame: playing *those* frames as-is makes the body shimmer.
+
+```bash
+python3 tools_build_idle.py body_sprites/_source_sheet.png     # the built-in art
+python3 tools_build_char.py shut.png gaze.png mubaba --idle --eye 400,890,660,995
+```
+
+Timing lives in a `@keyframes` block in `style.css` — the percentages are frame
+hold points, and `step-end` makes the frames cut rather than slide. The
+animation is disabled under `prefers-reduced-motion`.
+
+The same timeline is written out three times: the `@keyframes`, the `idle` block
+in `characters.json`, and the strip's own width. Nothing at runtime notices when
+they drift — the web view and the widget simply animate differently — so
+`python3 test_idle_strip.py` checks all three agree.
 
 **If you add frames, keep the offsets as exact pixels** (`-256px`, `-512px`, …),
 never percentages. The strip is downscaled to fit the sprite box, so with
@@ -226,10 +251,11 @@ Sanity-check the config discovery (no test framework needed):
 python3 test_serve.py
 ```
 
-`body_sprites/_source_sheet.png` is the master art for the built-in character
-and the only input `tools_build_idle.py` takes; everything shipped is derived
-from it. The other intermediate sheets and tile dumps were deleted — they were
-byproducts of building it once, and git remembers them.
+`body_sprites/_source_sheet.png` is the master art for the built-in character —
+the eight reaction sprites and the portrait are all derived from it, and so was
+the idle strip until the clip replaced it. The other intermediate sheets and
+tile dumps were deleted — they were byproducts of building it once, and git
+remembers them. The clip itself is not in the repo; `idle_strip.png` is.
 
 ---
 

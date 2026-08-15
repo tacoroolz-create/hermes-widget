@@ -1,11 +1,74 @@
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
 /// Menu items whose title or checkmark is recomputed on open — looked up by tag
 /// rather than by title, since the title is one of the things that changes.
 private enum Tag {
     static let chat = 1, sprite = 2, size = 3, login = 4, voice = 5, voices = 6
     static let backends = 7, characters = 8, inputs = 9, outputs = 10, folder = 11
+    static let wake = 12, profiles = 13, background = 14
+    static let reading = 15, readingList = 16
+}
+
+/// Which Hermes profile answers — its own home directory, key and api_server
+/// port. serve.py owns the live value and the roster; this is the seed it is
+/// launched with and the memory of what was picked last.
+enum Profile {
+    static var saved: String {
+        get { UserDefaults.standard.string(forKey: "profile") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "profile") }
+    }
+
+    /// Last roster serve.py reported. The menu is drawn synchronously, so it
+    /// needs *something* on disk to draw before the proxy answers.
+    static var roster: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "profile.roster") ?? ["default"] }
+        set { UserDefaults.standard.set(newValue, forKey: "profile.roster") }
+    }
+
+    static func refreshLive(proxy: ProxyProcess?, then done: @escaping (String, [String]) -> Void) {
+        guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/profile")
+        else { done(saved, roster); return }
+
+        let issuedAt = generation
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let live = body?["profile"] as? String
+            let all = body?["available"] as? [String]
+            DispatchQueue.main.async {
+                guard issuedAt == generation else { done(saved, roster); return }
+                if let all, !all.isEmpty { roster = all }
+                if let live { saved = live }
+                done(live ?? saved, roster)
+            }
+        }.resume()
+    }
+
+    static func select(_ name: String, proxy: ProxyProcess?,
+                       then done: @escaping (_ ok: Bool, _ changed: Bool) -> Void) {
+        guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/profile")
+        else { done(false, false); return }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["profile": name])
+
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            let ok = (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+            DispatchQueue.main.async {
+                let changed = ok && saved != name
+                if ok {
+                    saved = name
+                    generation &+= 1
+                }
+                done(ok, changed)
+            }
+        }.resume()
+    }
+
+    private static var generation: UInt64 = 0
 }
 
 /// The folder the Claude Code backend is allowed to work in.
@@ -165,8 +228,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Lazy so the microphone is not touched before the app is up — creating it
     /// resumes listening if voice mode was left on.
     private lazy var voice = Voice()
+    /// Pauses/resumes music and drives track controls. Created up front — it
+    /// does nothing until asked, and the wake word can fire before anything
+    /// else touches it.
+    private let media = MediaController()
+    /// Internet radio playback (AVPlayer + radio-browser.info). Same ducking
+    /// rules as media — pause on wake, resume when she finishes speaking.
+    private let radio = RadioController()
+    /// Last radio search results, so "next station" can cycle through them.
+    /// Kept on the AppDelegate because RadioController is stateless across
+    /// searches — the list is session state, not playback state.
+    private var radioResults: [RadioController.Station] = []
+    /// Index into `radioResults` for "next station". -1 means "not started".
+    private var radioIndex = -1
+    private var voiceSettings: VoiceSettingsController?
+    private var help: HelpWindow?
     private var statusItem: NSStatusItem?
     private var hotkey: Hotkey?
+    /// Audiobook reader — created lazily on first "read me X" command.
+    private var reader: Reader?
+    /// Reading List management window — kept around so it survives closing.
+    private var readingListController: ReadingListController?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let proxy: ProxyProcess
@@ -193,7 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sprite.onClick = { [weak self] in self?.toggleChat() }
         bubble.onClick = { [weak self] in self?.showChat() }
 
-        chat.onExpression = { [weak sprite] in sprite?.set(expression: $0) }
+        chat.onExpression = { [weak sprite, weak self] in
+            sprite?.set(expression: $0)
+            self?.voice.playExpression($0)
+        }
         chat.onReply = { [weak self] text in
             self?.voice.speak(text)
             self?.messageArrived()
@@ -208,16 +293,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         voice.onCommand = { [weak self] text in
+            // Intent table first: a spoken menu action never reaches the AI.
+            if let cmd = VoiceCommands.match(text) {
+                self?.executeVoiceCommand(cmd)
+                return
+            }
             // Showing the chat is not politeness. WebKit suspends a page whose
             // window has never been on screen (see PushClient), and a suspended
             // page would queue the message instead of sending it.
-            self?.showChat()
+            if self?.voice.backgroundMode == true {
+                // Background mode: don't pop the chat. But wake the page once
+                // so the JS runs — a never-shown page stays suspended.
+                self?.chat?.wake()
+            } else {
+                self?.showChat()
+            }
             self?.chat?.send(text)
         }
         // Between the wake word and the end of the sentence is a second and a
         // half of nothing. Say she heard it, or the only way to know is to
         // finish talking and wait.
-        voice.onWake = { [weak sprite] in sprite?.set(expression: "surprised") }
+        voice.onWake = { [weak self, weak sprite] in
+            // Pause music/podcasts so she can hear the command and be heard
+            // over the reply. The media key is a toggle, so it only fires
+            // when ducking is on — resume happens in `onDoneSpeaking`.
+            if self?.voice.duckMedia == true { self?.media.pause() }
+            // Radio ducks too — pause() is a no-op if nothing is playing, so
+            // it never starts a stream that was off.
+            if self?.voice.duckMedia == true { self?.radio.pause() }
+            // Background mode: no sprite reaction — she listens without moving.
+            guard self?.voice.backgroundMode != true else { return }
+            sprite?.set(expression: "surprised")
+        }
+
+        // She finished speaking a reply — resume whatever was paused on wake.
+        // Always call resume() — it checks its own wasPaused flag, so it
+        // won't start playback if nothing was paused. Checking duckMedia here
+        // instead would leave music stuck if the user toggled ducking off
+        // between the pause and the resume.
+        voice.onDoneSpeaking = { [weak self] in
+            self?.media.resume()
+            self?.radio.resume()
+        }
+
+        // A stream URL that won't load is indistinguishable from silence.
+        // The controller detects it after 5s and fires this — speak an
+        // apology so the user isn't left waiting for music that never comes.
+        radio.onDeadStream = { [weak self] in
+            self?.voice.speak("That station isn't responding. Try another one.", force: true)
+        }
 
         // Dropping a folder on her is the shortest possible way to say "work
         // here" — no panel, no path typed, which is the whole point of the app.
@@ -315,6 +439,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The whole point of the bubble: she got something to say while the chat
     /// was not on screen. If it is already open, the message is already visible.
     private func messageArrived() {
+        // Background mode: no bubble. The reply is in the chat log for later.
+        guard !voice.backgroundMode else { return }
         guard let chat, !chat.isShown, let sprite, sprite.isVisible else { return }
         bubble.show(at: sprite.headAnchor)
     }
@@ -379,25 +505,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         backendItem.submenu = backends
         backendItem.tag = Tag.backends
         menu.addItem(backendItem)
+        // Populated on open: the roster comes from the proxy, which may not be
+        // up yet when this menu is built.
+        let profileItem = NSMenuItem(title: "Profile", action: nil, keyEquivalent: "")
+        profileItem.submenu = NSMenu()
+        profileItem.tag = Tag.profiles
+        menu.addItem(profileItem)
         menu.addItem(withTitle: "Working Folder…", action: #selector(menuSetFolder),
                      keyEquivalent: "").tag = Tag.folder
         menu.addItem(.separator())
 
-        menu.addItem(withTitle: "Voice Chat (\"Hey Hermes\")",
+        menu.addItem(withTitle: "Voice Chat",
                      action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
-        let voices = NSMenu()
-        let systemDefault = NSMenuItem(title: "System Default", action: #selector(menuSetVoice),
-                                       keyEquivalent: "")
-        systemDefault.representedObject = ""
-        voices.addItem(systemDefault)
-        voices.addItem(.separator())
-        for entry in Voice.voices {
-            let item = NSMenuItem(title: entry.name, action: #selector(menuSetVoice), keyEquivalent: "")
-            item.representedObject = entry.identifier
-            voices.addItem(item)
-        }
+        menu.addItem(withTitle: "Voice Settings…",
+                     action: #selector(menuVoiceSettings), keyEquivalent: "").tag = Tag.wake
+        menu.addItem(withTitle: "Voice Replies Only",
+                     action: #selector(menuToggleBackground), keyEquivalent: "").tag = Tag.background
+        menu.addItem(withTitle: "Add Reading File…",
+                     action: #selector(menuAddReadingFile), keyEquivalent: "").tag = Tag.reading
+        menu.addItem(withTitle: "Reading List…",
+                     action: #selector(menuReadingList), keyEquivalent: "").tag = Tag.readingList
         let voiceItem = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
-        voiceItem.submenu = voices
+        voiceItem.submenu = voiceMenu()
         voiceItem.tag = Tag.voices
         menu.addItem(voiceItem)
 
@@ -414,14 +543,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(outputItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
+        menu.addItem(withTitle: "Restart Hermes", action: #selector(menuRestart), keyEquivalent: "r")
         menu.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
         menu.addItem(withTitle: "Launch at Login",
                      action: #selector(menuToggleLogin), keyEquivalent: "").tag = Tag.login
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Hermes Help", action: #selector(menuHelp), keyEquivalent: "?")
 
         for entry in menu.items where entry.action != nil { entry.target = self }
         for entry in sizes.items { entry.target = self }
         for entry in characters.items { entry.target = self }
-        for entry in voices.items where entry.action != nil { entry.target = self }
         for entry in backends.items { entry.target = self }
 
         // Quit is added after the retargeting loop on purpose: `terminate:` is
@@ -489,7 +620,262 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func menuSetProfile(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        Profile.select(name, proxy: proxy) { [weak self] ok, changed in
+            // The page holds the old profile's name, model list and key, and
+            // the header is drawn from the first of those.
+            guard ok, changed else { return }
+            self?.chat?.reload()
+        }
+    }
+
     @objc private func menuToggleVoice() { voice.enabled.toggle() }
+
+    @objc private func menuToggleBackground() { voice.backgroundMode.toggle() }
+
+    // MARK: - Reading files (audiobook mode)
+
+    /// Open a file picker, copy the chosen text/markdown files into
+    /// ~/HermesReading/ so the Reader can find them. Overwrites same-named
+    /// files — she just picked the new one, so that's what she wants.
+    @objc private func menuAddReadingFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add to Reading List"
+        panel.message = "Text and Markdown files are copied to ~/HermesReading/."
+        // allowedContentTypes is the modern API (allowedFileTypes is deprecated
+        // in macOS 12). UTType.text covers .txt/.text; the markdown UTI is
+        // added explicitly so .md/.markdown are picked up.
+        panel.allowedContentTypes = [
+            UTType.text,
+            UTType("net.daringfireball.markdown") ?? UTType.plainText
+        ]
+        NSApp.activate(ignoringOtherApps: true)   // accessory app is never frontmost
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        let folder = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("HermesReading")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        var copied = 0
+        for url in panel.urls {
+            let dest = folder.appendingPathComponent(url.lastPathComponent)
+            // Overwrite: remove first if present, then copy.
+            try? FileManager.default.removeItem(at: dest)
+            if (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
+                copied += 1
+            }
+        }
+
+        // Force-speak so the confirmation is heard even with voice off —
+        // she just used the menu, not her voice, so the TTS flag is irrelevant.
+        if copied > 0 {
+            voice.speak("Added \(copied) file\(copied == 1 ? "" : "s") to your reading list.", force: true)
+        }
+    }
+
+    /// Open the Reading List management window. Creates the Reader lazily
+    /// if it doesn't exist yet — the window needs it to list files.
+    @objc private func menuReadingList() {
+        if readingListController == nil {
+            readingListController = ReadingListController(reader: ensureReader())
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        readingListController?.showWindow(nil)
+    }
+
+    // MARK: - Spoken commands
+
+    /// Execute a voice command matched by `VoiceCommands.match` — the spoken
+    /// equivalent of clicking the menu item. Each case calls the same code path
+    /// the menu does, so there is one source of truth per action.
+    private func executeVoiceCommand(_ cmd: VoiceCommand) {
+        switch cmd {
+        case .switchBackend(let name):
+            // Same path as menuSetBackend: post to the proxy, reload on change.
+            Backend.select(name, proxy: proxy) { [weak self] ok, changed in
+                guard ok, changed else { return }
+                self?.chat?.reload()
+            }
+            endDuck()
+        case .hideSprite:
+            sprite?.setVisible(false)
+            bubble.hide()
+            endDuck()
+        case .showSprite:
+            sprite?.setVisible(true)
+            endDuck()
+        case .stopTalking:
+            voice.stopSpeaking()
+            endDuck()
+        case .openSettings:
+            menuVoiceSettings()
+            endDuck()
+        case .openHelp:
+            menuHelp()
+            endDuck()
+        case .reloadChat:
+            chat?.reload()
+            endDuck()
+        case .restart:
+            menuRestart()
+        case .voiceOff:
+            voice.enabled = false
+            endDuck()
+        case .voiceOn:
+            voice.enabled = true
+            endDuck()
+        case .backgroundOn:
+            voice.backgroundMode = true
+            endDuck()
+        case .backgroundOff:
+            voice.backgroundMode = false
+            endDuck()
+        // --- Reader (audiobook mode) ---
+        // Reader cases deliberately do NOT endDuck(): music resuming over the
+        // narration would be worse than staying paused while she reads.
+        case .readFile(let name):
+            // Interrupt any current TTS reply so she doesn't talk over the reading.
+            voice.stopSpeaking()
+            ensureReader().read(name)
+        case .pauseReading:
+            reader?.pause()
+        case .resumeReading:
+            reader?.resume()
+        case .backUp:
+            reader?.backUp()
+        case .skipAhead:
+            reader?.skipAhead()
+        case .bookmark:
+            reader?.bookmark()
+        case .stopReading:
+            reader?.stop()
+        // --- Media control (music/podcasts) ---
+        case .pauseMedia:
+            media.userPause()
+        case .resumeMedia:
+            media.userResume()
+        case .nextTrack:
+            // Release the duck first: skipping while duck-paused would change
+            // the track silently and leave the music stopped.
+            endDuck()
+            media.nextTrack()
+        case .previousTrack:
+            endDuck()
+            media.previousTrack()
+        case .whatPlaying:
+            // Speak the track name, or say nothing is playing. Forced so it
+            // is heard even when voice mode is off — the user asked.
+            let name = media.currentTrack() ?? "Nothing"
+            voice.speak(name == "Nothing" ? "Nothing is playing." : "This is \(name).",
+                        force: true)
+        // --- Web radio ---
+        case .playRadio(let genre):
+            // Empty genre: play from favorites, or tell the user to search.
+            if genre.isEmpty {
+                guard !favoriteStations.isEmpty else {
+                    voice.speak("You don't have any saved stations yet. Try 'play jazz radio' to find one.",
+                                force: true)
+                    return
+                }
+                playStations(favoriteStations, at: 0)
+                return
+            }
+            // Favorite match: play it with the rest of the favorites behind it,
+            // so "next station" has somewhere to go from here too.
+            if let favURL = radio.favoriteNamed(genre) {
+                let favs = favoriteStations
+                playStations(favs, at: favs.firstIndex { $0.url == favURL } ?? 0)
+                return
+            }
+            // Otherwise search radio-browser by tag, take the first result.
+            radio.searchByTag(tag: genre) { [weak self] stations in
+                guard let self else { return }
+                guard !stations.isEmpty else {
+                    self.voice.speak("No stations found for \(genre).", force: true)
+                    return
+                }
+                self.playStations(stations, at: 0)
+            }
+        case .stopRadio:
+            radio.stop()
+            voice.speak("Radio stopped.", force: true)
+        case .nextStation:
+            guard !radioResults.isEmpty else {
+                voice.speak("Search for a station first.", force: true)
+                return
+            }
+            // Cycle through the list, wrapping around.
+            playStations(radioResults, at: (radioIndex + 1) % radioResults.count)
+        case .saveStation:
+            guard let current = radio.current else {
+                voice.speak("Nothing is playing to save.", force: true)
+                return
+            }
+            radio.addFavorite(name: current.name, url: current.url)
+            voice.speak("Saved \(current.name) to your favorites.", force: true)
+        case .whatStation:
+            if let current = radio.current {
+                voice.speak("This is \(current.name).", force: true)
+            } else {
+                voice.speak("Nothing is playing on the radio.", force: true)
+            }
+        }
+    }
+
+    /// Saved stations as `Station`s. Favorites keep only a name and a URL —
+    /// the directory's tags and country are not worth persisting.
+    private var favoriteStations: [RadioController.Station] {
+        radio.favorites().map {
+            RadioController.Station(name: $0.name, url: $0.url, tags: [], country: "")
+        }
+    }
+
+    /// The one way playback starts, so the playlist behind "next station" is
+    /// always the list that started it — a search or the favorites. Setting
+    /// `current` without `radioResults` is what used to dead-end cycling.
+    private func playStations(_ stations: [RadioController.Station], at index: Int) {
+        guard stations.indices.contains(index) else { return }
+        radioResults = stations
+        radioIndex = index
+        radio.play(station: stations[index])
+        voice.speak("Playing \(stations[index].name).", force: true)
+    }
+
+    /// The one place a Reader is made, so its speech always gates the mic —
+    /// without this the open microphone transcribes the book being read aloud.
+    private func ensureReader() -> Reader {
+        if let reader { return reader }
+        let r = Reader()
+        r.onSpeaking = { [weak self] on in self?.voice.externallySpeaking = on }
+        reader = r
+        return r
+    }
+
+    /// Release the wake-word duck for commands that produce no spoken reply.
+    /// Those never reach `onDoneSpeaking`, so without this the music paused on
+    /// wake would stay paused forever. Both resumes are wasPaused-guarded
+    /// no-ops when nothing was ducked.
+    private func endDuck() {
+        media.resume()
+        radio.resume()
+    }
+
+    @objc private func menuHelp() {
+        let window = help ?? HelpWindow()
+        help = window
+        NSApp.activate(ignoringOtherApps: true)   // an accessory app is never frontmost
+        window.showWindow(nil)
+    }
+
+    @objc private func menuVoiceSettings() {
+        let panel = voiceSettings ?? VoiceSettingsController(voice: voice)
+        voiceSettings = panel
+        panel.showWindow(nil)
+    }
 
     @objc private func menuSetFolder() {
         let panel = NSOpenPanel()
@@ -506,6 +892,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         setWorkingFolder(url.path)
+    }
+
+    /// The voice list: the system's own, then whatever profiles Voicebox has.
+    /// Rebuilt rather than ticked — a profile made in Voicebox while this app
+    /// is running should show up the next time the menu opens.
+    private func voiceMenu() -> NSMenu {
+        let menu = NSMenu()
+        let systemDefault = NSMenuItem(title: "System Default", action: #selector(menuSetVoice),
+                                       keyEquivalent: "")
+        systemDefault.representedObject = ""
+        menu.addItem(systemDefault)
+        menu.addItem(.separator())
+        for entry in Voice.voices {
+            let item = NSMenuItem(title: entry.name, action: #selector(menuSetVoice),
+                                  keyEquivalent: "")
+            item.representedObject = entry.identifier
+            menu.addItem(item)
+        }
+        if !Voicebox.profiles.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem(title: "Voicebox", action: nil, keyEquivalent: ""))
+            for profile in Voicebox.profiles {
+                let item = NSMenuItem(title: profile.name, action: #selector(menuSetVoice),
+                                      keyEquivalent: "")
+                item.representedObject = Voice.voiceboxPrefix + profile.id
+                menu.addItem(item)
+            }
+        }
+        for entry in menu.items where entry.action != nil {
+            entry.target = self
+            entry.state = (entry.representedObject as? String) == voice.voiceIdentifier ? .on : .off
+        }
+        return menu
     }
 
     /// One device submenu, checkmark already set, targets already wired.
@@ -554,6 +973,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuReload() { chat?.reload() }
+
+    /// Relaunch. The proxy is a child process that dies with us, and the new
+    /// instance picks its own port, so this is start-the-copy-then-go.
+    @objc private func menuRestart() {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL,
+                                           configuration: config) { _, error in
+            DispatchQueue.main.async {
+                if let error {
+                    let alert = NSAlert()
+                    alert.messageText = "Could not restart Hermes"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                    return
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
 
     @objc private func menuOpenInBrowser() {
         guard let url = proxy?.url else { return }
@@ -621,11 +1060,31 @@ extension AppDelegate: NSMenuDelegate {
             Backend.refreshLive(proxy: proxy) { mark($0) }
         }
 
-        menu.item(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
-        if let voices = menu.item(withTag: Tag.voices)?.submenu {
-            for entry in voices.items {
-                entry.state = (entry.representedObject as? String) == voice.voiceIdentifier ? .on : .off
+        if let profiles = menu.item(withTag: Tag.profiles)?.submenu {
+            // Rebuilt rather than ticked: a profile directory can appear or go
+            // away between two openings of this menu.
+            let draw = { (live: String, all: [String]) in
+                profiles.removeAllItems()
+                for name in all {
+                    let entry = NSMenuItem(title: name, action: #selector(self.menuSetProfile),
+                                           keyEquivalent: "")
+                    entry.representedObject = name
+                    entry.state = name == live ? .on : .off
+                    profiles.addItem(entry)
+                }
             }
+            draw(Profile.saved, Profile.roster)
+            Profile.refreshLive(proxy: proxy) { draw($0, $1) }
+        }
+
+        menu.item(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
+        menu.item(withTag: Tag.background)?.state = voice.backgroundMode ? .on : .off
+        // Drawn from the profiles we already have, then again once Voicebox
+        // answers — menuNeedsUpdate cannot wait on the network.
+        menu.item(withTag: Tag.voices)?.submenu = voiceMenu()
+        Voicebox.refresh(voice.voiceboxURL) { [weak self] in
+            guard let self else { return }
+            menu.item(withTag: Tag.voices)?.submenu = self.voiceMenu()
         }
 
         // Rebuilt rather than ticked: headphones come and go.

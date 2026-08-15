@@ -82,11 +82,15 @@ enum Sprite {
     struct Idle {
         let cells: Int
         let anim: String
+        let seconds: Double
+        let fps: Double
 
         init?(_ json: [String: Any]?) {
             guard let json, let cells = json["cells"] as? Int, cells > 0 else { return nil }
             self.cells = cells
             self.anim = json["anim"] as? String ?? "hermesIdle"
+            self.seconds = json["seconds"] as? Double ?? 8
+            self.fps = json["fps"] as? Double ?? 12
         }
     }
 
@@ -129,15 +133,17 @@ enum Sprite {
 
     // MARK: - Idle
 
-    /// idle_strip.png is four 296×444 cells: open · shut · glance-L · glance-R,
-    /// unless the manifest says the character's strip is a different width.
+    /// idle_strip.png is 296×444 cells — four of them, open · shut · glance-L ·
+    /// glance-R, unless the manifest says the strip is a different width.
     private static func cell(_ i: Int) -> CGRect {
         let n = CGFloat(idle?.cells ?? 4)
         return CGRect(x: CGFloat(i) / n, y: 0, width: 1 / n, height: 1)
     }
 
-    /// The idle `@keyframes` from style.css, frame-for-frame — `hermesIdle` for
-    /// a four-cell eye-swap strip, `framesIdle` for an eight-cell pose sheet.
+    /// The idle `@keyframes` from style.css, frame-for-frame. `hermesIdle` is
+    /// the four-cell eye-swap, and the only timeline that is a fixed sequence;
+    /// every other strip's cells are whole frames, played in order at the rate
+    /// they were sampled at, so its timeline is derived from the manifest.
     ///
     /// This is where §4.1 gets collected. The CSS version had to pin every frame
     /// to an exact pixel offset (`-256px`, never `33.333%`) because a 0.0026px
@@ -151,16 +157,30 @@ enum Sprite {
         let cells: [Int]
         // Discrete mode wants one more keyTime than value: each pair brackets
         // the span that value is held for. These are the CSS percentages.
-        if idle?.anim == "framesIdle" {
-            cells = [0, 1, 2, 1, 0, 4, 5, 6, 7, 6, 5, 4, 3, 0, 2, 0]
-            a.keyTimes = [0, 0.30, 0.315, 0.33, 0.34, 0.50, 0.54, 0.58, 0.62,
-                          0.66, 0.70, 0.74, 0.78, 0.82, 0.95, 0.965, 1.0]
+        if let idle, idle.anim != "hermesIdle" {
+            // Cell 0 holds, then every remaining cell in order at the rate they
+            // were sampled at, ending on the last one exactly as the cycle wraps.
+            // A clip whose cells fill the whole cycle — `fps * seconds == cells`
+            // — has no hold left over and simply plays. Derived rather than
+            // listed: forty literal steps is not something anyone should keep in
+            // sync with style.css by hand.
+            let n = idle.cells
+            cells = Array(0..<n)
+            // A manifest whose cells do not fit the cycle (cells > fps*seconds)
+            // would put the first keyTimes below zero, and CAKeyframeAnimation
+            // needs them rising from 0 to 1. Falling back to an even spread
+            // plays the clip too slowly rather than not at all.
+            let step = min(1 / (idle.fps * idle.seconds), 1 / Double(n))
+            var times: [Double] = [0]
+            for i in 1..<n { times.append(1 - step * Double(n - i)) }
+            times.append(1)
+            a.keyTimes = times.map { NSNumber(value: $0) }
         } else {
             cells = [0, 1, 0, 2, 1, 3, 0, 1, 0]
             a.keyTimes = [0, 0.325, 0.34, 0.525, 0.625, 0.64, 0.7375, 0.95, 0.965, 1.0]
         }
         a.values = cells.map { NSValue(rect: cell($0)) }
-        a.duration = 8
+        a.duration = idle?.seconds ?? 8
         a.repeatCount = .infinity
         a.isRemovedOnCompletion = false
         return a
