@@ -25,6 +25,8 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
     private var filename = ""
     private var paused = false
     private var reading = false
+    /// Reading and not paused — the wake word pauses only in that state.
+    var isReading: Bool { reading && !paused }
     /// The last utterance of the current paragraph — the delegate only
     /// advances the index when THIS one finishes, so multi-utterance
     /// paragraphs (split for being over the char cap) play in full.

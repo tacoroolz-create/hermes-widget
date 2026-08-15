@@ -1,0 +1,353 @@
+"""Bring-your-own-key: talk to a model provider directly, with no Hermes.
+
+Kept out of serve.py for the same reason claude_backend.py is — the Hermes path
+is the default and must not change shape because this exists. serve.py imports
+`CONFIG`, `translate_request` and `AnthropicStream`; delete this file and the
+Hermes proxy still runs.
+
+Three kinds of provider, and only one of them needs real work:
+
+  openai     Anything speaking OpenAI's /v1/chat/completions — OpenAI itself,
+             OpenRouter, Groq, Together, LM Studio, vLLM. The page already
+             speaks this, so the proxy is a pass-through with a key attached.
+  ollama     The same wire format on 127.0.0.1:11434/v1, with no key at all.
+             Separate from `openai` only so it can be auto-detected and so the
+             model list can come from /api/tags.
+  anthropic  A different wire format in both directions. Everything below the
+             fold is that translation, and nothing else in the file is
+             complicated.
+
+The wire shapes here are from Anthropic's published streaming format: an
+SSE stream of `message_start`, `content_block_start`,
+`content_block_delta` (with a `text_delta`), `content_block_stop`,
+`message_delta`, `message_stop`.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+
+KINDS = ("openai", "ollama", "anthropic")
+
+# Where each kind lives when the user does not say. OpenAI-compatible providers
+# vary too much to guess, so that one is deliberately blank.
+DEFAULT_BASE = {
+    "openai": "",
+    "ollama": "http://127.0.0.1:11434/v1",
+    "anthropic": "https://api.anthropic.com",
+}
+
+# Anthropic's Messages API requires max_tokens. The page sends 0 for "no limit",
+# which is not a thing Anthropic accepts, so a number has to come from somewhere.
+ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
+ANTHROPIC_VERSION = "2023-06-01"
+
+
+class Config:
+    """The live BYOK settings. Mutable at runtime — the widget's onboarding and
+    settings both POST to /api/direct rather than restarting the proxy."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.kind = "openai"
+        self.base = ""
+        self.key = ""
+        self.model = ""
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"kind": self.kind, "base": self.base, "model": self.model,
+                    "hasKey": bool(self.key)}
+
+    def update(self, kind=None, base=None, key=None, model=None) -> dict:
+        with self._lock:
+            if kind in KINDS:
+                self.kind = kind
+                # Switching kind re-points a base URL that belonged to the old
+                # one. An explicit `base` in the same call still wins below.
+                if base is None and DEFAULT_BASE[kind]:
+                    self.base = DEFAULT_BASE[kind]
+            if base is not None:
+                self.base = base.strip().rstrip("/")
+            if key is not None:
+                self.key = key.strip()
+            if model is not None:
+                self.model = model.strip()
+        return self.snapshot()
+
+    @property
+    def ready(self) -> bool:
+        with self._lock:
+            # Ollama is the one kind that legitimately has no key.
+            return bool(self.base) and (bool(self.key) or self.kind == "ollama")
+
+
+CONFIG = Config()
+
+
+def target_url(cfg: Config, path: str) -> str:
+    """Where a /v1/... request from the page actually goes.
+
+    Anthropic does not have a /v1/chat/completions, so the path is rewritten
+    rather than appended; everything else keeps the path it arrived with.
+    """
+    base = cfg.base.rstrip("/")
+    if cfg.kind == "anthropic":
+        return f"{base}/v1/messages"
+    # The base URL is expected to already end in /v1 ("https://api.openai.com/v1"),
+    # which is how every provider documents it, so the /v1 the page sends would
+    # double it up.
+    if base.endswith("/v1") and path.startswith("/v1"):
+        path = path[3:]
+    return f"{base}{path}"
+
+
+def headers_for(cfg: Config, content_type: str = "application/json") -> dict:
+    h = {"Content-Type": content_type, "Accept": "*/*"}
+    if cfg.kind == "anthropic":
+        # Anthropic authenticates with x-api-key, not a bearer token, and
+        # refuses any request that does not pin an API version.
+        if cfg.key:
+            h["x-api-key"] = cfg.key
+        h["anthropic-version"] = ANTHROPIC_VERSION
+    elif cfg.key:
+        h["Authorization"] = f"Bearer {cfg.key}"
+    return h
+
+
+# ── OpenAI request → Anthropic request ────────────────────────────────────────
+
+
+def translate_request(body: bytes, cfg: Config) -> bytes:
+    """Rewrite the page's OpenAI request body for the configured provider.
+
+    For openai/ollama this only pins the model the user chose. For anthropic it
+    is a real translation.
+    """
+    try:
+        payload = json.loads(body or b"{}")
+    except ValueError:
+        return body
+
+    if cfg.model:
+        payload["model"] = cfg.model
+    if cfg.kind != "anthropic":
+        # max_tokens: 0 means "no limit" to the page and is a validation error
+        # to most providers. Drop it rather than send it.
+        if payload.get("max_tokens") in (0, None):
+            payload.pop("max_tokens", None)
+        return json.dumps(payload).encode("utf-8")
+
+    return json.dumps(_to_anthropic(payload)).encode("utf-8")
+
+
+def _to_anthropic(payload: dict) -> dict:
+    """OpenAI chat-completions → Anthropic messages.
+
+    Only the fields the page actually sends. Tool calling is not translated:
+    the page's tool-activity bar is fed by the Hermes and Claude Code backends,
+    which have their own paths, and a half-translated tool schema would fail at
+    the provider rather than here.
+    """
+    system_parts: list[str] = []
+    messages: list[dict] = []
+    for msg in payload.get("messages") or []:
+        role = msg.get("role")
+        content = msg.get("content")
+        if isinstance(content, list):
+            # Already in block form — keep the text blocks, drop the rest.
+            content = "".join(
+                b.get("text", "") for b in content if isinstance(b, dict)
+            )
+        content = content or ""
+        if role == "system":
+            # Anthropic carries the system prompt beside the messages, not in
+            # them. Several are concatenated rather than dropped.
+            system_parts.append(content)
+            continue
+        if role not in ("user", "assistant"):
+            continue
+        # Anthropic rejects two messages of the same role in a row. The page can
+        # produce that after a retry, so adjacent same-role turns are merged.
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"] += "\n\n" + content
+        else:
+            messages.append({"role": role, "content": content})
+
+    # A conversation must start with a user turn.
+    while messages and messages[0]["role"] != "user":
+        messages.pop(0)
+
+    out = {
+        "model": payload.get("model") or "",
+        "messages": messages,
+        "max_tokens": int(payload.get("max_tokens") or 0) or ANTHROPIC_DEFAULT_MAX_TOKENS,
+        "stream": bool(payload.get("stream")),
+    }
+    if system_parts:
+        out["system"] = "\n\n".join(p for p in system_parts if p)
+    if payload.get("temperature") is not None:
+        out["temperature"] = payload["temperature"]
+    return out
+
+
+# ── Anthropic SSE → OpenAI SSE ────────────────────────────────────────────────
+
+
+class AnthropicStream:
+    """Feed it Anthropic SSE bytes, get OpenAI SSE bytes out.
+
+    Stateful because Anthropic splits `event:` and `data:` across two lines and
+    because the OpenAI chunk shape needs an id and a model that only arrive in
+    `message_start`.
+    """
+
+    def __init__(self, model: str = "") -> None:
+        self._buf = b""
+        self._event = ""
+        self.id = "chatcmpl-direct"
+        self.model = model
+        self._done = False
+
+    def feed(self, chunk: bytes) -> bytes:
+        """Translate whatever complete lines are in `chunk`. Partial lines are
+        held until the rest arrives — a 4 KiB read lands mid-line routinely."""
+        self._buf += chunk
+        out: list[str] = []
+        while b"\n" in self._buf:
+            raw, self._buf = self._buf.split(b"\n", 1)
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            if line.startswith("event:"):
+                self._event = line[6:].strip()
+                continue
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                continue
+            out.extend(self._translate(self._event or data.get("type", ""), data))
+        return "".join(out).encode("utf-8")
+
+    def finish(self) -> bytes:
+        """The terminator, if the stream ended without a `message_stop`."""
+        return b"" if self._done else b"data: [DONE]\n\n"
+
+    def _chunk(self, delta: dict, finish_reason=None) -> str:
+        body = {
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "model": self.model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+        }
+        return f"data: {json.dumps(body)}\n\n"
+
+    def _translate(self, event: str, data: dict) -> list[str]:
+        if event == "message_start":
+            msg = data.get("message") or {}
+            self.id = msg.get("id") or self.id
+            self.model = msg.get("model") or self.model
+            # OpenAI streams open with a role-only delta; the page does not
+            # require it, but tools that read the stream generically do.
+            return [self._chunk({"role": "assistant"})]
+
+        if event == "content_block_delta":
+            delta = data.get("delta") or {}
+            text = delta.get("text") or delta.get("partial_json") or ""
+            return [self._chunk({"content": text})] if text else []
+
+        if event == "message_delta":
+            reason = (data.get("delta") or {}).get("stop_reason")
+            if reason:
+                # Anthropic's vocabulary, mapped onto OpenAI's.
+                mapped = {"end_turn": "stop", "stop_sequence": "stop",
+                          "max_tokens": "length", "tool_use": "tool_calls"}.get(reason, "stop")
+                return [self._chunk({}, finish_reason=mapped)]
+            return []
+
+        if event == "message_stop":
+            self._done = True
+            return ["data: [DONE]\n\n"]
+
+        if event == "error":
+            err = data.get("error") or {}
+            self._done = True
+            return [
+                f"data: {json.dumps({'error': {'message': err.get('message', 'provider error'), 'type': err.get('type', 'provider_error')}})}\n\n",
+                "data: [DONE]\n\n",
+            ]
+        return []
+
+
+def translate_nonstreaming(data: dict) -> dict:
+    """Anthropic's non-streaming reply → OpenAI's shape.
+
+    The page always streams, so this is for /v1/chat/completions called with
+    stream:false — a health check, or someone driving the proxy by hand.
+    """
+    text = "".join(
+        b.get("text", "") for b in (data.get("content") or []) if isinstance(b, dict)
+    )
+    usage = data.get("usage") or {}
+    return {
+        "id": data.get("id", "chatcmpl-direct"),
+        "object": "chat.completion",
+        "model": data.get("model", ""),
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": usage.get("input_tokens", 0),
+            "completion_tokens": usage.get("output_tokens", 0),
+            "total_tokens": usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
+        },
+    }
+
+
+# ── Discovery ─────────────────────────────────────────────────────────────────
+
+
+def ollama_running(base: str = "http://127.0.0.1:11434") -> bool:
+    """Is there an Ollama on the usual port? Used to offer the zero-config path
+    during onboarding, so the check is short — a slow answer is a no."""
+    try:
+        with urllib.request.urlopen(f"{base.rstrip('/')}/api/tags", timeout=1.0):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def list_models(cfg: Config, timeout: float = 6.0) -> list[str]:
+    """Models the configured provider will admit to.
+
+    Anthropic's /v1/models needs the same auth as everything else and is a
+    recent addition; if it is not there the caller falls back to whatever the
+    user typed, which is why a failure here is empty rather than an exception.
+    """
+    if not cfg.base:
+        return []
+    url = target_url(cfg, "/v1/models")
+    if cfg.kind == "anthropic":
+        url = f"{cfg.base.rstrip('/')}/v1/models"
+    try:
+        req = urllib.request.Request(url, headers=headers_for(cfg))
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read())
+    except Exception:  # noqa: BLE001
+        return []
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return sorted(
+        {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")}
+    )

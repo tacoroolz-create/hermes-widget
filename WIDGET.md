@@ -156,7 +156,7 @@ The wake-word parser and the markdown-to-speech strip are pure functions with a
 check next to them:
 
 ```bash
-swiftc -o build/voice_test Widget/Sources/Voice.swift Widget/Sources/AudioDevice.swift Widget/Sources/SpeechService.swift Widget/Sources/Voicebox.swift Widget/Tests/main.swift && build/voice_test
+./tools_test.sh
 ```
 
 ---
@@ -168,17 +168,23 @@ python3 test_serve.py             # proxy, config detection, push framing
 python3 test_claude_backend.py    # stream translation, against recorded traces
 python3 test_claude_lifecycle.py  # process lifecycle, against a stub CLI
 python3 test_security.py          # the cross-site and Host guards
+python3 test_direct_backend.py    # BYOK routing and the Anthropic translation
+python3 test_user_characters.py   # the user-character merge and its path guard
 node    test_commands.js          # the slash command table
 ```
 
+Or `./tools_test.sh` for all of them plus the Swift ones.
+
 None of them need the network, a key, or a running agent. `test_security.py`
-starts a real server on a spare port; the rest are offline.
+and `test_user_characters.py` start a real server on a spare port; the rest are
+offline.
 
 ---
 
-## Two backends
+## Three backends
 
-She can be answered by the Hermes Agent or by Claude Code. **Hermes is the
+She can be answered by the Hermes Agent, by Claude Code, or by a provider you
+bring a key for. **Hermes is the
 default and stays the default** — with no environment set, nothing about this
 feature is reachable, and `_proxy()` is the same function it was before it
 existed, plus one `if` at the top.
@@ -329,6 +335,129 @@ to rather than failing oddly on the wrong one.
 
 Unknown slashes still fall through to the backend — that is what keeps Claude
 Code's own `/compact` and `/cost` working.
+
+---
+
+## Shipping it to somebody else
+
+Six things stood between "runs on my Mac" and "somebody else can install this".
+
+### Signing, which is really the permissions story
+
+The microphone permission used to come back after every rebuild. That is not a
+bug in the voice code — TCC remembers a grant against the app's *code
+signature*, and an ad-hoc signature (`codesign -s -`) has no identity. Its
+designated requirement is the cdhash, which changes when any byte of the binary
+does, so every build was a brand new app as far as macOS was concerned.
+
+```bash
+./tools_signing_setup.sh
+```
+
+Creates a self-signed code-signing certificate called `Hermes Widget Dev` in the
+login keychain, once, without sudo. `build.sh` finds it automatically and the
+designated requirement becomes identity-based:
+
+    designated => identifier "com.clockworkwellness.hermes-widget"
+                  and certificate leaf = H"4f311b..."
+
+Stable across rebuilds, so the grant survives. `CODESIGN_IDENTITY` overrides it
+for a real Developer ID. The hardened runtime is on, with
+`Widget/Hermes.entitlements` — audio input, and library validation off so
+Sparkle's framework can load.
+
+The app is deliberately **not sandboxed**: it launches `serve.py`, reads the
+folder you point it at and drives the media keys, none of which survive the App
+Sandbox. That rules out the Mac App Store; distribution is a notarised DMG.
+
+### Anything the user made lives outside the bundle
+
+`~/Library/Application Support/Hermes/characters/`. The bundle is replaced
+wholesale by every build and every Sparkle update, so nothing written there
+survives — fine when the roster was four characters that shipped, not fine the
+moment somebody can add their own.
+
+`Support.swift` owns the path. The roster in `Character.swift` is now bundled +
+user, with the bundled one winning a name collision. serve.py serves the user
+half under `/user-characters/`, which is the one place in the server where URL
+text becomes a filesystem path outside the document root — `translate_path`
+resolves and confirms containment, and `test_user_characters.py` is mostly that
+guard.
+
+app.js needed no changes: serve.py intercepts `/characters.json` and returns the
+merged roster, so both front ends read one manifest that has two halves.
+
+### Bring your own key
+
+`direct_backend.py`, and a third value for the backend switch. Three kinds:
+
+| kind | what it is | key |
+|---|---|---|
+| `ollama` | `127.0.0.1:11434/v1`, auto-detected | none |
+| `openai` | anything speaking OpenAI chat-completions — OpenAI, OpenRouter, Groq, Together, LM Studio | yes |
+| `anthropic` | the Messages API | yes |
+
+Only `anthropic` is real work; the other two are a pass-through with a key
+attached, because the page already speaks that wire format. The Anthropic half
+rewrites both directions — system messages hoisted out of `messages`, a
+`max_tokens` supplied because the page sends `0` for "no limit" and Anthropic
+requires one, adjacent same-role turns merged, and the SSE stream translated
+event by event back into OpenAI chunks. `AnthropicStream` buffers partial lines
+because a 4 KiB socket read lands mid-event routinely, and emits a terminating
+`[DONE]` even when the provider hangs up early — without it the page's reader
+never resolves and the chat sits on a spinner forever.
+
+The key is in the **Keychain** (`Keychain.swift`), never in UserDefaults, and
+reaches serve.py through the environment of a child process rather than through
+argv or a file. `/api/direct` changes it at runtime so the settings pane does not
+cost a restart. Base URL, model and key are all stored per kind, so switching
+providers and back does not mean pasting the key again.
+
+### First run
+
+`Onboarding.swift`, three panes: who she is, what she thinks with, whether she
+may listen. It is also the settings window afterwards — "Set Up Model…" opens
+the same object at page two with the buttons reading "Done".
+
+The voice pane exists to put the explanation *before* the system prompt. A
+desktop pet that asks for the microphone cold reads as spyware, and the honest
+answer — recognition is on-device, only the words after the wake phrase are
+sent, macOS shows an orange dot the whole time — is the reassuring one.
+
+### Making a character from inside the app
+
+`tools_build_char.py` already turned one hero render into a whole character. It
+needed one line to be usable here: `HERMES_CHARACTERS_DIR` overrides where it
+writes, so the app points it at Application Support instead of the checkout.
+
+Character ▸ **New Character from Image…** runs that script with a file picker in
+front of it and writes a `character.json` beside the artwork. **Import** and
+**Export Character Folder** are a directory copy in each direction — a character
+pack is just that folder, so there is no archive format to invent. Names are
+slugged down to `[a-z0-9-_]` rather than escaped, because they become both
+directory names and URL path components.
+
+### Updates
+
+Sparkle 2.9.5, fetched by `build.sh` into `Vendor/` rather than committed — 15MB
+of framework that one curl reproduces from a tagged release. `-D HAS_SPARKLE` is
+conditional, so a checkout with no `Vendor/` still compiles and its "Check for
+Updates…" says so honestly.
+
+**`SUFeedURL` ships empty on purpose.** `Updater.swift` never starts the updater
+without one, which is the difference between "no updates configured" and a
+network error dialog on every launch. To turn it on: `Vendor/bin/generate_keys`,
+paste the public half into `SUPublicEDKey`, put the appcast address in
+`SUFeedURL`, then:
+
+```bash
+./tools_release.sh 1.1              # DMG in dist/, appcast signed
+./tools_release.sh 1.1 --notarize   # also notarise (needs a Developer ID)
+```
+
+The version bump is a targeted regex and not PlistBuddy, which rewrites the
+whole file from its parsed form and throws away every comment — and Info.plist
+is where the Sparkle setup is documented.
 
 ---
 

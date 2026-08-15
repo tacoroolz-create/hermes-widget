@@ -38,6 +38,12 @@ enum VoiceCommand: Equatable {
     case nextStation
     case saveStation
     case whatStation
+    // Scheduler (alarms, timers, briefings)
+    case setAlarm(String)             // time phrase: "7 am", "in 10 minutes"
+    case setReminder(String, String)  // time phrase, what to say
+    case setBriefing(String)          // time phrase; asks the AI and speaks the reply
+    case cancelAlarms
+    case listAlarms
 }
 
 enum VoiceCommands {
@@ -101,6 +107,18 @@ enum VoiceCommands {
             "save station": .saveStation,
             "what's playing on the radio": .whatStation,
             "what station is this": .whatStation,
+            // --- Scheduler ---
+            "cancel the alarm": .cancelAlarms,
+            "cancel alarm": .cancelAlarms,
+            "cancel the alarms": .cancelAlarms,
+            "cancel my alarms": .cancelAlarms,
+            "stop the alarm": .cancelAlarms,
+            "stop alarm": .cancelAlarms,
+            "cancel the timer": .cancelAlarms,
+            "what alarms are set": .listAlarms,
+            "what alarms do i have": .listAlarms,
+            "what's scheduled": .listAlarms,
+            "what is scheduled": .listAlarms,
         ]
         if let cmd = exact[s] { return cmd }
 
@@ -123,6 +141,48 @@ enum VoiceCommands {
         if s.contains("be quiet") { return .stopTalking }
         if s.contains("go quiet") { return .hideSprite }
         if s.contains("come back") { return .showSprite }
+
+        // --- Scheduler (fuzzy) ---
+        // Before the radio/media "play" checks: none of these start with
+        // "play", but the time phrases can contain anything, so match first.
+        if s.contains("stop the alarm") || s.contains("cancel the alarm")
+            || s.contains("cancel my alarm") || s.contains("cancel the timer") {
+            return .cancelAlarms
+        }
+        if s.contains("what alarms") || s.contains("what's scheduled")
+            || s.contains("what is scheduled") { return .listAlarms }
+        // "remind me at 5 to call mom" / "remind me in 10 minutes to stretch"
+        if s.hasPrefix("remind me ") {
+            let tail = String(s.dropFirst("remind me ".count))
+            // Split on the last " to " so "remind me at 2 to go to the bank"
+            // keeps the whole errand.
+            if let r = tail.range(of: " to ", options: .backwards) {
+                let when = String(tail[tail.startIndex..<r.lowerBound])
+                let what = String(tail[r.upperBound...])
+                if !when.isEmpty, !what.isEmpty { return .setReminder(when, what) }
+            }
+            // Reversed: "remind me to call mom at 5" — the time trails instead.
+            if tail.hasPrefix("to "),
+               let r = tail.range(of: " at ", options: .backwards)
+                    ?? tail.range(of: " in ", options: .backwards) {
+                let what = String(tail[tail.index(tail.startIndex, offsetBy: 3)..<r.lowerBound])
+                // Keep the "in"/"at" — the time parser wants it for "in 10 minutes".
+                let when = String(tail[tail.index(after: r.lowerBound)...])
+                if !when.isEmpty, !what.isEmpty { return .setReminder(when, what) }
+            }
+        }
+        // "brief me at 7" / "brief me every day at 7"
+        for prefix in ["brief me ", "briefing "] where s.hasPrefix(prefix) {
+            let when = String(s.dropFirst(prefix.count))
+            if !when.isEmpty { return .setBriefing(when) }
+        }
+        // "set an alarm for 7 am", "set a timer for 10 minutes", "wake me at 7"
+        for prefix in ["set an alarm for ", "set the alarm for ", "set alarm for ",
+                       "set a timer for ", "set the timer for ", "set timer for ",
+                       "wake me up ", "wake me "] where s.hasPrefix(prefix) {
+            let when = String(s.dropFirst(prefix.count))
+            if !when.isEmpty { return .setAlarm(when) }
+        }
 
         // --- Web radio (fuzzy) ---
         // "play jazz radio" / "play some blues radio" → extract the genre/name
@@ -178,8 +238,10 @@ enum VoiceCommands {
             || s == "continue reading" || s == "continue my book" { return .resumeReading }
         if s == "back up" || s == "go back" { return .backUp }
         if s == "skip ahead" || s == "skip" || s == "next paragraph" { return .skipAhead }
-        if s == "bookmark this" || s == "bookmark" || s == "save my place" { return .bookmark }
-        if s == "stop reading" { return .stopReading }
+        if s == "bookmark this" || s == "bookmark" || s == "save my place"
+            || s == "bookmark it" || s == "mark my place" { return .bookmark }
+        if s == "stop reading" || s == "stop the book"
+            || s == "stop the reading" { return .stopReading }
 
         // "read me X" / "read X" → readFile(X). "read" alone is ambiguous, so it
         // does not match — let the AI have it.

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+#
+# Everything with a check next to it, in one run.
+#
+# No frameworks and no runner — every file here is `python3 <file>` or a swiftc
+# invocation, and this script exists only so the Swift one does not have to be
+# typed from memory as its file list grows.
+set -uo pipefail
+cd "$(dirname "$0")"
+
+FAILED=()
+
+run() {
+	printf "%-30s " "$1"
+	if out=$(eval "$2" 2>&1); then
+		echo "ok"
+	else
+		echo "FAILED"
+		echo "$out" | tail -15 | sed 's/^/    /'
+		FAILED+=("$1")
+	fi
+}
+
+run "serve.py"            "python3 test_serve.py"
+run "security guards"     "python3 test_security.py"
+run "user characters"     "python3 test_user_characters.py"
+run "byok / direct"       "python3 test_direct_backend.py"
+run "claude backend"      "python3 test_claude_backend.py"
+run "claude lifecycle"    "python3 test_claude_lifecycle.py"
+run "character builder"   "python3 test_build_char.py"
+run "idle strip"          "python3 test_idle_strip.py"
+
+if command -v node >/dev/null 2>&1; then
+	run "slash commands"  "node test_commands.js"
+else
+	printf "%-30s %s\n" "slash commands" "skipped (no node)"
+fi
+
+# The pure functions in the Swift sources: wake-word parsing, the markdown
+# strip, WAV framing, Voicebox URL joining, the per-character voice fallback and
+# the character slug. Compiled against only the files they need, so this stays
+# fast and does not drag AppKit in.
+mkdir -p build
+run "swift units" "swiftc -o build/voice_test \
+	Widget/Sources/Voice.swift \
+	Widget/Sources/AudioDevice.swift \
+	Widget/Sources/SpeechService.swift \
+	Widget/Sources/Voicebox.swift \
+	Widget/Sources/Character.swift \
+	Widget/Sources/Sprite.swift \
+	Widget/Sources/Support.swift \
+	Widget/Sources/CharacterPipeline.swift \
+	Widget/Tests/main.swift && build/voice_test"
+
+echo
+if [ ${#FAILED[@]} -eq 0 ]; then
+	echo "all passed"
+else
+	echo "failed: ${FAILED[*]}"
+	exit 1
+fi

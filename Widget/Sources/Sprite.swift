@@ -40,8 +40,7 @@ enum Sprite {
     static func image(_ expression: String) -> CGImage? {
         let name = file[expression] ?? "idle_strip"
         if let hit = cache[name] { return hit }
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png",
-                                        subdirectory: "web/\(directory)"),
+        guard let url = directory?.appendingPathComponent("\(name).png"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { return nil }
@@ -49,9 +48,13 @@ enum Sprite {
         return image
     }
 
-    /// Where the eight PNGs live, relative to the bundled web root. The built-in
-    /// character keeps the original path so nothing else had to move.
-    private(set) static var directory = "body_sprites"
+    /// The folder holding this character's eight PNGs — inside the app bundle
+    /// for the ones that ship, inside `Support.characters` for the ones the user
+    /// added. A URL rather than a bundle-relative string because those two live
+    /// on opposite sides of the bundle boundary and only one of them can be
+    /// expressed as a subdirectory of it.
+    private(set) static var directory: URL? =
+        Bundle.main.url(forResource: "body_sprites", withExtension: nil, subdirectory: "web")
 
     /// A pulsing light over the sprite — the robot's lens, which has no eyes to
     /// blink and idles by breathing instead. Geometry is in the 256×384 design
@@ -99,7 +102,7 @@ enum Sprite {
     /// Point at another character's artwork. The cache is keyed on the filename
     /// alone — `happy` means a different image after this — so it has to go, or
     /// every expression would keep rendering the previous character.
-    static func use(directory newValue: String, glow newGlow: Glow? = nil,
+    static func use(directory newValue: URL?, glow newGlow: Glow? = nil,
                     idle newIdle: Idle? = nil) {
         glow = newGlow
         idle = newIdle

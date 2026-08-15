@@ -24,3 +24,13 @@ build/
 # cites it as the record of the mis-registration it documents.)
 characters/**/*.orig.png
 body_sprites/*.orig.png
+
+# Sparkle, fetched by build.sh rather than committed — 15MB of framework that
+# a `curl` reproduces exactly from a tagged release. `./build.sh` downloads it
+# on first run and reuses it afterwards.
+Vendor/
+
+# Sparkle's EdDSA private key, if generate_keys was ever told to write it here.
+# It normally lives in the login keychain; a copy on disk signs releases as you.
+*.private-key
+dsa_priv.pem

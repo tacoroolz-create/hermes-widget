@@ -62,3 +62,50 @@ assert(Voicebox.endpoint("https://box.local", "audio/abc")?.absoluteString
 assert(Voicebox.endpoint("", "speak") == nil)
 assert(Voicebox.endpoint("   ", "speak") == nil)
 assert(Voicebox.endpoint("file:///etc", "speak") == nil)
+
+// Voice per character: which of the three sources wins.
+// An explicit choice for this character beats everything.
+assert(Voice.resolveVoice(perCharacter: "Zarvox", legacy: "Ralph",
+                          characterDefault: "Shelley") == "Zarvox")
+// Choosing "System Default" is a choice, not an absence — it must beat the
+// legacy value and the character's own, or the menu item would look inert.
+assert(Voice.resolveVoice(perCharacter: "", legacy: "Ralph",
+                          characterDefault: "Shelley") == "")
+// Nothing chosen for this character: the pre-roster setting carries over, so
+// upgrading does not silently reset the voice.
+assert(Voice.resolveVoice(perCharacter: nil, legacy: "Ralph",
+                          characterDefault: "Shelley") == "Ralph")
+// A legacy key that exists but is empty is not a preference, it is the old
+// default. The character's own voice wins.
+assert(Voice.resolveVoice(perCharacter: nil, legacy: "",
+                          characterDefault: "Shelley") == "Shelley")
+assert(Voice.resolveVoice(perCharacter: nil, legacy: nil,
+                          characterDefault: "Shelley") == "Shelley")
+// Nothing anywhere is the system voice.
+assert(Voice.resolveVoice(perCharacter: nil, legacy: nil, characterDefault: "") == "")
+
+// The key is namespaced, or every character shares one voice again.
+assert(Voice.voiceKey("pip") == "voice.id.pip")
+assert(Voice.voiceKey("pip") != Voice.voiceKey("vera"))
+print("ok — voice per character")
+
+// Character names become directory names and URL path components, so the slug
+// is a trust boundary and not just tidying.
+func slugged(_ raw: String) -> String? { try? CharacterPipeline.slug(from: raw) }
+
+assert(slugged("Nova") == "nova")
+assert(slugged("  Space Cadet  ") == "space-cadet")
+assert(slugged("Pip-2_b") == "pip-2_b")
+// Anything that could walk out of the characters directory is stripped, not
+// escaped — a name is not worth supporting the full filesystem alphabet for.
+assert(slugged("../../etc/passwd") == "etcpasswd")
+assert(slugged("a/b") == "ab")
+assert(slugged("...") == nil)
+assert(slugged("") == nil)
+assert(slugged("   ") == nil)
+assert(slugged("!!!") == nil)
+assert(slugged(String(repeating: "a", count: 41)) == nil)
+assert(slugged(String(repeating: "a", count: 40)) != nil)
+// A name already in the roster is refused rather than silently overwriting.
+assert(slugged("hermes") == nil)
+print("ok — character slugs")

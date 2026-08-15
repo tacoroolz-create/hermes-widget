@@ -75,6 +75,7 @@ magenta is usually safe. Black fails on dark hair and green fails on green eyes
 Every file it overwrites is backed up once as `<name>.orig.png`.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -590,7 +591,11 @@ def main() -> None:
             or bool(idle) != bool(eye) or (bool(order) and not sheet):
         raise SystemExit(__doc__)
     slug = args[-1]
-    out = ROOT / "characters" / slug
+    # The repo's own `characters/` by default, so every recipe in CHARACTERS.md
+    # still means what it says. The widget points this at the user's Application
+    # Support directory instead: a character built into the app bundle would be
+    # deleted by the next build and by the next update.
+    out = Path(os.environ.get("HERMES_CHARACTERS_DIR") or (ROOT / "characters")) / slug
     out.mkdir(parents=True, exist_ok=True)
 
     if portrait_only:  # re-crop the sheet from states already on disk

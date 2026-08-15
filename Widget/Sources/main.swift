@@ -86,7 +86,8 @@ enum WorkingFolder {
 /// Which agent answers. serve.py owns the live value; this is only the seed it
 /// is launched with and the memory of what was picked last.
 enum Backend {
-    static let all = [("Hermes Agent", "hermes"), ("Claude Code", "claude")]
+    static let all = [("Hermes Agent", "hermes"), ("Claude Code", "claude"),
+                      ("My Own Model", "direct")]
 
     static var saved: String {
         get { UserDefaults.standard.string(forKey: "backend") ?? "hermes" }
@@ -158,66 +159,6 @@ enum Backend {
     private static var generation: UInt64 = 0
 }
 
-/// Which character is drawn — the desktop sprite and the chat window's portrait.
-///
-/// The roster comes from the bundled `characters.json`, the same file app.js
-/// reads, so adding a character is a manifest edit and never a Swift edit.
-enum Character {
-    struct Entry {
-        let name: String, label: String, dir: String
-        let glow: Sprite.Glow?, idle: Sprite.Idle?
-    }
-
-    static let all: [Entry] = load()
-
-    static var saved: String {
-        get { UserDefaults.standard.string(forKey: "character") ?? fallback }
-        set { UserDefaults.standard.set(newValue, forKey: "character") }
-    }
-
-    /// Resolve the saved name against the roster. A character deleted from the
-    /// manifest since it was chosen would otherwise leave the sprite pointed at
-    /// a directory that is not in the bundle, and every PNG would fail to load.
-    static var current: Entry? {
-        all.first { $0.name == saved } ?? all.first { $0.name == fallback } ?? all.first
-    }
-
-    static func apply() {
-        guard let c = current else { return }
-        Sprite.use(directory: c.dir, glow: c.glow, idle: c.idle)
-    }
-
-    private static var fallback = "hermes"
-
-    private static func load() -> [Entry] {
-        guard let url = Bundle.main.url(forResource: "characters", withExtension: "json",
-                                        subdirectory: "web"),
-              let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let dict = root["characters"] as? [String: [String: Any]]
-        else {
-            // No manifest in the bundle: keep the built-in character working
-            // rather than shipping a sprite with no artwork.
-            return [Entry(name: "hermes", label: "Hermes", dir: "body_sprites",
-                          glow: nil, idle: nil)]
-        }
-        if let d = root["default"] as? String { fallback = d }
-
-        // JSON objects have no order. Put the default first, then alphabetical,
-        // so the menu does not reshuffle itself between launches.
-        return dict.map { key, value in
-            Entry(name: key,
-                  label: value["label"] as? String ?? key,
-                  dir: value["dir"] as? String ?? "body_sprites",
-                  glow: Sprite.Glow(value["glow"] as? [String: Any]),
-                  idle: Sprite.Idle(value["idle"] as? [String: Any]))
-        }.sorted {
-            $0.name == fallback ? true
-                : $1.name == fallback ? false
-                : $0.label.localizedStandardCompare($1.label) == .orderedAscending
-        }
-    }
-}
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var proxy: ProxyProcess?
@@ -242,11 +183,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Index into `radioResults` for "next station". -1 means "not started".
     private var radioIndex = -1
     private var voiceSettings: VoiceSettingsController?
+    /// First-run wizard, and the settings pane it becomes afterwards. Kept
+    /// around so reopening it does not lose what was typed.
+    private var onboarding: OnboardingController?
     private var help: HelpWindow?
     private var statusItem: NSStatusItem?
     private var hotkey: Hotkey?
+    /// Alarms, timers and scheduled briefings. Created up front: pending
+    /// entries load from disk at launch and must tick whether or not anything
+    /// has spoken to it yet.
+    private let scheduler = Scheduler()
     /// Audiobook reader — created lazily on first "read me X" command.
     private var reader: Reader?
+    /// The wake word paused a reading, so it resumes once she has replied.
+    /// Cleared by any reader command — an explicit "stop" outranks this.
+    private var pausedReadingOnWake = false
     /// Reading List management window — kept around so it survives closing.
     private var readingListController: ReadingListController?
 
@@ -293,6 +244,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         voice.onCommand = { [weak self] text in
+            // "Stop" on its own means the book when a book is what she was
+            // doing. Out of that context it is too vague to act on and goes
+            // to the AI like anything else.
+            let bare = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased().trimmingCharacters(in: .punctuationCharacters)
+            if self?.pausedReadingOnWake == true,
+               ["stop", "stop it", "shut up", "enough", "never mind"].contains(bare) {
+                self?.executeVoiceCommand(.stopReading)
+                return
+            }
             // Intent table first: a spoken menu action never reaches the AI.
             if let cmd = VoiceCommands.match(text) {
                 self?.executeVoiceCommand(cmd)
@@ -321,6 +282,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Radio ducks too — pause() is a no-op if nothing is playing, so
             // it never starts a stream that was off.
             if self?.voice.duckMedia == true { self?.radio.pause() }
+            // Reading ducks too, and unconditionally: she cannot be heard over
+            // her own narration, and the silence is the only sign she heard.
+            if self?.reader?.isReading == true {
+                self?.reader?.pause()
+                self?.pausedReadingOnWake = true
+            }
             // Background mode: no sprite reaction — she listens without moving.
             guard self?.voice.backgroundMode != true else { return }
             sprite?.set(expression: "surprised")
@@ -334,6 +301,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voice.onDoneSpeaking = { [weak self] in
             self?.media.resume()
             self?.radio.resume()
+            self?.resumeWakePausedReading()
+        }
+
+        // A schedule entry came due: ring, speak, or ask the AI. The AI path
+        // goes through the chat like any other message, so the reply is spoken
+        // by the existing onReply handler — nothing new to wire.
+        scheduler.onFire = { [weak self] entry in
+            guard let self else { return }
+            switch entry.action {
+            case .alarm:
+                self.scheduler.ring()
+            case .say(let text):
+                self.voice.speak(text, force: true)
+            case .ask(let prompt):
+                self.chat?.wake()
+                self.chat?.send(prompt)
+            }
         }
 
         // A stream URL that won't load is indistinguishable from silence.
@@ -356,9 +340,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the menu bar and the sprite both still work.
         hotkey = Hotkey.optionSpace { [weak self] in self?.summon() }
 
+        // No-op until Info.plist names a feed — see Updater.
+        Updater.shared.start()
+
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+
+        // First launch. Deliberately last: the proxy has to be up before the
+        // model pane can test a connection or list models, and the sprite has
+        // to exist before choosing a character can be shown to do anything.
+        if !OnboardingController.completed {
+            // A beat, so the window opens over a desktop that already has her
+            // on it rather than racing the first frame.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.showOnboarding(page: .character, firstRun: true)
+            }
+        }
+    }
+
+    /// The first-run wizard, and afterwards the settings pane behind
+    /// "Set Up Model…". One window, opened at a different page.
+    private func showOnboarding(page: OnboardingController.Page, firstRun: Bool) {
+        if onboarding == nil {
+            onboarding = OnboardingController(proxy: proxy, voice: voice) {
+                [weak self] characterChanged in
+                guard let self, characterChanged else { return }
+                // Same repaint the menu's character switch does: the artwork
+                // behind every expression changed without the expression doing so.
+                self.sprite?.refresh()
+                self.chat?.setCharacter(Character.saved)
+            }
+        }
+        onboarding?.show(page: page, firstRun: firstRun)
     }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -481,15 +495,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sizeItem.tag = Tag.size
         menu.addItem(sizeItem)
 
-        let characters = NSMenu()
-        for entry in Character.all {
-            let item = NSMenuItem(title: entry.label, action: #selector(menuSetCharacter),
-                                  keyEquivalent: "")
-            item.representedObject = entry.name
-            characters.addItem(item)
-        }
         let characterItem = NSMenuItem(title: "Character", action: nil, keyEquivalent: "")
-        characterItem.submenu = characters
+        characterItem.submenu = characterMenu()
         characterItem.tag = Tag.characters
         menu.addItem(characterItem)
         menu.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
@@ -513,6 +520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(profileItem)
         menu.addItem(withTitle: "Working Folder…", action: #selector(menuSetFolder),
                      keyEquivalent: "").tag = Tag.folder
+        menu.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
+                     keyEquivalent: "")
         menu.addItem(.separator())
 
         menu.addItem(withTitle: "Voice Chat",
@@ -547,12 +556,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
         menu.addItem(withTitle: "Launch at Login",
                      action: #selector(menuToggleLogin), keyEquivalent: "").tag = Tag.login
+        menu.addItem(withTitle: "Check for Updates…",
+                     action: #selector(menuCheckForUpdates), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hermes Help", action: #selector(menuHelp), keyEquivalent: "?")
 
         for entry in menu.items where entry.action != nil { entry.target = self }
         for entry in sizes.items { entry.target = self }
-        for entry in characters.items { entry.target = self }
         for entry in backends.items { entry.target = self }
 
         // Quit is added after the retargeting loop on purpose: `terminate:` is
@@ -593,6 +603,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // own — the expression did not change, only the art behind it.
         sprite?.refresh()
         chat?.setCharacter(name)
+        // Her voice belongs to the character, so a reply already in the air is
+        // the previous one still talking. Cut it rather than let the sentence
+        // finish in a voice that has just left.
+        voice.stopSpeaking()
         bubble.hide()
     }
 
@@ -737,21 +751,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // --- Reader (audiobook mode) ---
         // Reader cases deliberately do NOT endDuck(): music resuming over the
         // narration would be worse than staying paused while she reads.
+        // Every one of these is the user's own word on the reading, so it
+        // overrides the pause the wake word took — nothing auto-resumes after.
         case .readFile(let name):
+            pausedReadingOnWake = false
             // Interrupt any current TTS reply so she doesn't talk over the reading.
             voice.stopSpeaking()
             ensureReader().read(name)
         case .pauseReading:
+            pausedReadingOnWake = false
             reader?.pause()
         case .resumeReading:
+            pausedReadingOnWake = false
             reader?.resume()
         case .backUp:
+            pausedReadingOnWake = false
             reader?.backUp()
         case .skipAhead:
+            pausedReadingOnWake = false
             reader?.skipAhead()
         case .bookmark:
             reader?.bookmark()
+            // Spoken, not silent: without a word back there is no way to tell
+            // a saved place from a command she never heard. The reply also
+            // carries the resume — onDoneSpeaking picks the reading back up.
+            voice.speak("Bookmarked.", force: true)
         case .stopReading:
+            pausedReadingOnWake = false
             reader?.stop()
         // --- Media control (music/podcasts) ---
         case .pauseMedia:
@@ -823,7 +849,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 voice.speak("Nothing is playing on the radio.", force: true)
             }
+        // --- Scheduler ---
+        case .setAlarm(let when):
+            schedule(when, action: .alarm)
+            endDuck()
+        case .setReminder(let when, let what):
+            schedule(when, action: .say(what))
+            endDuck()
+        case .setBriefing(let when):
+            schedule(when, action: .ask(Self.briefingPrompt))
+            endDuck()
+        case .cancelAlarms:
+            // A ringing alarm is what "stop" means while it is ringing; the
+            // pending list only comes into it once the room is quiet.
+            if scheduler.isRinging {
+                scheduler.stopRinging()
+            } else {
+                scheduler.cancelAll()
+                voice.speak("Cancelled.", force: true)
+            }
+            endDuck()
+        case .listAlarms:
+            voice.speak(scheduler.summary(), force: true)
         }
+    }
+
+    /// What a scheduled briefing asks. A prompt, not code, so it is one
+    /// string to edit rather than a feature to rewrite.
+    private static let briefingPrompt =
+        "Good morning. Give me a short spoken briefing: today's date, the weather "
+        + "where I am, and anything on my mind from our recent conversations. "
+        + "Keep it under a hundred words."
+
+    /// Parse a spoken time phrase and add the entry, or say it wasn't
+    /// understood — a silent failure here means an alarm that never rings.
+    private func schedule(_ when: String, action: Scheduler.Action) {
+        guard let (fire, daily) = ScheduleTime.parse(when) else {
+            voice.speak("I didn't catch when. Try 'set an alarm for 7 a.m.' or 'in ten minutes'.",
+                        force: true)
+            return
+        }
+        scheduler.add(fire: fire, repeats: daily ? .daily : .once, action: action)
+        let f = DateFormatter()
+        f.dateStyle = .none
+        f.timeStyle = .short
+        let day = Calendar.current.isDateInToday(fire) ? ""
+            : Calendar.current.isDateInTomorrow(fire) ? " tomorrow"
+            : " on " + DateFormatter.localizedString(from: fire, dateStyle: .medium, timeStyle: .none)
+        voice.speak("Set for \(f.string(from: fire))\(daily ? ", every day" : day).", force: true)
     }
 
     /// Saved stations as `Station`s. Favorites keep only a name and a URL —
@@ -862,6 +935,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func endDuck() {
         media.resume()
         radio.resume()
+        resumeWakePausedReading()
+    }
+
+    /// Pick the book back up after a wake word that didn't turn out to be
+    /// about the book. No-op unless the wake word is what paused it.
+    private func resumeWakePausedReading() {
+        guard pausedReadingOnWake else { return }
+        pausedReadingOnWake = false
+        reader?.resume()
     }
 
     @objc private func menuHelp() {
@@ -875,6 +957,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = voiceSettings ?? VoiceSettingsController(voice: voice)
         voiceSettings = panel
         panel.showWindow(nil)
+    }
+
+    /// The model pane on its own — not the whole wizard, which somebody who has
+    /// already picked a character does not need to walk through again.
+    @objc private func menuCheckForUpdates() {
+        Updater.shared.checkForUpdates()
+    }
+
+    @objc private func menuSetUpModel() {
+        showOnboarding(page: .model, firstRun: false)
     }
 
     @objc private func menuSetFolder() {
@@ -897,6 +989,177 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The voice list: the system's own, then whatever profiles Voicebox has.
     /// Rebuilt rather than ticked — a profile made in Voicebox while this app
     /// is running should show up the next time the menu opens.
+    /// The roster, plus the ways in and out of it. Rebuilt on every open rather
+    /// than ticked, because adding or removing a character changes the rows and
+    /// not just the checkmark.
+    private func characterMenu() -> NSMenu {
+        let menu = NSMenu()
+        for entry in Character.all {
+            let item = NSMenuItem(title: entry.label, action: #selector(menuSetCharacter),
+                                  keyEquivalent: "")
+            item.representedObject = entry.name
+            item.state = entry.name == Character.saved ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "New Character from Image…",
+                     action: #selector(menuAddCharacter), keyEquivalent: "")
+        menu.addItem(withTitle: "Import Character Folder…",
+                     action: #selector(menuImportCharacter), keyEquivalent: "")
+
+        // Export and remove only apply to what the user added; the bundled four
+        // live inside the app and are not theirs to delete.
+        if let current = Character.current, current.removable {
+            menu.addItem(withTitle: "Export \"\(current.label)\"…",
+                         action: #selector(menuExportCharacter), keyEquivalent: "")
+            menu.addItem(withTitle: "Remove \"\(current.label)\"…",
+                         action: #selector(menuRemoveCharacter), keyEquivalent: "")
+        }
+        menu.addItem(withTitle: "Reveal Characters Folder",
+                     action: #selector(menuRevealCharacters), keyEquivalent: "")
+
+        for entry in menu.items where entry.action != nil { entry.target = self }
+        return menu
+    }
+
+    @objc private func menuAddCharacter() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose one image of the character, on a plain backdrop "
+            + "they are not wearing — magenta is usually safe."
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let image = panel.url else { return }
+
+        let ask = NSAlert()
+        ask.messageText = "What is their name?"
+        ask.informativeText = "This is what appears in the menu."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = image.deletingPathExtension().lastPathComponent
+        ask.accessoryView = field
+        ask.addButton(withTitle: "Build")
+        ask.addButton(withTitle: "Cancel")
+        // Without this the text field is not first responder and the name has
+        // to be clicked into before it can be typed.
+        ask.window.initialFirstResponder = field
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue
+
+        // A minute of registering frames with no indication is indistinguishable
+        // from nothing happening, and the menu has already closed.
+        let progress = NSAlert()
+        progress.messageText = "Building \(name)…"
+        progress.informativeText = "Keying the backdrop, registering eight expressions "
+            + "and cropping the portrait sheet. This takes a minute."
+        let spinner = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 240, height: 20))
+        spinner.style = .bar
+        spinner.isIndeterminate = true
+        spinner.startAnimation(nil)
+        progress.accessoryView = spinner
+        progress.addButton(withTitle: "Cancel")
+        let sheet = progress.window
+
+        CharacterPipeline.build(image: image, name: name, glow: false) { [weak self] result in
+            sheet.orderOut(nil)
+            NSApp.stopModal()
+            switch result {
+            case .success(let slug):
+                self?.adoptCharacter(slug)
+            case .failure(let error):
+                self?.report(error)
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        sheet.center()
+        sheet.makeKeyAndOrderFront(nil)
+        NSApp.runModal(for: sheet)
+        sheet.orderOut(nil)
+    }
+
+    @objc private func menuImportCharacter() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a character folder — the one holding idle_strip.png."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        do {
+            adoptCharacter(try CharacterPipeline.importPack(folder))
+        } catch {
+            report(error)
+        }
+    }
+
+    @objc private func menuExportCharacter() {
+        guard let current = Character.current, current.removable else { return }
+        let panel = NSOpenPanel()
+        panel.message = "Where should \"\(current.label)\" be saved?"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        do {
+            try CharacterPipeline.exportPack(current.name, to: folder)
+            NSWorkspace.shared.activateFileViewerSelecting(
+                [folder.appendingPathComponent(current.name)])
+        } catch {
+            report(error)
+        }
+    }
+
+    @objc private func menuRemoveCharacter() {
+        guard let current = Character.current, current.removable else { return }
+        let confirm = NSAlert()
+        confirm.messageText = "Remove \"\(current.label)\"?"
+        confirm.informativeText = "The artwork is deleted from your characters folder. "
+            + "This cannot be undone."
+        confirm.alertStyle = .warning
+        confirm.addButton(withTitle: "Remove")
+        confirm.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try CharacterPipeline.remove(current.name)
+            Character.reload()
+            // `saved` still names the folder that just went; `current` resolves
+            // it against the roster and falls back, so applying it is enough.
+            Character.saved = Character.current?.name ?? "hermes"
+            Character.apply()
+            sprite?.refresh()
+            chat?.setCharacter(Character.saved)
+        } catch {
+            report(error)
+        }
+    }
+
+    @objc private func menuRevealCharacters() {
+        NSWorkspace.shared.activateFileViewerSelecting([Support.characters])
+    }
+
+    /// A character just arrived: pick it up, and switch to it — building one and
+    /// then having to go and find it in the menu is a step nobody wants.
+    private func adoptCharacter(_ slug: String) {
+        Character.reload()
+        Character.saved = slug
+        Character.apply()
+        sprite?.refresh()
+        chat?.setCharacter(slug)
+        voice.stopSpeaking()
+        // serve.py builds the page's roster by scanning the same directory, so
+        // the chat portrait only picks the new character up after a reload.
+        chat?.reload()
+    }
+
+    private func report(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "Hermes"
+        alert.informativeText = error.localizedDescription
+        alert.alertStyle = .warning
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
     private func voiceMenu() -> NSMenu {
         let menu = NSMenu()
         let systemDefault = NSMenuItem(title: "System Default", action: #selector(menuSetVoice),
@@ -1081,6 +1344,12 @@ extension AppDelegate: NSMenuDelegate {
         menu.item(withTag: Tag.background)?.state = voice.backgroundMode ? .on : .off
         // Drawn from the profiles we already have, then again once Voicebox
         // answers — menuNeedsUpdate cannot wait on the network.
+        //
+        // Named for whoever is on screen, because the voice is hers and not the
+        // app's: a bare "Voice" submenu made picking one look global, and the
+        // next character switch then looked like a bug.
+        menu.item(withTag: Tag.voices)?.title =
+            Character.current.map { "Voice (\($0.label))" } ?? "Voice"
         menu.item(withTag: Tag.voices)?.submenu = voiceMenu()
         Voicebox.refresh(voice.voiceboxURL) { [weak self] in
             guard let self else { return }
@@ -1093,12 +1362,10 @@ extension AppDelegate: NSMenuDelegate {
         menu.item(withTag: Tag.outputs)?.submenu =
             deviceMenu(input: false, action: #selector(menuSetOutput))
 
-        if let characters = menu.item(withTag: Tag.characters)?.submenu {
-            let live = Character.current?.name
-            for entry in characters.items {
-                entry.state = (entry.representedObject as? String) == live ? .on : .off
-            }
-        }
+        // Rebuilt rather than ticked, unlike before: the roster itself changes
+        // now that characters can be added and removed, and so do the export and
+        // remove rows, which only exist for a character the user added.
+        menu.item(withTag: Tag.characters)?.submenu = characterMenu()
 
         if let sizes = menu.item(withTag: Tag.size)?.submenu {
             for entry in sizes.items {

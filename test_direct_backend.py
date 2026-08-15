@@ -1,0 +1,272 @@
+"""The BYOK translation layer.
+
+The openai/ollama path is a pass-through and needs little checking. The
+Anthropic path rewrites both directions, and every assertion here is a shape
+that silently produces an empty reply if it drifts.
+"""
+
+import json
+import unittest
+
+import direct_backend as d
+
+
+class Routing(unittest.TestCase):
+    def cfg(self, **kw):
+        c = d.Config()
+        c.update(**kw)
+        return c
+
+    def test_openai_base_already_ending_in_v1_is_not_doubled(self):
+        c = self.cfg(kind="openai", base="https://api.openai.com/v1", key="sk-x")
+        self.assertEqual(
+            d.target_url(c, "/v1/chat/completions"),
+            "https://api.openai.com/v1/chat/completions",
+        )
+
+    def test_a_base_without_v1_keeps_the_pages_path(self):
+        c = self.cfg(kind="openai", base="https://example.test", key="sk-x")
+        self.assertEqual(
+            d.target_url(c, "/v1/chat/completions"),
+            "https://example.test/v1/chat/completions",
+        )
+
+    def test_a_trailing_slash_does_not_double_up(self):
+        c = self.cfg(kind="openai", base="https://api.groq.com/openai/v1/", key="k")
+        self.assertEqual(
+            d.target_url(c, "/v1/models"), "https://api.groq.com/openai/v1/models"
+        )
+
+    def test_anthropic_is_rewritten_to_messages(self):
+        c = self.cfg(kind="anthropic", key="sk-ant")
+        self.assertEqual(
+            d.target_url(c, "/v1/chat/completions"),
+            "https://api.anthropic.com/v1/messages",
+        )
+
+    def test_switching_kind_repoints_the_base(self):
+        c = self.cfg(kind="openai", base="https://api.openai.com/v1")
+        c.update(kind="ollama")
+        self.assertEqual(c.base, "http://127.0.0.1:11434/v1")
+
+    def test_headers_differ_by_kind(self):
+        openai = d.headers_for(self.cfg(kind="openai", base="x", key="sk-x"))
+        self.assertEqual(openai["Authorization"], "Bearer sk-x")
+        self.assertNotIn("x-api-key", openai)
+
+        ant = d.headers_for(self.cfg(kind="anthropic", key="sk-ant"))
+        self.assertEqual(ant["x-api-key"], "sk-ant")
+        self.assertEqual(ant["anthropic-version"], d.ANTHROPIC_VERSION)
+        self.assertNotIn("Authorization", ant)
+
+    def test_ollama_is_ready_without_a_key(self):
+        self.assertTrue(self.cfg(kind="ollama").ready)
+
+    def test_openai_is_not_ready_without_a_key(self):
+        self.assertFalse(self.cfg(kind="openai", base="https://x/v1").ready)
+
+    def test_the_key_is_never_in_the_snapshot(self):
+        # The snapshot is what /api/direct returns to the page.
+        snap = self.cfg(kind="openai", base="https://x/v1", key="sk-secret").snapshot()
+        self.assertNotIn("sk-secret", json.dumps(snap))
+        self.assertTrue(snap["hasKey"])
+
+
+class RequestTranslation(unittest.TestCase):
+    def to_anthropic(self, payload):
+        c = d.Config()
+        c.update(kind="anthropic", key="k", model="claude-opus-5")
+        return json.loads(d.translate_request(json.dumps(payload).encode(), c))
+
+    def test_system_messages_are_hoisted(self):
+        out = self.to_anthropic(
+            {
+                "messages": [
+                    {"role": "system", "content": "be brief"},
+                    {"role": "user", "content": "hello"},
+                ]
+            }
+        )
+        self.assertEqual(out["system"], "be brief")
+        self.assertEqual(out["messages"], [{"role": "user", "content": "hello"}])
+
+    def test_several_system_messages_are_joined_not_dropped(self):
+        out = self.to_anthropic(
+            {
+                "messages": [
+                    {"role": "system", "content": "one"},
+                    {"role": "system", "content": "two"},
+                    {"role": "user", "content": "hi"},
+                ]
+            }
+        )
+        self.assertEqual(out["system"], "one\n\ntwo")
+
+    def test_max_tokens_is_always_present(self):
+        # Anthropic rejects a request without it; the page sends 0 for "no limit".
+        for sent in ({}, {"max_tokens": 0}, {"max_tokens": None}):
+            out = self.to_anthropic({"messages": [{"role": "user", "content": "x"}], **sent})
+            self.assertEqual(out["max_tokens"], d.ANTHROPIC_DEFAULT_MAX_TOKENS)
+        out = self.to_anthropic({"messages": [{"role": "user", "content": "x"}], "max_tokens": 99})
+        self.assertEqual(out["max_tokens"], 99)
+
+    def test_adjacent_same_role_turns_are_merged(self):
+        out = self.to_anthropic(
+            {
+                "messages": [
+                    {"role": "user", "content": "a"},
+                    {"role": "user", "content": "b"},
+                ]
+            }
+        )
+        self.assertEqual(out["messages"], [{"role": "user", "content": "a\n\nb"}])
+
+    def test_a_leading_assistant_turn_is_dropped(self):
+        out = self.to_anthropic(
+            {
+                "messages": [
+                    {"role": "assistant", "content": "hi there"},
+                    {"role": "user", "content": "hello"},
+                ]
+            }
+        )
+        self.assertEqual(out["messages"][0]["role"], "user")
+
+    def test_block_form_content_is_flattened(self):
+        out = self.to_anthropic(
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
+        )
+        self.assertEqual(out["messages"][0]["content"], "hi")
+
+    def test_the_configured_model_wins_over_the_pages(self):
+        out = self.to_anthropic(
+            {"model": "whatever-the-page-had", "messages": [{"role": "user", "content": "x"}]}
+        )
+        self.assertEqual(out["model"], "claude-opus-5")
+
+    def test_openai_drops_a_zero_max_tokens(self):
+        c = d.Config()
+        c.update(kind="openai", base="https://x/v1", key="k", model="gpt-x")
+        out = json.loads(
+            d.translate_request(json.dumps({"max_tokens": 0, "messages": []}).encode(), c)
+        )
+        self.assertNotIn("max_tokens", out)
+        self.assertEqual(out["model"], "gpt-x")
+
+
+class StreamTranslation(unittest.TestCase):
+    def drain(self, raw: bytes, chunk_size=None):
+        """Feed the stream, optionally in fixed-size pieces to prove that the
+        line buffering holds when a read lands mid-event."""
+        s = d.AnthropicStream("claude-opus-5")
+        out = b""
+        if chunk_size is None:
+            out += s.feed(raw)
+        else:
+            for i in range(0, len(raw), chunk_size):
+                out += s.feed(raw[i : i + chunk_size])
+        out += s.finish()
+        return out.decode()
+
+    SAMPLE = (
+        b'event: message_start\n'
+        b'data: {"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5"}}\n\n'
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}\n\n'
+        b'event: content_block_delta\n'
+        b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"lo"}}\n\n'
+        b'event: message_delta\n'
+        b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+        b'event: message_stop\n'
+        b'data: {"type":"message_stop"}\n\n'
+    )
+
+    def texts(self, out: str):
+        found = []
+        for line in out.splitlines():
+            if not line.startswith("data: ") or line == "data: [DONE]":
+                continue
+            body = json.loads(line[6:])
+            delta = body.get("choices", [{}])[0].get("delta", {})
+            if "content" in delta:
+                found.append(delta["content"])
+        return found
+
+    def test_the_text_comes_through_in_order(self):
+        self.assertEqual(self.texts(self.drain(self.SAMPLE)), ["Hel", "lo"])
+
+    def test_it_ends_with_done(self):
+        self.assertTrue(self.drain(self.SAMPLE).rstrip().endswith("data: [DONE]"))
+
+    def test_only_one_done_is_emitted(self):
+        self.assertEqual(self.drain(self.SAMPLE).count("[DONE]"), 1)
+
+    def test_the_id_and_model_come_from_message_start(self):
+        first = json.loads(self.drain(self.SAMPLE).splitlines()[0][6:])
+        self.assertEqual(first["id"], "msg_1")
+        self.assertEqual(first["model"], "claude-opus-5")
+        self.assertEqual(first["choices"][0]["delta"], {"role": "assistant"})
+
+    def test_a_stream_split_mid_line_still_translates(self):
+        # A 4 KiB socket read routinely lands in the middle of an SSE line.
+        for size in (1, 3, 17, 64):
+            self.assertEqual(
+                self.texts(self.drain(self.SAMPLE, chunk_size=size)),
+                ["Hel", "lo"],
+                f"broke at chunk size {size}",
+            )
+
+    def test_stop_reason_is_mapped(self):
+        out = self.drain(self.SAMPLE)
+        reasons = [
+            json.loads(line[6:])["choices"][0]["finish_reason"]
+            for line in out.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        self.assertIn("stop", reasons)
+
+    def test_max_tokens_maps_to_length(self):
+        raw = (
+            b'event: message_delta\n'
+            b'data: {"delta":{"stop_reason":"max_tokens"}}\n\n'
+            b'event: message_stop\ndata: {}\n\n'
+        )
+        self.assertIn('"finish_reason": "length"', self.drain(raw))
+
+    def test_an_error_event_becomes_an_error_chunk_and_terminates(self):
+        raw = (
+            b'event: error\n'
+            b'data: {"type":"error","error":{"type":"overloaded_error","message":"slow down"}}\n\n'
+        )
+        out = self.drain(raw)
+        self.assertIn("slow down", out)
+        self.assertEqual(out.count("[DONE]"), 1)
+
+    def test_a_truncated_stream_still_terminates(self):
+        # The provider hung up mid-reply. Without a [DONE] the page's reader
+        # never resolves and the chat sits on a spinner forever.
+        out = self.drain(self.SAMPLE[:120])
+        self.assertTrue(out.rstrip().endswith("data: [DONE]"))
+
+    def test_unparseable_data_is_skipped_not_fatal(self):
+        raw = b'event: content_block_delta\ndata: {not json\n\n' + self.SAMPLE
+        self.assertEqual(self.texts(self.drain(raw)), ["Hel", "lo"])
+
+
+class NonStreaming(unittest.TestCase):
+    def test_the_reply_takes_the_openai_shape(self):
+        out = d.translate_nonstreaming(
+            {
+                "id": "msg_2",
+                "model": "claude-opus-5",
+                "content": [{"type": "text", "text": "hi"}],
+                "usage": {"input_tokens": 3, "output_tokens": 4},
+            }
+        )
+        self.assertEqual(out["choices"][0]["message"]["content"], "hi")
+        self.assertEqual(out["choices"][0]["message"]["role"], "assistant")
+        self.assertEqual(out["usage"]["total_tokens"], 7)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

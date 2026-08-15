@@ -54,6 +54,16 @@ final class ProxyProcess {
         if !WorkingFolder.saved.isEmpty {
             env["HERMES_CLAUDE_CWD"] = WorkingFolder.saved
         }
+        // Bring-your-own-key: provider, address, model, and the key out of the
+        // Keychain. Only read when this backend is the one selected, so an
+        // unrelated launch does not touch the Keychain at all.
+        if Backend.saved == "direct" {
+            env.merge(DirectProvider.environment()) { _, new in new }
+        }
+        // Characters the user added live outside the bundle; serve.py serves
+        // them from here. Passed explicitly so a dev run out of the checkout and
+        // the installed app agree on where they are.
+        env["HERMES_USER_DATA"] = Support.root.path
 
         process.executableURL = python
         process.arguments = [script.path]

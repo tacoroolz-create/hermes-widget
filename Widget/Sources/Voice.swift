@@ -70,8 +70,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// while she is talking.
     private var speaking = false
     /// Speech from outside Voice — the Reader's own synthesiser. Gates the
-    /// microphone exactly like `speaking`, or the open mic transcribes the
-    /// book being read aloud and can trip the wake word mid-chapter.
+    /// microphone only in the speech-service path, where every second of
+    /// narration would be uploaded and paid for. On-device recognition stays
+    /// open so the wake word can interrupt a reading.
     var externallySpeaking = false
     /// Bumped per reply. A Voicebox generation outlives the reply that asked
     /// for it often enough to matter.
@@ -204,19 +205,58 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// Empty means the system default voice. A Voicebox profile is stored here
     /// too, under the `voicebox:` prefix — the choice is one list to the person
     /// making it, so it is one setting.
+    ///
+    /// Stored per character. Four characters sharing one voice made the roster
+    /// a costume change rather than a cast: switching to Pip and hearing the
+    /// voice you picked for Hermes is the whole illusion coming apart. Reading
+    /// and writing still look like one setting from every caller — which
+    /// character it belongs to is decided here.
     var voiceIdentifier: String {
-        get { UserDefaults.standard.string(forKey: "voice.id") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "voice.id") }
+        get { Self.storedVoice() }
+        set { UserDefaults.standard.set(newValue, forKey: Self.voiceKey()) }
     }
 
     static let voiceboxPrefix = "voicebox:"
 
-    /// The Apple voice matching `voice.id`, or nil for the system default.
+    /// `voice.id.<character>`. The bare `voice.id` is the pre-roster key and is
+    /// still read as a fallback, so an existing install keeps the voice it was
+    /// set to instead of silently reverting to the system default.
+    static func voiceKey(_ character: String? = nil) -> String {
+        "voice.id.\(character ?? Character.saved)"
+    }
+
+    private static func storedVoice(_ character: String? = nil) -> String {
+        let name = character ?? Character.saved
+        return resolveVoice(
+            perCharacter: UserDefaults.standard.string(forKey: voiceKey(name)),
+            legacy: UserDefaults.standard.string(forKey: "voice.id"),
+            characterDefault: Character.all.first { $0.name == name }?.voice ?? "")
+    }
+
+    /// The three rungs of the fallback, kept separate from where the values come
+    /// from so the order can be checked without a bundle or a defaults database.
+    ///
+    /// In order: the voice chosen *for this character*; the voice chosen back
+    /// when there was only one, so an existing install does not silently revert
+    /// to the system default on upgrade; then whatever the character ships with.
+    ///
+    /// `perCharacter` is nil-vs-empty sensitive on purpose. Empty is a real
+    /// choice — "System Default" is the first item in the voice menu — and has
+    /// to win over both the legacy value and the character's own, or picking it
+    /// would appear to do nothing.
+    static func resolveVoice(perCharacter: String?, legacy: String?,
+                             characterDefault: String) -> String {
+        if let perCharacter { return perCharacter }
+        if let legacy, !legacy.isEmpty { return legacy }
+        return characterDefault
+    }
+
+    /// The Apple voice for the current character, or nil for the system default.
     /// A Voicebox selection ("voicebox:<id>") has no Apple counterpart, so
     /// callers that can only use AVSpeechSynthesizer (the Reader) get the
     /// default deliberately instead of a silently failed identifier lookup.
     static func appleVoice() -> AVSpeechSynthesisVoice? {
-        let id = UserDefaults.standard.string(forKey: "voice.id") ?? ""
+        let id = storedVoice()
         guard !id.isEmpty, !id.hasPrefix(voiceboxPrefix) else { return nil }
         return AVSpeechSynthesisVoice(identifier: id)
     }
@@ -779,7 +819,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         endOfSpeech?.invalidate()
         restartTask()                              // fresh transcript for the next one
         if earcons, !command.isEmpty { Self.endSound?.play() }
-        if !command.isEmpty { onCommand?(command) }
+        if command.isEmpty {
+            // A wake word with nothing behind it. Everything the wake ducked —
+            // music, radio, a reading — has to come back, and only the
+            // done-speaking hook does that; no reply is coming to trigger it.
+            onDoneSpeaking?()
+        } else {
+            onCommand?(command)
+        }
     }
 
     /// Strip trailing "over" / "go ahead" — explicit end phrases. Returns the
@@ -850,7 +897,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         // transcribed. `speaking` and `request` belong to the main thread and
         // are read here without one — same looseness the audio tap had, and the
         // worst case is one buffer appended to a request that is being replaced.
-        guard !speaking, !externallySpeaking else { return }
+        // The Reader is deliberately NOT gated here. Deafening her for the
+        // length of a chapter means "stop" and "bookmark" never land — the
+        // whole point of those commands is to interrupt. Recognition is
+        // on-device and costs nothing, and only the wake phrase acts, so the
+        // narration transcribing into the void is harmless.
+        // ponytail: a book that says the wake phrase out loud will wake her.
+        // Change the wake word if that ever happens.
+        guard !speaking else { return }
         request?.appendAudioSampleBuffer(sample)
     }
 

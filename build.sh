@@ -23,20 +23,58 @@ else
 	echo "  Pillow not installed — reusing the checked-in Widget/Resources"
 fi
 
+# ── Sparkle ───────────────────────────────────────────────────────────────────
+#
+# The updater. Fetched rather than committed: it is 15MB of framework that one
+# curl reproduces exactly from a tagged release, and it changes about twice a
+# year. Delete Vendor/ to re-fetch.
+SPARKLE_VERSION="2.9.5"
+SPARKLE="$ROOT/Vendor/Sparkle.framework"
+if [ ! -d "$SPARKLE" ]; then
+	echo "==> fetching Sparkle $SPARKLE_VERSION"
+	mkdir -p "$ROOT/Vendor"
+	if curl -fsSL -o "$ROOT/Vendor/sparkle.tar.xz" \
+		"https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+	then
+		tar xf "$ROOT/Vendor/sparkle.tar.xz" -C "$ROOT/Vendor"
+		rm -f "$ROOT/Vendor/sparkle.tar.xz"
+		rm -rf "$ROOT/Vendor/Sparkle Test App.app" "$ROOT/Vendor/Symbols"
+	else
+		echo "  download failed — building without the updater."
+	fi
+fi
+
 echo "==> compiling"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # Whole-module optimization: it is a handful of files, so the build is fast
 # either way, and cross-file inlining is free here.
+# Sparkle is optional at compile time. `-D HAS_SPARKLE` is what Updater.swift
+# switches on, so a build with no Vendor/ still produces a working app — one
+# whose "Check for Updates…" says the build has no updater in it.
+SPARKLE_FLAGS=()
+if [ -d "$SPARKLE" ]; then
+	SPARKLE_FLAGS=(-D HAS_SPARKLE -F "$ROOT/Vendor" -framework Sparkle
+		-Xlinker -rpath -Xlinker "@executable_path/../Frameworks")
+fi
+
 swiftc -O -wmo \
 	-target arm64-apple-macos13.0 \
 	-sdk "$SDK" \
+	"${SPARKLE_FLAGS[@]}" \
 	-o "$APP/Contents/MacOS/HermesWidget" \
 	Widget/Sources/*.swift
 
 echo "==> bundling"
 cp Widget/Info.plist "$APP/Contents/Info.plist"
+
+# Sparkle rides in Contents/Frameworks, which is where the rpath above points.
+# -R preserves the framework's symlink layout; a flattened copy fails to load.
+if [ -d "$SPARKLE" ]; then
+	mkdir -p "$APP/Contents/Frameworks"
+	cp -R "$SPARKLE" "$APP/Contents/Frameworks/"
+fi
 
 if [ -d Widget/Resources/AppIcon.iconset ]; then
 	iconutil -c icns Widget/Resources/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
@@ -49,6 +87,9 @@ cp Widget/Resources/menubar.png Widget/Resources/menubar@2x.png "$APP/Contents/R
 WEB="$APP/Contents/Resources/web"
 mkdir -p "$WEB/body_sprites"
 cp index.html app.js style.css serve.py "$WEB/"
+# The character builder ships too — "New Character from Image…" runs this exact
+# script, so the app can make a character without a checkout to run it from.
+cp tools_build_char.py "$WEB/"
 cp portrait.png "$WEB/"
 cp body_sprites/*.png "$WEB/body_sprites/"
 rm -f "$WEB/body_sprites/"*.orig.png "$WEB/body_sprites/_source_sheet.png"
@@ -64,11 +105,58 @@ if [ -d characters ]; then
 	find "$WEB/characters" -name '*.orig.png' -delete
 fi
 
-# Ad-hoc signature. Not distribution signing — it is what lets SMAppService
-# register a login item and stops Gatekeeper treating each rebuild as a brand
-# new unknown binary.
-codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 \
-	|| echo "  (codesign failed — the app still runs, Launch at Login may not)"
+# ── Signing ───────────────────────────────────────────────────────────────────
+#
+# The identity decides whether the microphone permission survives a rebuild.
+# TCC remembers a grant against the code signature, and an ad-hoc signature has
+# no identity — its requirement is the cdhash, which changes with every byte of
+# the binary, so every build looks like a brand new app and the prompt returns.
+#
+# In preference order:
+#   $CODESIGN_IDENTITY   — whatever you set, normally a Developer ID
+#   "Hermes Widget Dev"  — the local self-signed identity, ./tools_signing_setup.sh
+#   ad-hoc               — works, but re-prompts for permissions on every build
+echo "==> signing"
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+	SIGN_ID="$CODESIGN_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -qF "Hermes Widget Dev"; then
+	SIGN_ID="Hermes Widget Dev"
+else
+	SIGN_ID="-"
+fi
+
+# Nested code is signed first and separately: the outer seal covers the
+# framework's signature, so signing the app first and the framework second
+# invalidates the app. Sparkle's XPC services are nested inside the framework
+# and are signed the same way, deepest first.
+if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+	find "$APP/Contents/Frameworks/Sparkle.framework" \
+		\( -name "*.xpc" -o -name "*.app" \) -print0 2>/dev/null |
+		while IFS= read -r -d '' nested; do
+			codesign --force --sign "$SIGN_ID" --timestamp=none \
+				--options runtime "$nested" >/dev/null 2>&1 || true
+		done
+	codesign --force --sign "$SIGN_ID" --timestamp=none --options runtime \
+		"$APP/Contents/Frameworks/Sparkle.framework" >/dev/null 2>&1 || true
+fi
+
+if codesign --force --sign "$SIGN_ID" --timestamp=none \
+		--options runtime --entitlements Widget/Hermes.entitlements \
+		"$APP" 2>/dev/null; then
+	if [ "$SIGN_ID" = "-" ]; then
+		echo "  ad-hoc — macOS will re-ask for the microphone after every build."
+		echo "  Run ./tools_signing_setup.sh once to stop that."
+	else
+		echo "  signed as \"$SIGN_ID\""
+	fi
+else
+	# --options runtime (the hardened runtime) is rejected by some ad-hoc and
+	# self-signed setups. It only matters for notarised distribution, so drop it
+	# rather than fail the build over it.
+	codesign --force --sign "$SIGN_ID" --timestamp=none "$APP" >/dev/null 2>&1 \
+		&& echo "  signed as \"$SIGN_ID\" (without hardened runtime)" \
+		|| echo "  (codesign failed — the app still runs, Launch at Login may not)"
+fi
 
 SIZE=$(du -sh "$APP" | cut -f1)
 echo "==> built $APP  ($SIZE)"

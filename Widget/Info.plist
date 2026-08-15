@@ -15,7 +15,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>1.0</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
@@ -26,6 +26,30 @@
 	<!-- Menu bar only, no Dock icon and no menu bar menus of its own. -->
 	<key>LSUIElement</key>
 	<true/>
+
+	<!-- ── Sparkle ────────────────────────────────────────────────────────
+	     Deliberately blank. An empty feed means Updater.swift never starts the
+	     updater at all, which is the difference between "no updates configured"
+	     and a network error dialog on every launch.
+
+	     To turn updates on:
+	       1. Vendor/bin/generate_keys       — prints the public key
+	       2. paste it into SUPublicEDKey below
+	       3. put the appcast's address in SUFeedURL below
+	       4. ./tools_release.sh 1.1         — builds the DMG, signs the appcast
+
+	     SUFeedURL must be https. Sparkle refuses a plain-http feed, and it is
+	     right to: the appcast is what decides which binary gets installed. -->
+	<key>SUFeedURL</key>
+	<string></string>
+	<key>SUPublicEDKey</key>
+	<string></string>
+	<!-- Ask before the first automatic check rather than assuming consent.
+	     Sparkle shows a one-time prompt; declining leaves the menu item. -->
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 
 	<!-- Voice chat. Both are only ever asked for when Voice Chat is switched
 	     on from the menu, and recognition is on-device only. -->

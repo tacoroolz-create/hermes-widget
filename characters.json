@@ -6,6 +6,9 @@
   "_bind": "Optional. Maps a detected context to a character, checked in this order: backend:<name>, then profile:<name>. An explicit /character choice always wins over both.",
   "bind": {},
 
+  "_voice": "Optional, per character. The AVSpeechSynthesisVoice identifier she speaks with, or `voicebox:<profile>` for a Voicebox voice. It is a starting point, not a lock — picking a voice under the menu bar icon ▸ Voice overrides it and is remembered per character. Only voices macOS installs by default are named here; an identifier that is not installed falls back to the system voice rather than failing.",
+
+
   "characters": {
     "hermes": {
       "label": "Hermes",
@@ -15,6 +18,7 @@
     },
     "vera": {
       "label": "Vera",
+      "voice": "com.apple.eloquence.en-US.Shelley",
       "dir": "characters/vera",
       "portrait": "characters/vera/portrait.png",
       "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted), `anim` the @keyframes in style.css that sequences them, `seconds` how long one cycle runs (8 if omitted) and `fps` the rate the cells were sampled at, which is the rate they play back at. Only needed for a strip whose cells are whole frames rather than one body with the eyes swapped — tools_build_char.py --sheet off a pose sheet, or tools_build_video_idle.py off a clip. Both print the block to paste.",
@@ -22,6 +26,7 @@
     },
     "pip": {
       "label": "Pip",
+      "voice": "com.apple.speech.synthesis.voice.Zarvox",
       "dir": "characters/pip",
       "portrait": "characters/pip/portrait.png",
       "_glow": "Optional. A pulsing light over the sprite, in px of the 256x384 design box. x/y are the centre, size the diameter, colour an unbracketed r,g,b. Measured by tools_build_char.py.",
@@ -29,6 +34,7 @@
     },
     "mubaba": {
       "label": "Mubaba",
+      "voice": "com.apple.speech.synthesis.voice.Ralph",
       "dir": "characters/mubaba",
       "portrait": "characters/mubaba/portrait.png"
     }

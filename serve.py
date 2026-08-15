@@ -26,6 +26,10 @@ import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Imported at module scope, unlike claude_backend: this one holds the live BYOK
+# settings, which /api/direct reads and writes before any request arrives.
+import direct_backend
+
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("HERMES_SKIN_HOST", "127.0.0.1")
 PORT = int(os.environ.get("HERMES_SKIN_PORT", "8766"))
@@ -37,15 +41,35 @@ HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
 HERMES_ROOT = HERMES_HOME
 _profile_lock = threading.Lock()
 
+# Characters the user added. The bundled ones live next to this file and are
+# replaced by every build and every update; these are outside the bundle so they
+# survive both. Served under /user-characters/ — see `translate_path`.
+USER_DATA = Path(
+    os.environ.get(
+        "HERMES_USER_DATA", Path.home() / "Library" / "Application Support" / "Hermes"
+    )
+)
+USER_CHARACTERS = USER_DATA / "characters"
+
 # ── Backend selection ─────────────────────────────────────────────────────────
 #
 # "hermes" is the default and its code path below is exactly what it was before
 # Claude Code existed as an option. Switching is runtime, not launch-time, so
 # flipping backends does not cost a restart or a lost conversation.
-BACKENDS = ("hermes", "claude")
+BACKENDS = ("hermes", "claude", "direct")
 BACKEND = os.environ.get("HERMES_BACKEND", "hermes").strip().lower()
 if BACKEND not in BACKENDS:
     BACKEND = "hermes"
+
+# "direct" is bring-your-own-key: no Hermes, no Claude Code, just a provider and
+# a key the user supplied. Seeded from the environment at launch and changed at
+# runtime through /api/direct — see direct_backend.py.
+direct_backend.CONFIG.update(
+    kind=os.environ.get("HERMES_DIRECT_KIND", "openai").strip().lower(),
+    base=os.environ.get("HERMES_DIRECT_URL", "").strip() or None,
+    key=os.environ.get("HERMES_DIRECT_KEY", "").strip() or None,
+    model=os.environ.get("HERMES_DIRECT_MODEL", "").strip() or None,
+)
 
 # Where the Claude Code process is allowed to work. Pinned rather than inherited:
 # the widget is launched from Finder, so an inherited cwd would be arbitrary,
@@ -595,12 +619,90 @@ def push_message(text: str) -> int:
     return len(clients)
 
 
+def _provider_error(raw: bytes) -> str:
+    """The human-readable half of a provider's error body.
+
+    OpenAI and Anthropic both nest it under "error"/"message"; anything else is
+    handed back as text rather than swallowed, because an unrecognised error
+    body is exactly when the raw text is worth seeing.
+    """
+    if not raw:
+        return ""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return raw.decode("utf-8", "replace")[:400]
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])
+        if isinstance(err, str):
+            return err
+        if body.get("message"):
+            return str(body["message"])
+    return raw.decode("utf-8", "replace")[:400]
+
+
+def merged_characters() -> dict:
+    """The bundled roster plus every character the user added.
+
+    A user folder needs no `character.json` at all — the folder name and an
+    `idle_strip.png` are enough to draw with — so the manifest is optional
+    decoration rather than a requirement for adding artwork by hand.
+    """
+    try:
+        manifest = json.loads((ROOT / "characters.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {"default": "hermes", "characters": {}}
+    roster = manifest.setdefault("characters", {})
+
+    if not USER_CHARACTERS.is_dir():
+        return manifest
+    for folder in sorted(USER_CHARACTERS.iterdir()):
+        name = folder.name
+        # A bundled character of the same name wins: the artwork in the app is
+        # what its manifest entry describes.
+        if not folder.is_dir() or name.startswith(".") or name in roster:
+            continue
+        if not (folder / "idle_strip.png").is_file():
+            continue
+        try:
+            entry = json.loads((folder / "character.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            entry = {}
+        entry.setdefault("label", name.capitalize())
+        entry["dir"] = f"user-characters/{name}"
+        entry["portrait"] = f"user-characters/{name}/portrait.png"
+        roster[name] = entry
+    return manifest
+
+
 class SkinHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def translate_path(self, path: str) -> str:
+        """Map /user-characters/<name>/... into the user data directory.
+
+        Everything else is served from ROOT as before. Split out here rather
+        than handled in do_GET so that HEAD, Range requests and the caching
+        headers SimpleHTTPRequestHandler already gets right keep working.
+        """
+        clean = urllib.parse.urlparse(path).path
+        if not clean.startswith("/user-characters/"):
+            return super().translate_path(path)
+        # Resolve against the base and confirm the result is still inside it.
+        # `..` in the URL would otherwise walk out of the character directory
+        # and serve any file the user can read.
+        rest = urllib.parse.unquote(clean[len("/user-characters/"):])
+        target = (USER_CHARACTERS / rest).resolve()
+        base = USER_CHARACTERS.resolve()
+        if target != base and base not in target.parents:
+            return str(base / "__forbidden__")
+        return str(target)
 
     def _send_json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -622,6 +724,15 @@ class SkinHandler(SimpleHTTPRequestHandler):
             if active == "claude":
                 models = [CLAUDE_MODEL_LABEL]
                 model = CLAUDE_MODEL_LABEL
+            elif active == "direct":
+                cfg = direct_backend.CONFIG.snapshot()
+                model = cfg["model"]
+                # Whatever the provider lists, with the chosen model guaranteed
+                # present — a provider that will not enumerate its models should
+                # not make the one the user typed disappear from the dropdown.
+                models = direct_backend.list_models(direct_backend.CONFIG)
+                if model and model not in models:
+                    models = [model] + models
             else:
                 models = get_available_models()
                 # Same answer /api/backend gives. These disagreed, so which
@@ -670,12 +781,31 @@ class SkinHandler(SimpleHTTPRequestHandler):
         if path == "/api/profile":
             self._send_json(200, self._profile_state())
             return
+        if path == "/api/direct":
+            state = direct_backend.CONFIG.snapshot()
+            state["ready"] = direct_backend.CONFIG.ready
+            state["kinds"] = list(direct_backend.KINDS)
+            # Offered during onboarding as the no-key path, so the answer has to
+            # be current rather than cached from launch.
+            state["ollamaRunning"] = direct_backend.ollama_running()
+            self._send_json(200, state)
+            return
+        if path == "/api/direct/models":
+            self._send_json(200, {"models": direct_backend.list_models(direct_backend.CONFIG)})
+            return
         if path.startswith("/v1/"):
             # GET /v1/models is harmless, but the same handler serves the
             # streaming endpoints, so it is guarded with the rest.
             if self._reject_cross_site():
                 return
             self._proxy()
+            return
+        if path == "/characters.json":
+            # Served rather than read off disk so the page sees the characters
+            # the user added as well as the ones that shipped. app.js asks for
+            # this exact path and needs no knowledge that the roster has two
+            # halves — the merge happens here, once, for both front ends.
+            self._send_json(200, merged_characters())
             return
         # The document root is the directory serve.py sits in, which in a
         # checkout is the whole repo — .git, .env files and all. Nothing the page
@@ -753,6 +883,33 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 if get_backend() != "claude":
                     stop_claude()
             self._send_json(200, {"ok": True, **self._backend_state()})
+            return
+        if path == "/api/direct":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            try:
+                body = json.loads(raw or "{}")
+            except json.JSONDecodeError:
+                self._send_json(400, {"ok": False, "detail": "body must be JSON"})
+                return
+            if not isinstance(body, dict):
+                self._send_json(400, {"ok": False, "detail": "body must be an object"})
+                return
+            kind = body.get("kind")
+            if kind is not None and str(kind) not in direct_backend.KINDS:
+                self._send_json(400, {"ok": False, "detail": f"unknown kind: {kind!r}",
+                                      "kinds": list(direct_backend.KINDS)})
+                return
+            # None means "leave alone", so a settings pane can save the model
+            # without resending the key it never displayed.
+            state = direct_backend.CONFIG.update(
+                kind=str(kind) if kind is not None else None,
+                base=str(body["base"]) if body.get("base") is not None else None,
+                key=str(body["key"]) if body.get("key") is not None else None,
+                model=str(body["model"]) if body.get("model") is not None else None,
+            )
+            state["ready"] = direct_backend.CONFIG.ready
+            self._send_json(200, {"ok": True, **state})
             return
         if path == "/api/profile":
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -908,6 +1065,106 @@ class SkinHandler(SimpleHTTPRequestHandler):
         }})
         return True
 
+    def _direct(self) -> None:
+        """Proxy to the user's own provider, translating for Anthropic.
+
+        Structurally the same pass-through as the Hermes half below, with three
+        differences: nothing is launched first (there is no local agent to
+        start), the key and address come from direct_backend.CONFIG rather than
+        from a Hermes home, and an Anthropic provider needs both the request and
+        the response rewritten.
+        """
+        cfg = direct_backend.CONFIG
+        if not cfg.ready:
+            self._send_json(
+                503,
+                {
+                    "error": {
+                        "message": "No provider is configured. Open the menu bar "
+                        "icon ▸ Set Up Model… to paste a key, or point Hermes at "
+                        "a local Ollama.",
+                        "type": "not_configured",
+                    }
+                },
+            )
+            return
+
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        body = self.rfile.read(length) if length > 0 else None
+        if body:
+            body = direct_backend.translate_request(body, cfg)
+
+        anthropic = cfg.kind == "anthropic"
+        url = direct_backend.target_url(cfg, self.path)
+        req = urllib.request.Request(
+            url, data=body, headers=direct_backend.headers_for(cfg), method=self.command
+        )
+        try:
+            resp = urllib.request.urlopen(req, timeout=600)
+        except urllib.error.HTTPError as e:
+            detail = e.read() if hasattr(e, "read") else b""
+            # The provider's own error is the useful one — a bad key, a model
+            # that does not exist, a rate limit. Passed through rather than
+            # flattened into "proxy error", but relabelled so the page can tell
+            # it came from upstream and not from here.
+            self._send_json(
+                e.code,
+                {
+                    "error": {
+                        "message": _provider_error(detail) or f"{e.code} {e.reason}",
+                        "type": "provider_error",
+                    }
+                },
+            )
+            return
+        except Exception as e:  # noqa: BLE001
+            self._send_json(
+                502,
+                {"error": {"message": f"Could not reach {cfg.base}: {e}",
+                           "type": "proxy_error"}},
+            )
+            return
+
+        with resp:
+            streaming = "text/event-stream" in (resp.headers.get("Content-Type") or "")
+            self.send_response(resp.status)
+            self.send_header(
+                "Content-Type",
+                "text/event-stream" if streaming else "application/json",
+            )
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            if anthropic and not streaming:
+                try:
+                    payload = direct_backend.translate_nonstreaming(json.loads(resp.read()))
+                except ValueError:
+                    payload = {"error": {"message": "unreadable provider response",
+                                         "type": "provider_error"}}
+                self.wfile.write(json.dumps(payload).encode("utf-8"))
+                return
+
+            stream = direct_backend.AnthropicStream(cfg.model) if anthropic else None
+            while True:
+                chunk = resp.read(4096)
+                if not chunk:
+                    break
+                if stream is not None:
+                    chunk = stream.feed(chunk)
+                    if not chunk:
+                        continue
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            if stream is not None:
+                try:
+                    self.wfile.write(stream.finish())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
     def _claude_completions(self) -> None:
         """Answer /v1/chat/completions from the Claude Code CLI.
 
@@ -1005,8 +1262,12 @@ class SkinHandler(SimpleHTTPRequestHandler):
         # The only fork in the road. Everything past this point is the original
         # Hermes proxy, unchanged — if the backend is hermes, this line is the
         # entire cost of the feature.
-        if get_backend() == "claude" and path.split("?", 1)[0] == "/v1/chat/completions":
+        active = get_backend()
+        if active == "claude" and path.split("?", 1)[0] == "/v1/chat/completions":
             self._claude_completions()
+            return
+        if active == "direct":
+            self._direct()
             return
 
         # The hermes half of the same idea: the agent that answers has to be
@@ -1086,6 +1347,14 @@ class SkinHandler(SimpleHTTPRequestHandler):
 
 
 def probe_upstream() -> tuple[bool, str]:
+    # On the BYOK backend there is no Hermes to probe, and reporting it down
+    # would put the page into its "not linked" state while the provider answers
+    # perfectly well. What "healthy" means here is that a provider is configured.
+    if get_backend() == "direct":
+        cfg = direct_backend.CONFIG
+        if not cfg.ready:
+            return False, "no provider configured"
+        return True, f"{cfg.kind} — {cfg.base}"
     if not API_KEY:
         return False, "API_SERVER_KEY missing in environment or ~/.hermes/.env"
     req = urllib.request.Request(

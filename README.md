@@ -1,12 +1,32 @@
 # Hermes Skin
 
-A PS1/Final-Fantasy-styled chat front-end for a Hermes Agent API server. Static
-HTML/CSS/JS plus a small Python proxy — no build step, no npm, no dependencies
-beyond the Python standard library.
+A PS1/Final-Fantasy-styled chat front-end, and a macOS desktop pet that wears
+it. Static HTML/CSS/JS plus a small Python proxy — no build step, no npm, no
+dependencies beyond the Python standard library.
 
 ---
 
-## Quick start
+## Quick start — the desktop app
+
+```bash
+./tools_signing_setup.sh   # once: stops macOS re-asking for the microphone
+./build.sh run
+```
+
+She appears bottom-right, and a first-run window asks three questions: which
+character, which model, and whether she may listen. Everything after that is on
+the menu bar icon. See [WIDGET.md](WIDGET.md).
+
+**What she can think with**, chosen in that first-run window:
+
+| | needs |
+|---|---|
+| **Ollama** on this Mac | nothing — auto-detected on `127.0.0.1:11434` |
+| **Anthropic**, **OpenAI**, OpenRouter, Groq, Together, LM Studio, vLLM | an API key, stored in your Keychain |
+| **Claude Code** | the `claude` CLI installed |
+| **Hermes Agent** | a Hermes server (the original path — see below) |
+
+## Quick start — the web page on its own
 
 You need **Python 3.8+** and a **Hermes Agent API server** already running
 (default `http://127.0.0.1:8642`).

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Deliberately NOT sandboxed. The widget launches serve.py, reads the
+	     working folder you point it at, and drives system media keys — none of
+	     which survive the App Sandbox, and all of which are the point of it.
+	     That also rules out the Mac App Store; distribution is a notarised DMG. -->
+
+	<!-- Voice chat. Asked for only when Voice Chat is switched on. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+
+	<!-- Sparkle ships as a framework signed by its own team, and the hardened
+	     runtime refuses to load a library signed by anyone else unless library
+	     validation is off. Re-signing Sparkle with our identity would be the
+	     tighter answer; it also breaks its notarised XPC services. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

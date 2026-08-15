@@ -22,15 +22,60 @@ final class HelpWindow: NSWindowController {
         monitor that no longer exists. **Open in Browser** is the same chat in \
         a normal tab.
 
+        **⌥Space** summons her from anywhere — it shows the chat and puts the \
+        cursor in it without a trip to the menu bar. If another launcher \
+        already owns that combination, nothing happens; the menu still works.
+
+        Clicking the sprite opens the chat. When she has something to say on \
+        her own, it arrives as a speech bubble beside her; clicking the bubble \
+        opens the chat at that message.
+
         **Who is answering**
 
-        **Backend** picks the agent — the Hermes API, or Claude Code running \
-        locally. **Profile** picks which Hermes install answers. **Working \
-        Folder** is the directory Claude Code is allowed to read and write in; \
-        it starts at your home folder, which is usually not what you want.
+        **Backend** picks the agent, **Profile** picks which Hermes install \
+        answers, **Set Up Model…** is where you paste an API key or point her \
+        at a local Ollama, and **Working Folder…** bounds what Claude Code may \
+        touch. \
+        Switching any of them reloads the page, and the transcript lives only \
+        in memory, so it is lost. Say what matters before you switch. \
+        *"Switch to Hermes"* / *"use Claude"* does the same thing by voice.
 
-        Switching either one reloads the page, and the transcript lives only \
-        in memory, so it is lost. Say what matters before you switch.
+        *Hermes API.* The default. She talks to your own Hermes gateway on \
+        localhost — nothing goes to a cloud service that your gateway does not \
+        send itself. There is nothing to configure if Hermes is installed the \
+        usual way: the first message starts `hermes gateway run` for the \
+        active profile if nothing is already listening, and waits up to thirty \
+        seconds for it. The key comes from `API_SERVER_KEY` in that profile's \
+        `.env`, the port and model from its `config.yaml`.
+
+        If the first message hangs or comes back empty, it is one of three \
+        things: `hermes` is not on the path (it is looked for in \
+        *~/.local/bin*, Homebrew, then `PATH` — set `HERMES_BIN` to point at \
+        it), the profile has no `API_SERVER_KEY`, or a gateway for a *different* \
+        profile is already holding the port. To aim her at a gateway somewhere \
+        else entirely — another machine, a tunnel, a shared box — set \
+        `HERMES_API_URL` before launching. That pins the upstream: no gateway \
+        is started for you and the **Profile** menu no longer decides anything.
+
+        *Profiles.* **Profile** lists *default* — your *~/.hermes* — plus every \
+        directory under *~/.hermes/profiles*. Each has its own home, key, port, \
+        model and memory, so switching profiles switches everything about who \
+        she is upstream. Make a new one with Hermes itself; the menu picks it \
+        up without a restart.
+
+        *Claude Code.* Choosing **Claude** hands the conversation to the \
+        `claude` CLI running on this machine — your Claude subscription, your \
+        tools, your files. Install Claude Code and make sure `claude` is in \
+        *~/.local/bin*, Homebrew, or `PATH`; if it is missing, the first \
+        message says so instead of failing silently. The CLI is started on the \
+        first message and kept alive, so the session and its context survive \
+        between messages.
+
+        Set **Working Folder…** before you use it. That directory is where \
+        Claude Code runs and what it reads and writes, and it starts at your \
+        home folder, which is almost never what you want — point it at one \
+        project. It runs with permission prompts bypassed, which is what makes \
+        a spoken request work at all, and is exactly why the folder matters.
 
         **Voice**
 
@@ -82,11 +127,25 @@ final class HelpWindow: NSWindowController {
 
         **Spoken commands**
 
-        Some phrases are menu actions and never reach the AI: *"go quiet"*, \
-        *"come back"*, *"stop talking"*, *"open settings"*, *"open help"*, \
-        *"reload chat"*, *"restart hermes"*, *"stop listening"*, *"voice \
-        replies only"*, *"show windows"*, and *"switch to hermes"* / *"use \
-        claude"*. Everything else is a message.
+        Some phrases are menu actions and never reach the AI. They are matched \
+        after the wake word is stripped, so it is *"Hey Hermes, go quiet"*. \
+        Everything not listed here or below is sent as a message.
+
+        • Windows: *"go quiet"* / *"hide"* / *"hide yourself"* puts the sprite \
+        away, *"come back"* / *"show yourself"* brings her back.
+        • *"stop talking"* / *"be quiet"* cuts off the reply she is speaking \
+        now, without turning anything off.
+        • *"open settings"* / *"voice settings"*, *"open help"* / *"help"*.
+        • *"reload chat"* / *"reload"* rebuilds the page; *"restart hermes"* \
+        relaunches the app. Plain *"restart"* is left for the AI, since it is \
+        just as likely to be part of a question.
+        • *"stop listening"* / *"turn voice off"*, and *"start listening"* / \
+        *"turn voice on"*.
+        • *"voice replies only"* / *"voice only"* / *"background mode on"*, and \
+        *"show windows"* / *"background mode off"*.
+        • *"switch to hermes"* / *"use claude"* changes backend. It has to be \
+        exactly that shape — *"use the hermes api key"* is a question, and is \
+        treated as one.
 
         **Reading**
 
@@ -94,29 +153,67 @@ final class HelpWindow: NSWindowController {
         *~/HermesReading*; **Reading List…** shows what is in there and how far \
         in you are. Then *"read me widget notes"* starts her reading it aloud, \
         a paragraph at a time, matching the name loosely enough that you do not \
-        have to say the extension.
+        have to say the extension. *"Read widget notes"* works the same way; \
+        *"read"* on its own goes to the AI.
 
-        While she reads: *"pause"*, *"resume"*, *"back up"*, *"skip ahead"*, \
-        *"bookmark"*, *"stop reading"*. Your place is saved per file, so \
-        starting the same one again picks up where you left off.
+        While she reads: *"pause"* / *"pause reading"*, *"resume"* / *"continue \
+        reading"*, *"back up"* / *"go back"*, *"skip ahead"* / *"next \
+        paragraph"*, *"bookmark"* / *"save my place"*, *"stop reading"*. These \
+        want the whole phrase and nothing else — a pause in the middle of a \
+        sentence about pausing is not a command. Your place is saved per file, \
+        so starting the same one again picks up where you left off.
 
         **Music and radio**
 
-        *"pause the music"*, *"next track"*, *"what's playing"* — these drive \
-        Music or Spotify, whichever is open. The first one triggers a one-time \
-        permission prompt, which is normal.
+        *"pause the music"* (or the podcast), *"play music"* to resume, *"next \
+        track"* / *"skip song"*, *"previous track"*, *"what's playing"* / *"what \
+        song is this"* — these drive Music or Spotify, whichever is open. The \
+        first one triggers a one-time automation permission prompt, which is \
+        normal; deny it and they quietly do nothing until you allow it in \
+        System Settings → Privacy & Security → Automation.
 
-        *"play jazz radio"* searches a directory of internet stations and plays \
-        the most popular match; *"next station"* walks the rest of the results. \
-        *"save this station"* keeps it, after which *"play radio"* starts from \
+        *"play jazz radio"* — anything of the form *play X radio*, with an \
+        optional *some* — searches the public radio-browser.info directory for \
+        that tag and plays the most popular match. That search leaves your \
+        machine; nothing else about the station commands does. *"next station"* \
+        walks the rest of the results, *"stop the radio"* ends it, *"save this \
+        station"* keeps it, after which *"play radio"* on its own starts from \
         your saved ones and *"what station is this"* names the current one.
+
+        **Alarms, timers and briefings**
+
+        *"set an alarm for 7 a.m."*, *"set a timer for ten minutes"*, *"wake me \
+        at 6:30"*. Times can be a clock time, *in N minutes/hours*, *tomorrow \
+        at 7*, a weekday (*friday at 9*), or *every day at 7* for one that \
+        repeats. A clock time already past today means tomorrow.
+
+        *"remind me at 5 to call mom"* speaks the reminder back to you at the \
+        time — the errand can also come first: *"remind me to call mom at 5"*. \
+        *"brief me every day at 7"* asks the AI for a morning briefing and \
+        speaks the answer.
+
+        *"what alarms are set"* lists them. *"stop the alarm"* silences a \
+        ringing one; said when nothing is ringing, it cancels everything \
+        pending. She has to be running and the Mac awake to ring — a schedule \
+        missed while asleep fires as soon as the machine is back.
 
         **Odds and ends**
 
-        **Character** swaps who she is, art and all. **Sprite Size** scales \
-        her. **Launch at Login** starts her with the machine. **Reload Chat** \
-        rebuilds the page when it gets stuck; **Restart Hermes** relaunches the \
-        whole app, proxy and all, for when it is stuck deeper than that.
+        **Character** swaps who she is, art and all — and each character keeps \
+        her own voice, so the **Voice** submenu is named for whoever is on \
+        screen. **New Character from Image…** builds a whole character from one \
+        picture of them on a plain backdrop: eight expressions, an idle \
+        animation and a portrait, in about a minute. It needs Pillow \
+        (`python3 -m pip install --user Pillow`) and a backdrop colour they are \
+        not wearing — magenta is usually safe. **Import** and **Export \
+        Character Folder** move one between Macs; a character is just a folder, \
+        and **Reveal Characters Folder** opens where yours live.
+
+        **Sprite Size** scales her. **Launch at Login** starts her with the \
+        machine. **Check for Updates…** does what it says, when this build was \
+        made with an update feed. **Reload Chat** rebuilds the page when it \
+        gets stuck; **Restart Hermes** relaunches the whole app, proxy and all, \
+        for when it is stuck deeper than that.
         """
 
     convenience init() {
