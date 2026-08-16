@@ -1,8 +1,8 @@
 # Hermes Skin
 
-A PS1/Final-Fantasy-styled chat front-end, and a macOS desktop pet that wears
-it. Static HTML/CSS/JS plus a small Python proxy — no build step, no npm, no
-dependencies beyond the Python standard library.
+A PS1/Final-Fantasy-styled chat front-end, and a desktop pet that wears it, on
+macOS and Linux. Static HTML/CSS/JS plus a small Python proxy — no build step, no
+npm, no dependencies beyond the Python standard library.
 
 ---
 
@@ -25,6 +25,31 @@ the menu bar icon. See [WIDGET.md](WIDGET.md).
 | **Anthropic**, **OpenAI**, OpenRouter, Groq, Together, LM Studio, vLLM | an API key, stored in your Keychain |
 | **Claude Code** | the `claude` CLI installed |
 | **Hermes Agent** | a Hermes server (the original path — see below) |
+
+## Quick start — the desktop app on Linux
+
+Ubuntu-based distributions (tested target: Voyager 26.04 LTS). One self-contained
+file, no hosting and no GitHub account required:
+
+```bash
+./linux/make-installer.sh
+```
+
+Send the resulting `linux/hermes-linux-installer.sh` to the machine that wants it.
+There, the whole install is one line:
+
+```bash
+bash ~/Downloads/hermes-linux-installer.sh
+```
+
+Written for someone who has never opened a terminal: [linux/INSTALL.md](linux/INSTALL.md).
+
+The Linux build is not a port of the Swift. `serve.py`, `app.js`, `index.html`,
+`style.css` and every sprite are already platform-neutral and are reused
+byte-for-byte; only the native shell is rewritten, in Python and GTK3. WebKitGTK
+exposes the same `window.webkit.messageHandlers` bridge WKWebView does, so the web
+app needed no changes at all. Design notes in [linux/PLAN.md](linux/PLAN.md);
+remaining work in [linux/FINISH.md](linux/FINISH.md).
 
 ## Quick start — the web page on its own
 
