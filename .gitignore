@@ -13,8 +13,14 @@
 *.log
 dist/
 build/__pycache__/
+__pycache__/
 *.pyc
 build/
+
+# The self-extracting Linux installer, produced by linux/make-installer.sh. It
+# is the whole portable half base64'd into one file — regenerate it, don't
+# commit it, for the same reason Vendor/ is not committed.
+linux/hermes-linux-installer.sh
 
 # tools_build_char.py writes a .orig.png beside anything it rewrites. That is an
 # undo for the run you are in the middle of — git is the undo for everything
