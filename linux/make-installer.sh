@@ -15,6 +15,10 @@
 
 set -euo pipefail
 
+# macOS bsdtar embeds Apple Double (._*) and .DS_Store metadata by default.
+# These are useless on Linux and bloat the installer by ~30%. Suppress them.
+export COPYFILE_DISABLE=1
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
@@ -35,19 +39,27 @@ echo "▶ Tarring the portable half + linux/ …"
 
 # The portable half: everything except the Swift app, build artifacts,
 # tests, and git. Plus the linux/ directory with all scripts.
+# Apple metadata (._*, .DS_Store) is excluded — it bloats the tarball
+# and serves no purpose on Linux.
 tar czf "$TMP_TAR" \
     -C "$REPO_DIR" \
-    --exclude='Widget' \
+    --exclude='._*' \
+    --exclude='.DS_Store' \
     --exclude='build' \
     --exclude='tests' \
     --exclude='.git' \
     --exclude='__pycache__' \
     --exclude='*.pyc' \
+    --exclude='*.orig.png' \
+    --exclude='_source_sheet.png' \
     --exclude='linux/hermes-linux-installer.sh' \
+    --exclude='linux/make-installer.sh' \
     serve.py direct_backend.py claude_backend.py \
     app.js index.html style.css characters.json portrait.png \
-    tools_build_char.py tools_build_idle.py tools_build_video_idle.py tools_build_icons.py \
+    tools_build_char.py \
     body_sprites/ characters/ \
+    Widget/Resources/menubar.png \
+    Widget/Resources/AppIcon.iconset/icon_256x256.png \
     linux/
 
 echo "▶ Base64-encoding payload …"
@@ -91,10 +103,19 @@ echo "▶ Extracting …"
 tail -n +"$PAYLOAD_LINE" "$0" | base64 -d | tar xz -C "$TMP_DIR"
 
 # Run install.sh from the extracted linux/ directory.
+# `|| INSTALL_EXIT=$?` rather than checking $? on the next line: `set -e` kills
+# this script the moment install.sh returns non-zero, so a bare call would make
+# everything below unreachable in exactly the case it is written for.
 echo "▶ Running installer …"
-bash "$TMP_DIR/linux/install.sh" "$@"
-
-exit 0
+INSTALL_EXIT=0
+bash "$TMP_DIR/linux/install.sh" "$@" || INSTALL_EXIT=$?
+if [ "$INSTALL_EXIT" -ne 0 ]; then
+    echo "Installer exited with code $INSTALL_EXIT."
+    echo "The extracted files are in: $TMP_DIR"
+    echo "(they will be cleaned up when you press Enter)"
+    read -r _
+fi
+exit "$INSTALL_EXIT"
 
 __PAYLOAD__
 STUB

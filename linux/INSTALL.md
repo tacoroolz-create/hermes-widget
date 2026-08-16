@@ -1,9 +1,5 @@
 # Installing Hermes on Linux
 
-> **⚠️ NOT READY TO SEND YET.** The voice assistant is written but not yet
-> connected — see [FINISH.md](FINISH.md). Delete this box once that work lands,
-> then hand this page to whoever is installing.
-
 A small character who lives on your desktop. You can type to her, or talk to her.
 
 This guide assumes **Voyager 26.04** (or any Ubuntu-based Linux). You do not need

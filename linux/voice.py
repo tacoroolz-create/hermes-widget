@@ -248,9 +248,9 @@ def _speak_voicebox(text, url, profile_id):
             audio = resp.read()
         if not shutil.which("paplay"):
             return False
-        # Voicebox returns WAV; paplay plays it directly.
-        proc = subprocess.Popen(["paplay", "--raw", "--rate=22050",
-                                 "--format=s16le", "--channels=1"],
+        # Voicebox returns WAV; paplay reads WAV natively — no --raw flags,
+        # or the 44-byte header plays as a click and the pitch is wrong.
+        proc = subprocess.Popen(["paplay"],
                                 stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
         proc.stdin.write(audio)
         proc.stdin.close()
@@ -346,9 +346,13 @@ class Voice:
 
     # ── speaking ────────────────────────────────────────────────────────
 
-    def speak(self, text, force=False):
+    def speak(self, text, force=False, notify=True):
         """Speak `text`, blocking until the audio has finished playing.
-        `force` bypasses the `enabled` check (for voice previews)."""
+
+        `force` bypasses the `enabled` check (for voice previews).
+        `notify` fires `on_done_speaking` when the line ends — that callback is
+        what resumes ducked media, so a caller speaking many lines in a row (the
+        Reader, working through a book) passes False and resumes once itself."""
         if not self.enabled and not force:
             return
         clean = plain(text)
@@ -370,7 +374,7 @@ class Voice:
                 _speak_espeak(capped)
         finally:
             self._speaking = False
-            if self.on_done_speaking:
+            if notify and self.on_done_speaking:
                 try: self.on_done_speaking()
                 except Exception: pass
 

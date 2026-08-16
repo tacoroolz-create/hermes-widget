@@ -77,7 +77,14 @@ GLOW_HALF_SEC  = 1.7
 
 CONFIG_DIR  = os.path.expanduser("~/.config/hermes")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
-_APP_DIR    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HERE       = os.path.dirname(os.path.abspath(__file__))
+# Where the web assets sit relative to this file differs between the two layouts
+# this script runs from: a checkout has hermes.py in linux/ with the assets one
+# level up, and install.sh copies it in beside them. Probe rather than assume —
+# assuming the checkout layout finds no artwork and no character manifest once
+# installed, which is the side nobody is watching a terminal on.
+_APP_DIR    = _HERE if os.path.exists(os.path.join(_HERE, "characters.json")) \
+              else os.path.dirname(_HERE)
 
 def _load_config():
     """Read ~/.config/hermes/config.json, or defaults if absent."""
@@ -1561,17 +1568,43 @@ def _appearance_item(parent_menu, label, sub_menu=None, callback=None):
 # ── Status icon ──────────────────────────────────────────────────────────────
 
 def _build_status_icon(menu):
-    """Create a Gtk.StatusIcon with the tray menu."""
-    icon = Gtk.StatusIcon()
-    # Try to use a bundled menubar icon, else a stock icon.
+    """The tray icon, by whichever mechanism this desktop still supports.
+
+    AppIndicator first, and not as a nicety: GNOME Shell dropped the legacy
+    system tray, so `Gtk.StatusIcon` there is silently a no-op — no icon, no
+    error. That matters more than it sounds, because hiding the sprite leaves
+    the menu as the only way back; with no tray at all the only route is killing
+    the process. Ayatana is what Ubuntu ships, `AppIndicator3` is the older
+    name, and StatusIcon — deprecated since 3.14 and still working on XFCE,
+    which is what Voyager is built on — is the last resort rather than the plan.
+    """
     icon_path = os.path.join(_APP_DIR, "web", "menubar.png")
-    if os.path.exists(icon_path):
+    if not os.path.exists(icon_path):
+        icon_path = ""
+
+    for lib in ("AyatanaAppIndicator3", "AppIndicator3"):
+        try:
+            gi.require_version(lib, "0.1")
+            mod = getattr(__import__("gi.repository", fromlist=[lib]), lib)
+        except (ValueError, ImportError, AttributeError):
+            continue
+        # An indicator needs an icon name or path up front; passing "" gets a
+        # blank slot, so fall back to a stock name the theme is sure to have.
+        ind = mod.Indicator.new("hermes", icon_path or "dialog-information",
+                                mod.IndicatorCategory.APPLICATION_STATUS)
+        ind.set_status(mod.IndicatorStatus.ACTIVE)
+        ind.set_title("Hermes")
+        ind.set_menu(menu)
+        return ind
+
+    icon = Gtk.StatusIcon()
+    if icon_path:
         try:
             icon.set_from_file(icon_path)
         except Exception:
-            icon.set_from_stock(Gtk.STOCK_INFO)
+            icon.set_from_icon_name("dialog-information")
     else:
-        icon.set_from_stock(Gtk.STOCK_INFO)
+        icon.set_from_icon_name("dialog-information")
     icon.set_tooltip_text("Hermes")
     icon.set_visible(True)
     icon.connect("activate", lambda *_: None)
@@ -1688,8 +1721,17 @@ class HermesApp:
             self._parse_when = parse_when
             self.media = Media()
             self.radio = Radio()
+            # force=True because a book is not a voice reply: Reader.swift owns
+            # its own synthesiser precisely so it reads regardless of the
+            # voice-enabled flag, and a bare `self.voice.speak` is silent the
+            # moment voice replies are turned off.
+            # notify=False because on_done_speaking is the duck-resume, and it
+            # fires at the end of every speak() — so a book would un-duck the
+            # music it was ducked for after its first paragraph, then read the
+            # rest over the top of it.
             self.reader = Reader(
-                self.voice.speak if self.voice else (lambda *_: None),
+                (lambda t: self.voice.speak(t, force=True, notify=False))
+                if self.voice else (lambda *_: None),
                 on_speaking=self._on_reader_speaking)
             self.scheduler = Scheduler(on_fire=self._on_schedule_fire)
         except ImportError as e:
