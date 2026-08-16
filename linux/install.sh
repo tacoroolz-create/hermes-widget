@@ -15,12 +15,25 @@
 
 set -euo pipefail
 
+# ┌──────────────────────────────────────────────────────────────────────────┐
+# │ SET THIS when the repo is pushed to GitHub.                              │
+# │                                                                          │
+# │ Only the `curl … | bash` path reads it — cloning the repo and running    │
+# │ this script from inside it never does, because the files are already     │
+# │ there. Leaving it unset breaks the one-line install and nothing else.    │
+# └──────────────────────────────────────────────────────────────────────────┘
+REPO_URL_DEFAULT="https://github.com/YOUR-USER/YOUR-REPO.git"
+
 # ── Source detection ─────────────────────────────────────────────────────────
 # This script sits in linux/ inside the repo. The portable half (serve.py,
 # app.js, etc.) is one level up. When extracted by make-installer.sh the
 # tarball preserves this layout: $tmp/linux/install.sh, $tmp/serve.py.
+#
+# `${BASH_SOURCE[0]:-}` rather than `${BASH_SOURCE[0]}`: piped through curl
+# there is no source file, and `set -u` would abort on the unset element
+# before the standalone path below ever gets a chance to run.
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" 2>/dev/null && pwd || echo /nonexistent)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
 if [ -f "$REPO_DIR/serve.py" ] && [ -f "$SCRIPT_DIR/hermes.py" ]; then
@@ -38,31 +51,41 @@ else
         exit 1
     fi
 
-    # Try to guess the repo URL from the script's origin.  If downloaded
-    # standalone we can't know it — the user must pass it as $1.
-    REPO_URL="${1:-}"
-    if [ -z "$REPO_URL" ]; then
-        echo "install.sh was piped from curl but no repo URL was given."
-        echo "Usage: curl -fsSL <install.sh-url> | bash -s -- <repo-url>"
-        echo "  or:  bash install.sh <repo-url>"
-        echo ""
-        echo "If you downloaded the self-extracting installer (hermes-linux-installer.sh),"
-        echo "just run: bash hermes-linux-installer.sh"
-        exit 1
-    fi
+    # A script read from a pipe has no directory to find the rest of the repo
+    # in, so it fetches one. The URL is baked in rather than passed as an
+    # argument: `curl … | bash` is the whole point of this path, and
+    # `curl … | bash -s -- <url>` is not a command anyone pastes correctly.
+    # $1 still overrides, for a fork or a branch.
+    REPO_URL="${1:-$REPO_URL_DEFAULT}"
+
+    case "$REPO_URL" in
+        *YOUR-USER*|"")
+            echo "This copy of install.sh has no repo URL baked into it."
+            echo ""
+            echo "Whoever packaged this needs to set REPO_URL_DEFAULT at the top"
+            echo "of linux/install.sh to the repo's clone URL. Until then, either:"
+            echo "  git clone <repo-url> && bash <repo>/linux/install.sh"
+            echo "  or: curl -fsSL <install.sh-url> | bash -s -- <repo-url>"
+            exit 1
+            ;;
+    esac
 
     CLONE_TMP=$(mktemp -d)
     trap 'rm -rf "$CLONE_TMP"' EXIT
 
-    echo "▶ Cloning $REPO_URL …"
+    echo "▶ Downloading Hermes from $REPO_URL …"
     if ! git clone --depth 1 "$REPO_URL" "$CLONE_TMP/repo"; then
-        echo "Failed to clone $REPO_URL"
+        echo "Failed to download from $REPO_URL"
+        echo "Check the address, and that this machine is online."
         exit 1
     fi
 
-    # Re-exec ourselves from inside the cloned linux/ directory.
-    cp "$SCRIPT_DIR/install.sh" "$CLONE_TMP/repo/linux/install.sh" 2>/dev/null || true
-    exec bash "$CLONE_TMP/repo/linux/install.sh" "$@"
+    # Hand off to the copy inside the clone, which will take Path A. Deliberately
+    # not `exec`: exec replaces this process and discards the EXIT trap above,
+    # which would leave the whole clone sitting in /tmp forever.
+    CLONE_EXIT=0
+    bash "$CLONE_TMP/repo/linux/install.sh" || CLONE_EXIT=$?
+    exit "$CLONE_EXIT"
 fi
 
 # ── Install destinations ─────────────────────────────────────────────────────

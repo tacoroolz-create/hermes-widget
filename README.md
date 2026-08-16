@@ -28,21 +28,23 @@ the menu bar icon. See [WIDGET.md](WIDGET.md).
 
 ## Quick start — the desktop app on Linux
 
-Ubuntu-based distributions (tested target: Voyager 26.04 LTS). One self-contained
-file, no hosting and no GitHub account required:
+Ubuntu-based distributions (target: Voyager 26.04 LTS). Clone and run — one line,
+and it leaves the checkout behind for fixing and updating:
 
 ```bash
-./linux/make-installer.sh
+sudo apt update && sudo apt install -y git && git clone <repo-url> ~/hermes && bash ~/hermes/linux/install.sh
 ```
 
-Send the resulting `linux/hermes-linux-installer.sh` to the machine that wants it.
-There, the whole install is one line:
+Written for someone who has never opened a terminal:
+[linux/INSTALL.md](linux/INSTALL.md). For a machine with no GitHub access,
+`./linux/make-installer.sh` bundles the lot into one self-extracting ~34 MB
+script instead.
 
-```bash
-bash ~/Downloads/hermes-linux-installer.sh
-```
-
-Written for someone who has never opened a terminal: [linux/INSTALL.md](linux/INSTALL.md).
+**This has never been run on Linux** — it was built and reviewed on a Mac, so
+first run will likely need a fix or two.
+[linux/TROUBLESHOOTING.md](linux/TROUBLESHOOTING.md) is written for whoever (or
+whatever) picks that up on the target machine: layer-by-layer bring-up, the
+environment-sensitive surfaces, and the failure modes with their causes.
 
 The Linux build is not a port of the Swift. `serve.py`, `app.js`, `index.html`,
 `style.css` and every sprite are already platform-neutral and are reused

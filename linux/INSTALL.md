@@ -6,12 +6,17 @@ This guide assumes **Voyager 26.04** (or any Ubuntu-based Linux). You do not nee
 to know anything about Linux to follow it. Every command is one line — copy it,
 paste it, press Enter.
 
+> **Worth knowing before you start.** The Linux version is new and has not been
+> run on a real Linux machine yet — it was built on a Mac. It may well need a fix
+> or two on first run. That is what [TROUBLESHOOTING.md](TROUBLESHOOTING.md) is
+> for: point a coding assistant at it and it has everything needed to diagnose
+> and repair this. Nothing here can damage your computer — everything installs
+> inside your own home folder and uninstalls with one line.
+
 ---
 
 ## What you need first
 
-- The file **`hermes-linux-installer.sh`** (whoever sent you here will have sent
-  it too — save it to your **Downloads** folder)
 - An internet connection
 - Your computer's password — you'll be asked for it once
 - About **10 minutes**, most of it waiting for downloads
@@ -32,17 +37,21 @@ type `terminal` into the search box, and click the Terminal icon.)*
 
 ## Step 2 — Paste this one line
 
-Click into the terminal window, then paste this and press **Enter**:
+Click into the terminal window, then paste this whole line and press **Enter**:
 
 ```bash
-bash ~/Downloads/hermes-linux-installer.sh
+sudo apt update && sudo apt install -y git && git clone https://github.com/YOUR-USER/YOUR-REPO.git ~/hermes && bash ~/hermes/linux/install.sh
 ```
 
 > **Pasting into a terminal needs Ctrl+Shift+V, not Ctrl+V.** Right-click →
 > Paste works too. This trips up almost everyone the first time.
 
-That's the whole installation. Everything below is just telling you what you'll
-see so nothing surprises you.
+That's the whole installation. Everything below just tells you what you'll see,
+so nothing surprises you.
+
+This puts a copy of Hermes' source code in a folder called **`hermes`** in your
+home folder. Leave it there — that's what a coding assistant will need if
+anything has to be fixed, and it's how you update her later.
 
 ---
 
@@ -53,8 +62,6 @@ The installer talks to you as it goes. In order:
 **1. It asks for your password.**
 
 ```
-I need to install system packages with apt.
-You will be asked for your password once, now.
 [sudo] password for yourname:
 ```
 
@@ -91,6 +98,10 @@ the top or bottom of your screen.
 She starts automatically every time you log in from now on. You don't have to do
 any of this again.
 
+**If any of those three things didn't happen**, jump to
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) — or hand that file to a coding
+assistant along with what you saw.
+
 ---
 
 ## Talking to her
@@ -118,16 +129,37 @@ remembers where you got to.
 
 ---
 
-## If something goes wrong
+## Updating her later
+
+```bash
+cd ~/hermes && git pull && bash linux/install.sh
+```
+
+Safe to run as often as you like. It keeps your settings and just refreshes her.
+
+---
+
+## Getting rid of her
+
+```bash
+rm -rf ~/.local/share/hermes ~/.config/hermes ~/.local/bin/hermes ~/.config/autostart/hermes.desktop ~/.local/share/applications/hermes.desktop
+```
+
+That removes her completely. Your reading files and saved radio stations stay in
+`~/HermesReading`, and the source code stays in `~/hermes` — delete those two
+folders as well if you want nothing left.
+
+---
+
+## Quick fixes
 
 **Nothing appeared, or the terminal showed red text.**
-Run this and send the person who helped you the last 20 lines:
+Run this — it starts her in the terminal so you can see what she's complaining
+about, and the output is exactly what a coding assistant needs:
 
 ```bash
 hermes
 ```
-
-That starts her from the terminal so you can see what she's complaining about.
 
 **"command not found: hermes"**
 Close the terminal, open a new one, try again. If it still says that:
@@ -137,61 +169,54 @@ export PATH="$HOME/.local/bin:$PATH" && hermes
 ```
 
 **She can't hear me.**
-Check the microphone is the one she's listening to: click her icon in the bar →
-**Voice** → **Input Device**, and pick the right one.
+Click her icon in the bar → **Voice** → **Input Device**, and pick the right
+microphone.
 
 **She talks over my music.**
-That's a setting — her menu icon → **Voice** → **Voice Settings**.
+Her menu icon → **Voice** → **Voice Settings**.
 
-**I want her gone.**
+**There's no icon in the bar.**
+Some desktops hide it. She still works — click her directly to open the chat.
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) §4.
 
-```bash
-rm -rf ~/.local/share/hermes ~/.config/hermes ~/.local/bin/hermes ~/.config/autostart/hermes.desktop ~/.local/share/applications/hermes.desktop
-```
-
-That removes her completely. Your chat history and reading files stay in
-`~/HermesReading` — delete that folder too if you want nothing left.
-
-**To update her later**, run the installer again. It's safe to re-run as many
-times as you like; it keeps your settings and just refreshes her.
+Anything else: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ---
 
 ## For whoever is sending this
 
-### Making the installer file
+Replace `YOUR-USER/YOUR-REPO` in the command above with the real repo, and set
+`REPO_URL_DEFAULT` at the top of [install.sh](install.sh) to match — that second
+one is only read by the `curl` one-liner below, not by the clone command.
 
-From a checkout, on any machine with bash:
+### Why clone rather than `curl … | bash`
 
-```bash
-./linux/make-installer.sh
-```
-
-That produces `linux/hermes-linux-installer.sh` — one self-contained file with
-the whole app inside it. Send it however you like: email, Drive, Dropbox, a USB
-stick. Nothing needs hosting and nothing needs a GitHub account.
-
-The file is around 30 MB, which is over Gmail's 25 MB attachment limit — Gmail
-will offer to send it via Drive automatically, or use a link.
-
-### The one-line curl install
-
-This repo has no GitHub remote, so there is no URL to curl yet. If you push it,
-`install.sh` already handles being piped, and the one-liner becomes:
+The one-liner also works, once `REPO_URL_DEFAULT` is set:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/USER/REPO/main/linux/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/YOUR-USER/YOUR-REPO/main/linux/install.sh | bash
 ```
 
-Substitute your own `USER/REPO`. Note it is **not** `curl … | sudo bash` — the
-script asks for sudo itself, for the package-install step only, so a compromised
-URL can't silently take root.
+But it clones to a temp directory and deletes it afterwards, leaving no source on
+the machine. Since this port still needs field-fixing, the recipient wants the
+checkout — so the clone command is the one to send.
+
+Note it is **not** `curl … | sudo bash`. The script asks for sudo itself, for the
+package-install step only, so a compromised URL can't silently take root.
+
+### Offline or no-GitHub option
+
+`./linux/make-installer.sh` produces a single self-contained
+`hermes-linux-installer.sh` (~34 MB) with the whole app inside it, for a USB
+stick or a machine that can't reach GitHub. Same installer, no checkout left
+behind.
 
 ### What the installer touches
 
 Nothing outside the user's own home folder, apart from apt packages:
 
 ```
+~/hermes/                  the source checkout (from the clone command)
 ~/.local/share/hermes/     the app, the Python environment, the voice model
 ~/.config/hermes/          settings, and the API key if one was entered
 ~/.local/bin/hermes        the launcher
