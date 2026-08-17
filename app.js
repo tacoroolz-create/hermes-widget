@@ -123,11 +123,17 @@ function applyCharacter(name) {
   root.setProperty('--sprite-portrait', `url('${c.portrait}')`);
   // Same clear-then-set as the glow below: a wider strip left set behind would
   // slice the next character's 4 cells into eighths.
-  for (const k of ['cells', 'anim', 'seconds']) root.removeProperty(`--idle-${k}`);
+  for (const k of ['cells', 'cols', 'rows', 'anim', 'seconds']) root.removeProperty(`--idle-${k}`);
   if (c.idle) {
     root.setProperty('--idle-cells', c.idle.cells);
     root.setProperty('--idle-anim', c.idle.anim);
     if (c.idle.seconds) root.setProperty('--idle-seconds', `${c.idle.seconds}s`);
+    // A strip too wide to be one texture wraps into rows; the cell count alone
+    // no longer says how to slice it.
+    if (c.idle.cols) {
+      root.setProperty('--idle-cols', c.idle.cols);
+      root.setProperty('--idle-rows', Math.ceil(c.idle.cells / c.idle.cols));
+    }
   }
   // Clearing first matters: switching from a glowing character to a plain one
   // would otherwise leave the previous lens burning over the new sprite.
@@ -649,7 +655,10 @@ async function send(userText) {
     stream:   true,
   };
 
-  if (cfg.maxTokens > 0) body.max_tokens = cfg.maxTokens;
+  // ponytail: 0 used to mean "send nothing", but every provider then applies its
+  // own small default (4096 or less) and long answers stop mid-paragraph. Ask
+  // explicitly; 8192 is the largest value every current model accepts.
+  body.max_tokens = cfg.maxTokens > 0 ? cfg.maxTokens : 8192;
 
   const headers = {
     'Content-Type': 'application/json',

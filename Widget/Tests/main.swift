@@ -63,6 +63,16 @@ assert(Voicebox.endpoint("", "speak") == nil)
 assert(Voicebox.endpoint("   ", "speak") == nil)
 assert(Voicebox.endpoint("file:///etc", "speak") == nil)
 
+// The other thing people paste is the endpoint out of the server's own docs.
+// Every path hangs off the base, so a known API path on the end comes back off
+// — otherwise the voice list is fetched from /v1/audio/speech/v1/audio/voices.
+assert(SpeechService.endpoint("http://127.0.0.1:8021/v1/audio/speech", "v1/audio/voices")?
+    .absoluteString == "http://127.0.0.1:8021/v1/audio/voices")
+assert(SpeechService.endpoint("localhost:8021/v1/audio/speech/", "v1/audio/speech")?
+    .absoluteString == "http://localhost:8021/v1/audio/speech")
+// An empty path is the bare base — what `LocalServer.ensure` probes.
+assert(SpeechService.endpoint("127.0.0.1:8021", "")?.absoluteString == "http://127.0.0.1:8021")
+
 // Voice per character: which of the three sources wins.
 // An explicit choice for this character beats everything.
 assert(Voice.resolveVoice(perCharacter: "Zarvox", legacy: "Ralph",
@@ -89,6 +99,18 @@ assert(Voice.voiceKey("pip") == "voice.id.pip")
 assert(Voice.voiceKey("pip") != Voice.voiceKey("vera"))
 print("ok — voice per character")
 
+// The three kinds of voice share one setting and one server address, and the
+// prefix is the whole difference between them. A custom voice that reached
+// `AVSpeechSynthesisVoice(identifier:)` would resolve to nil and be spoken by
+// the system voice instead — silently, and only for whoever set one.
+assert(!"com.apple.voice.compact.en-GB.Daniel".hasPrefix(Voice.kokoroPrefix))
+assert(!"com.apple.voice.compact.en-GB.Daniel".hasPrefix(Voice.voiceboxPrefix))
+assert("kokoro:bf_isabella".hasPrefix(Voice.kokoroPrefix))
+assert(String("kokoro:bf_isabella".dropFirst(Voice.kokoroPrefix.count)) == "bf_isabella")
+assert(!"kokoro:bf_isabella".hasPrefix(Voice.voiceboxPrefix))
+assert(!"voicebox:abc".hasPrefix(Voice.kokoroPrefix))
+print("ok — custom voice prefixes")
+
 // Character names become directory names and URL path components, so the slug
 // is a trust boundary and not just tidying.
 func slugged(_ raw: String) -> String? { try? CharacterPipeline.slug(from: raw) }
@@ -109,3 +131,36 @@ assert(slugged(String(repeating: "a", count: 40)) != nil)
 // A name already in the roster is refused rather than silently overwriting.
 assert(slugged("hermes") == nil)
 print("ok — character slugs")
+
+// The ping-pong idle. Five numbers in characters.json expand to a couple of
+// hundred keyframes here and the same ones in style.css, printed by
+// tools_build_video_idle.py; test_idle_strip.py checks that copy, and this
+// checks the expansion those numbers are supposed to mean.
+let pong = Sprite.Idle([
+    "cells": 12, "cols": 4, "anim": "test", "fps": 10.0, "seconds": 100.0,
+    "play": [0, 2], "blink": [4, 6], "blinks": 2, "hold": 5.0,
+])!
+assert(pong.rows == 3)
+Sprite.use(directory: nil, idle: pong)
+
+/// The cell a `contentsRect` addresses, back from the rect — rows counting down
+/// from the top, the way the strip was written, so the expected sequence below
+/// reads as frame numbers rather than as coordinates.
+func cellIndex(_ r: CGRect) -> Int {
+    let col = Int((r.minX * CGFloat(pong.cols)).rounded())
+    let row = pong.rows - 1 - Int((r.minY * CGFloat(pong.rows)).rounded())
+    return row * pong.cols + col
+}
+
+let pongAnim = Sprite.idleAnimation()
+let played = pongAnim.values!.map { cellIndex(($0 as! NSValue).rectValue) }
+// Standing still, out through the gesture, two blinks played both ways five
+// seconds apart, then the gesture backwards to where she started.
+assert(played == [0, 0, 1, 2, 2, 4, 5, 6, 5, 4, 2, 4, 5, 6, 5, 4, 2, 1, 0])
+assert(pongAnim.keyTimes!.count == played.count + 1)
+assert(pongAnim.duration == 100)
+// The opening pose is the top-left cell, and the rest is 100s less the 11.6s of
+// motion — she is standing still for most of the cycle, which is the point.
+assert(cellIndex(Sprite.restRect) == 0)
+assert(abs(pongAnim.keyTimes![1].doubleValue - 0.884) < 0.001)
+print("ok — ping-pong idle")

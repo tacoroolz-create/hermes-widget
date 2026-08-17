@@ -11,10 +11,6 @@ enum Sprite {
     /// The CSS box the artwork was authored and measured against.
     static let box = CGSize(width: 256, height: 384)
 
-    /// Her boots, measured up from the box's bottom edge (§4.2: neutral's alpha
-    /// bbox bottom is 374.1 of 384). The shadow ellipse sits here, not at 0.
-    static let feetFromBottom: CGFloat = 10
-
     /// The top of her head, up from the box's bottom edge (§4.2: neutral top is
     /// 112.3 of 384). The speech bubble's tail points here.
     static let headFromBottom: CGFloat = 384 - 112
@@ -84,16 +80,39 @@ enum Sprite {
     /// `--idle-anim`, so the two implementations stay described by one manifest.
     struct Idle {
         let cells: Int
+        /// Cells per row. A strip is one texture and the GPU stops at 16384px, so
+        /// past about 55 of them the cells have to wrap; absent, they are one row.
+        let cols: Int
         let anim: String
         let seconds: Double
         let fps: Double
+        /// The ping-pong timeline, for a clip that ends somewhere other than it
+        /// began: the gesture's first and last cell, the blink loop's, how many
+        /// blinks she rests for and how long she holds between them. `nil` play
+        /// means the plain one-pass idle every other character has.
+        let play: (Int, Int)?
+        let blink: (Int, Int)?
+        let blinks: Int
+        let hold: Double
+
+        var rows: Int { (cells + cols - 1) / cols }
 
         init?(_ json: [String: Any]?) {
             guard let json, let cells = json["cells"] as? Int, cells > 0 else { return nil }
+            func pair(_ key: String) -> (Int, Int)? {
+                guard let v = json[key] as? [Int], v.count == 2, v[0] <= v[1],
+                      v[0] >= 0, v[1] < cells else { return nil }
+                return (v[0], v[1])
+            }
             self.cells = cells
+            self.cols = json["cols"] as? Int ?? cells
             self.anim = json["anim"] as? String ?? "hermesIdle"
             self.seconds = json["seconds"] as? Double ?? 8
             self.fps = json["fps"] as? Double ?? 12
+            self.play = pair("play")
+            self.blink = pair("blink")
+            self.blinks = json["blinks"] as? Int ?? 1
+            self.hold = json["hold"] as? Double ?? 3
         }
     }
 
@@ -137,10 +156,29 @@ enum Sprite {
     // MARK: - Idle
 
     /// idle_strip.png is 296×444 cells — four of them, open · shut · glance-L ·
-    /// glance-R, unless the manifest says the strip is a different width.
+    /// glance-R, unless the manifest says the strip holds a different number, or
+    /// wraps them into rows. Reading order, left to right and then down, which is
+    /// the order the strip was written in.
+    ///
+    /// Rows count up from the bottom, unlike style.css's, because `contentsRect`
+    /// is in the layer's coordinate space and `SpriteWindow`'s host view is not
+    /// flipped: y=0 is the bottom of the artwork. Getting this backwards parks
+    /// her on the last row and looks, convincingly, like a frozen animation.
     private static func cell(_ i: Int) -> CGRect {
-        let n = CGFloat(idle?.cells ?? 4)
-        return CGRect(x: CGFloat(i) / n, y: 0, width: 1 / n, height: 1)
+        guard let idle else { return CGRect(x: CGFloat(i) / 4, y: 0, width: 0.25, height: 1) }
+        let cols = CGFloat(idle.cols), rows = CGFloat(idle.rows)
+        return CGRect(x: CGFloat(i % idle.cols) / cols,
+                      y: CGFloat(idle.rows - 1 - i / idle.cols) / rows,
+                      width: 1 / cols, height: 1 / rows)
+    }
+
+    /// The cell she sits still on: the eye-swap strip's open eyes, a ping-pong's
+    /// opening stance, or a frame clip's final settled pose — the same one
+    /// `idleAnimation` holds.
+    static var restRect: CGRect {
+        guard let idle, idle.anim != "hermesIdle" else { return cell(0) }
+        if let play = idle.play { return cell(play.0) }
+        return cell(idle.cells - 1)
     }
 
     /// The idle `@keyframes` from style.css, frame-for-frame. `hermesIdle` is
@@ -157,36 +195,80 @@ enum Sprite {
     static func idleAnimation() -> CAKeyframeAnimation {
         let a = CAKeyframeAnimation(keyPath: "contentsRect")
         a.calculationMode = .discrete
+        var duration = idle?.seconds ?? 8
         let cells: [Int]
         // Discrete mode wants one more keyTime than value: each pair brackets
         // the span that value is held for. These are the CSS percentages.
-        if let idle, idle.anim != "hermesIdle" {
-            // Cell 0 holds, then every remaining cell in order at the rate they
-            // were sampled at, ending on the last one exactly as the cycle wraps.
-            // A clip whose cells fill the whole cycle — `fps * seconds == cells`
-            // — has no hold left over and simply plays. Derived rather than
-            // listed: forty literal steps is not something anyone should keep in
-            // sync with style.css by hand.
+        if let idle, let play = idle.play {
+            // The ping-pong: out through the gesture, a few blinks at the far end
+            // of it, then the same frames backwards. `pingPong` is the shared
+            // expansion, and `timeline()` in tools_build_video_idle.py is the one
+            // style.css is printed from; test_idle_strip.py checks they match.
+            let steps = pingPong(idle, play)
+            duration = max(idle.seconds, steps.reduce(0) { $0 + $1.hold })
+            cells = steps.map(\.cell)
+            var t = 0.0
+            a.keyTimes = steps.map { step -> NSNumber in
+                let at = t
+                t += step.hold
+                return NSNumber(value: at / duration)
+            } + [1]
+        } else if let idle, idle.anim != "hermesIdle" {
+            // Every cell in order at the rate they were sampled at, then the
+            // last one holds for whatever is left of the cycle. These clips are
+            // cut from video that starts mid-motion and settles front-facing on
+            // its final frame, so the tail is the pose to rest on — holding cell
+            // 0 instead left her parked on a side glance for most of the cycle.
+            // A clip that fills the whole cycle — `fps * seconds == cells` — has
+            // no hold left over and simply plays. Derived rather than listed:
+            // forty literal steps is not something anyone should keep in sync
+            // with style.css by hand.
             let n = idle.cells
             cells = Array(0..<n)
             // A manifest whose cells do not fit the cycle (cells > fps*seconds)
-            // would put the first keyTimes below zero, and CAKeyframeAnimation
-            // needs them rising from 0 to 1. Falling back to an even spread
-            // plays the clip too slowly rather than not at all.
+            // would push the keyTimes past 1, and CAKeyframeAnimation needs them
+            // rising from 0 to 1. Falling back to an even spread plays the clip
+            // too slowly rather than not at all.
             let step = min(1 / (idle.fps * idle.seconds), 1 / Double(n))
-            var times: [Double] = [0]
-            for i in 1..<n { times.append(1 - step * Double(n - i)) }
-            times.append(1)
-            a.keyTimes = times.map { NSNumber(value: $0) }
+            a.keyTimes = ((0..<n).map { step * Double($0) } + [1])
+                .map { NSNumber(value: $0) }
         } else {
             cells = [0, 1, 0, 2, 1, 3, 0, 1, 0]
             a.keyTimes = [0, 0.325, 0.34, 0.525, 0.625, 0.64, 0.7375, 0.95, 0.965, 1.0]
         }
         a.values = cells.map { NSValue(rect: cell($0)) }
-        a.duration = idle?.seconds ?? 8
+        a.duration = duration
         a.repeatCount = .infinity
         a.isRemovedOnCompletion = false
         return a
+    }
+
+    /// The ping-pong idle's steps, as (cell, seconds held).
+    ///
+    /// The other idles are one pass through the strip, which is why they are
+    /// derived from `cells` and `fps` alone. This one is for a clip that ends
+    /// somewhere other than it began — vera folds her arms and stays folded — so
+    /// there is no wrap that is not a snap. She plays it out, holds at the far
+    /// end, blinks from a second short range out and back, and then plays the
+    /// whole gesture backwards to where she started. Every range is walked both
+    /// ways; that is what the wrap costs.
+    ///
+    /// Whatever is left of `seconds` is the opening stance held, which is what
+    /// makes the gesture occasional rather than constant — the same remainder the
+    /// one-pass idles spend on their last cell.
+    private static func pingPong(_ idle: Idle, _ play: (Int, Int)) -> [(cell: Int, hold: Double)] {
+        let frame = 1 / idle.fps
+        var steps = (play.0...play.1).map { (cell: $0, hold: frame) }
+        for _ in 0..<max(idle.blinks, 1) {
+            steps.append((cell: play.1, hold: idle.hold))
+            if let blink = idle.blink {
+                steps += (blink.0...blink.1).map { (cell: $0, hold: frame) }
+                steps += (blink.0..<blink.1).reversed().map { (cell: $0, hold: frame) }
+            }
+        }
+        steps += (play.0...play.1).reversed().map { (cell: $0, hold: frame) }
+        let motion = steps.reduce(0) { $0 + $1.hold }
+        return [(cell: play.0, hold: max(0, idle.seconds - motion))] + steps
     }
 
     // MARK: - Expression animations
@@ -213,8 +295,6 @@ enum Sprite {
         let duration: CFTimeInterval
         let timing: CAMediaTimingFunctionName
         let frames: [Frame]
-        /// Whether the shadow ellipse plays `shadowShrink` — the states that jump.
-        var jumps = false
         var filter: [CIFilter] = []
     }
 
@@ -226,7 +306,7 @@ enum Sprite {
             return Reaction(duration: 0.5, timing: .easeInEaseOut, frames: [
                 Frame(t: 0), Frame(t: 0.3, y: 20), Frame(t: 0.5),
                 Frame(t: 0.7, y: 12), Frame(t: 1),
-            ], jumps: true)
+            ])
 
         case "sad":  // bodyTremble + saturate(0.7) brightness(0.9)
             return Reaction(duration: 0.4, timing: .easeInEaseOut, frames: [
@@ -238,7 +318,7 @@ enum Sprite {
             return Reaction(duration: 0.5, timing: .easeOut, frames: [
                 Frame(t: 0), Frame(t: 0.15, y: 12, sx: 1.08, sy: 0.92),
                 Frame(t: 0.30), Frame(t: 1),
-            ], jumps: true)
+            ])
 
         case "annoyed":  // bodyShake + sepia/saturate/hue-rotate(-10deg)
             return Reaction(duration: 0.4, timing: .easeInEaseOut, frames: [
@@ -251,7 +331,7 @@ enum Sprite {
                 Frame(t: 0), Frame(t: 0.25, y: 32, sx: 1.03, sy: 1.03),
                 Frame(t: 0.5, sy: 0.97), Frame(t: 0.75, y: 24, sx: 1.03, sy: 1.03),
                 Frame(t: 1),
-            ], jumps: true)
+            ])
 
         case "blush":  // bodyWobble + sepia/saturate/hue-rotate(-15deg)
             return Reaction(duration: 0.3, timing: .easeInEaseOut, frames: [
@@ -280,26 +360,6 @@ enum Sprite {
             out.append(h)
         }
         return out
-    }
-
-    /// `@keyframes shadowShrink` — the ellipse pulls in while she is off the floor.
-    static func shadowAnimation(duration: CFTimeInterval,
-                                timing: CAMediaTimingFunctionName) -> CAAnimationGroup {
-        let scale = CAKeyframeAnimation(keyPath: "transform")
-        scale.values = [1.0, 0.5, 1.0, 0.6, 1.0].map {
-            NSValue(caTransform3D: CATransform3DMakeScale($0, $0, 1))
-        }
-        scale.keyTimes = [0, 0.25, 0.5, 0.75, 1]
-
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [1.0, 0.4, 1.0, 0.5, 1.0]
-        fade.keyTimes = [0, 0.25, 0.5, 0.75, 1]
-
-        let group = CAAnimationGroup()
-        group.animations = [scale, fade]
-        group.duration = duration
-        group.timingFunction = CAMediaTimingFunction(name: timing)
-        return group
     }
 
     /// Someone who asked for less motion gets a still sprite — the same call the

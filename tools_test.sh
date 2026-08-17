@@ -48,6 +48,7 @@ run "swift units" "swiftc -o build/voice_test \
 	Widget/Sources/Voicebox.swift \
 	Widget/Sources/Character.swift \
 	Widget/Sources/Sprite.swift \
+	Widget/Sources/LocalServer.swift \
 	Widget/Sources/Support.swift \
 	Widget/Sources/CharacterPipeline.swift \
 	Widget/Tests/main.swift && build/voice_test"

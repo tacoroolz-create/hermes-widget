@@ -6,7 +6,7 @@
   "_bind": "Optional. Maps a detected context to a character, checked in this order: backend:<name>, then profile:<name>. An explicit /character choice always wins over both.",
   "bind": {},
 
-  "_voice": "Optional, per character. The AVSpeechSynthesisVoice identifier she speaks with, or `voicebox:<profile>` for a Voicebox voice. It is a starting point, not a lock — picking a voice under the menu bar icon ▸ Voice overrides it and is remembered per character. Only voices macOS installs by default are named here; an identifier that is not installed falls back to the system voice rather than failing.",
+  "_voice": "Optional, per character. The AVSpeechSynthesisVoice identifier she speaks with, `voicebox:<profile>` for a Voicebox voice, or `kokoro:<voice>` for one on an OpenAI-shaped speech server (Endpoints\u2026 is where that server's address and launch command live). It is a starting point, not a lock — picking a voice under the menu bar icon ▸ Voice overrides it and is remembered per character. Only voices macOS installs by default are named here; an identifier that is not installed falls back to the system voice rather than failing.",
 
 
   "characters": {
@@ -18,11 +18,13 @@
     },
     "vera": {
       "label": "Vera",
-      "voice": "com.apple.eloquence.en-US.Shelley",
+      "voice": "kokoro:bf_isabella",
       "dir": "characters/vera",
       "portrait": "characters/vera/portrait.png",
-      "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted), `anim` the @keyframes in style.css that sequences them, `seconds` how long one cycle runs (8 if omitted) and `fps` the rate the cells were sampled at, which is the rate they play back at. Only needed for a strip whose cells are whole frames rather than one body with the eyes swapped — tools_build_char.py --sheet off a pose sheet, or tools_build_video_idle.py off a clip. Both print the block to paste.",
-      "idle": { "cells": 41, "anim": "framesIdle", "fps": 12, "seconds": 24 }
+      "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted), `cols` how many of them a row holds when the strip is a grid (all of them if omitted), `anim` the @keyframes in style.css that sequences them, `seconds` how long one cycle runs (8 if omitted) and `fps` the rate the cells were sampled at, which is the rate they play back at. Only needed for a strip whose cells are whole frames rather than one body with the eyes swapped — tools_build_char.py --sheet off a pose sheet, or tools_build_video_idle.py off a clip. Both print the block to paste.",
+      "_play": "Optional, and only with the four above. Turns the one-pass idle into a ping-pong, for a clip that ends somewhere other than it began: `play` is the first and last cell of the gesture, walked forwards and then backwards; `blink` a second short range walked the same way, `blinks` times, `hold` seconds apart, at the far end of the gesture; and whatever is left of `seconds` is her standing still at the opening pose. Cells are 0-based into the strip, and vera's strip starts at frame_0003, so cell 50 is frame_0053 and cells 51-57 are frames 54-60. Print the @keyframes for whatever these say with `python3 tools_build_video_idle.py --css vera`.",
+      "idle": { "cells": 58, "cols": 10, "anim": "veraFramesIdle", "fps": 12, "seconds": 240,
+                "play": [0, 50], "blink": [51, 57], "blinks": 3, "hold": 60 }
     },
     "pip": {
       "label": "Pip",

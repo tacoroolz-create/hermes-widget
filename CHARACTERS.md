@@ -6,8 +6,8 @@ backend. One character = one directory under `characters/`.
 ## Asset contract
 
 A character is not usable until all of these exist. A partial character visibly
-jumps off its own shadow — feet-alignment against `neutral` is what prevents it,
-and `tools_build_char.py` does it on every frame it writes.
+hops when an expression replaces the idle — feet-alignment against `neutral` is
+what prevents it, and `tools_build_char.py` does it on every frame it writes.
 
 | Asset | Size | Notes |
 |---|---|---|
@@ -87,7 +87,7 @@ Scripts live in the session scratchpad (`gen/`): `comfy.py` (driver), `prep.py`
   drags the lash line with it and tears the eye open. Dropping the darkest
   decile inside the eye box fixes it.
 - **Expression sprites barely need to differ.** The widget's bounce, jump and
-  shadow-shrink are CSS transforms. Only the face has to change.
+  recoil are CSS transforms. Only the face has to change.
 
 ## What building `pip` actually took
 

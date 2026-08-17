@@ -244,13 +244,14 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
             + "below is what decides where a sentence ends, so leave it on."
         ttsField.stringValue = voice.voiceboxURL
         ttsLabel.stringValue = voice.voiceboxURL.isEmpty
-            ? "macOS speaks her replies. For a Voicebox voice, paste that "
-            + "server's address, e.g. http://127.0.0.1:17493, then pick the "
-            + "profile under the menu bar icon ▸ Voice."
-            : (voice.voiceboxProfile == nil
-               ? "Reachable, but no Voicebox voice is chosen — pick one under "
+            ? "macOS speaks her replies. For another voice — Kokoro, Voicebox, "
+            + "anything speaking either shape — paste that server's address, "
+            + "e.g. http://127.0.0.1:8021, then pick the voice under the menu "
+            + "bar icon ▸ Voice. Endpoints… can start the server for you."
+            : (voice.voiceboxProfile == nil && voice.speechVoice == nil
+               ? "Reachable, but no voice from it is chosen — pick one under "
                + "the menu bar icon ▸ Voice, or her replies stay in the system voice."
-               : "Replies are generated there. The first one after Voicebox "
+               : "Replies are generated there. The first one after that server "
                + "starts can take a while: the model has to load.")
         delay.doubleValue = voice.endOfSpeechDelay
         delayLabel.stringValue =

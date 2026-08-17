@@ -176,6 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Internet radio playback (AVPlayer + radio-browser.info). Same ducking
     /// rules as media — pause on wake, resume when she finishes speaking.
     private let radio = RadioController()
+    /// Spotify search + playback. Holds its access token between queries, so
+    /// it outlives any one command.
+    private let spotify = SpotifyController()
     /// Last radio search results, so "next station" can cycle through them.
     /// Kept on the AppDelegate because RadioController is stateless across
     /// searches — the list is session state, not playback state.
@@ -183,6 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Index into `radioResults` for "next station". -1 means "not started".
     private var radioIndex = -1
     private var voiceSettings: VoiceSettingsController?
+    private var endpoints: EndpointsController?
     /// First-run wizard, and the settings pane it becomes afterwards. Kept
     /// around so reopening it does not lose what was typed.
     private var onboarding: OnboardingController?
@@ -210,6 +214,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         self.proxy = proxy
+
+        // A local model server is no use if it has to be started by hand every
+        // launch, and starting one for a backend that is not selected would be
+        // 3GB of resident nothing. Failure is silent on purpose: the setup pane
+        // is where you go to find out why, and a modal here would fire before
+        // the sprite has even drawn.
+        if Backend.saved == "direct", !DirectProvider.savedCommand.isEmpty {
+            try? LocalServer.start(LocalServer.model, DirectProvider.savedCommand)
+        }
 
         // Before the sprite exists: it draws its first frame in init, and doing
         // this afterwards would show the default character for one frame.
@@ -380,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         push?.stop()
         voice.stop()
         proxy?.stop()
+        LocalServer.stopAll()
     }
 
     // MARK: - Chat
@@ -478,6 +492,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         item.button?.toolTip = "Hermes"
 
+        // Three groups — how she looks, who answers, how she talks — plus the
+        // app's own housekeeping. Only the two toggles used every day stay at
+        // the top level.
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(withTitle: "Show Chat", action: #selector(menuToggleChat), keyEquivalent: "").tag = Tag.chat
@@ -490,17 +507,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             entry.representedObject = value
             sizes.addItem(entry)
         }
-        let sizeItem = NSMenuItem(title: "Sprite Size", action: nil, keyEquivalent: "")
-        sizeItem.submenu = sizes
-        sizeItem.tag = Tag.size
-        menu.addItem(sizeItem)
 
-        let characterItem = NSMenuItem(title: "Character", action: nil, keyEquivalent: "")
-        characterItem.submenu = characterMenu()
-        characterItem.tag = Tag.characters
-        menu.addItem(characterItem)
-        menu.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
-        menu.addItem(.separator())
+        let appearance = NSMenu()
+        appearance.addItem(submenu(sizes, titled: "Sprite Size", tag: Tag.size))
+        appearance.addItem(submenu(characterMenu(), titled: "Character", tag: Tag.characters))
+        appearance.addItem(withTitle: "Reset Position", action: #selector(menuResetPosition), keyEquivalent: "")
+        menu.addItem(submenu(appearance, titled: "Appearance"))
 
         let backends = NSMenu()
         for (title, value) in Backend.all {
@@ -508,62 +520,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             entry.representedObject = value
             backends.addItem(entry)
         }
-        let backendItem = NSMenuItem(title: "Backend", action: nil, keyEquivalent: "")
-        backendItem.submenu = backends
-        backendItem.tag = Tag.backends
-        menu.addItem(backendItem)
+
+        let agent = NSMenu()
+        agent.addItem(submenu(backends, titled: "Backend", tag: Tag.backends))
         // Populated on open: the roster comes from the proxy, which may not be
         // up yet when this menu is built.
-        let profileItem = NSMenuItem(title: "Profile", action: nil, keyEquivalent: "")
-        profileItem.submenu = NSMenu()
-        profileItem.tag = Tag.profiles
-        menu.addItem(profileItem)
-        menu.addItem(withTitle: "Working Folder…", action: #selector(menuSetFolder),
-                     keyEquivalent: "").tag = Tag.folder
-        menu.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
-                     keyEquivalent: "")
-        menu.addItem(.separator())
+        agent.addItem(submenu(NSMenu(), titled: "Profile", tag: Tag.profiles))
+        agent.addItem(withTitle: "Working Folder…", action: #selector(menuSetFolder),
+                      keyEquivalent: "").tag = Tag.folder
+        agent.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
+                      keyEquivalent: "")
+        agent.addItem(withTitle: "Spotify Keys…",
+                      action: #selector(menuSpotifyKeys), keyEquivalent: "")
+        menu.addItem(submenu(agent, titled: "Agent"))
 
-        menu.addItem(withTitle: "Voice Chat",
-                     action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
-        menu.addItem(withTitle: "Voice Settings…",
-                     action: #selector(menuVoiceSettings), keyEquivalent: "").tag = Tag.wake
-        menu.addItem(withTitle: "Voice Replies Only",
-                     action: #selector(menuToggleBackground), keyEquivalent: "").tag = Tag.background
-        menu.addItem(withTitle: "Add Reading File…",
-                     action: #selector(menuAddReadingFile), keyEquivalent: "").tag = Tag.reading
-        menu.addItem(withTitle: "Reading List…",
-                     action: #selector(menuReadingList), keyEquivalent: "").tag = Tag.readingList
-        let voiceItem = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
-        voiceItem.submenu = voiceMenu()
-        voiceItem.tag = Tag.voices
-        menu.addItem(voiceItem)
+        let voices = NSMenu()
+        voices.addItem(withTitle: "Voice Chat",
+                       action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
+        voices.addItem(withTitle: "Voice Replies Only",
+                       action: #selector(menuToggleBackground), keyEquivalent: "").tag = Tag.background
+        voices.addItem(withTitle: "Voice Settings…",
+                       action: #selector(menuVoiceSettings), keyEquivalent: "").tag = Tag.wake
+        voices.addItem(withTitle: "Endpoints…",
+                       action: #selector(menuEndpoints), keyEquivalent: "")
+        voices.addItem(.separator())
+        voices.addItem(submenu(voiceMenu(), titled: "Voice", tag: Tag.voices))
+        voices.addItem(submenu(deviceMenu(input: true, action: #selector(menuSetInput)),
+                               titled: "Microphone", tag: Tag.inputs))
+        voices.addItem(submenu(deviceMenu(input: false, action: #selector(menuSetOutput)),
+                               titled: "Speaker", tag: Tag.outputs))
+        voices.addItem(.separator())
+        voices.addItem(withTitle: "Add Reading File…",
+                       action: #selector(menuAddReadingFile), keyEquivalent: "").tag = Tag.reading
+        voices.addItem(withTitle: "Reading List…",
+                       action: #selector(menuReadingList), keyEquivalent: "").tag = Tag.readingList
+        menu.addItem(submenu(voices, titled: "Voice"))
 
-        let inputs = deviceMenu(input: true, action: #selector(menuSetInput))
-        let inputItem = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
-        inputItem.submenu = inputs
-        inputItem.tag = Tag.inputs
-        menu.addItem(inputItem)
-
-        let outputs = deviceMenu(input: false, action: #selector(menuSetOutput))
-        let outputItem = NSMenuItem(title: "Speaker", action: nil, keyEquivalent: "")
-        outputItem.submenu = outputs
-        outputItem.tag = Tag.outputs
-        menu.addItem(outputItem)
+        let app = NSMenu()
+        app.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
+        app.addItem(withTitle: "Restart Hermes", action: #selector(menuRestart), keyEquivalent: "r")
+        app.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
+        app.addItem(withTitle: "Launch at Login",
+                    action: #selector(menuToggleLogin), keyEquivalent: "").tag = Tag.login
+        app.addItem(withTitle: "Check for Updates…",
+                    action: #selector(menuCheckForUpdates), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
-        menu.addItem(withTitle: "Restart Hermes", action: #selector(menuRestart), keyEquivalent: "r")
-        menu.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
-        menu.addItem(withTitle: "Launch at Login",
-                     action: #selector(menuToggleLogin), keyEquivalent: "").tag = Tag.login
-        menu.addItem(withTitle: "Check for Updates…",
-                     action: #selector(menuCheckForUpdates), keyEquivalent: "")
-        menu.addItem(.separator())
+        menu.addItem(submenu(app, titled: "Hermes"))
         menu.addItem(withTitle: "Hermes Help", action: #selector(menuHelp), keyEquivalent: "?")
 
-        for entry in menu.items where entry.action != nil { entry.target = self }
-        for entry in sizes.items { entry.target = self }
-        for entry in backends.items { entry.target = self }
+        for entry in menu.deepItems where entry.action != nil { entry.target = self }
 
         // Quit is added after the retargeting loop on purpose: `terminate:` is
         // NSApplication's, and pointing it at this delegate — which does not
@@ -576,6 +581,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         sprite.contextMenu = menu  // right-clicking her gets the same menu
+    }
+
+    private func submenu(_ menu: NSMenu, titled title: String, tag: Int = 0) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = menu
+        item.tag = tag
+        return item
     }
 
     @objc private func menuToggleChat() { toggleChat() }
@@ -798,6 +810,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let name = media.currentTrack() ?? "Nothing"
             voice.speak(name == "Nothing" ? "Nothing is playing." : "This is \(name).",
                         force: true)
+        // --- Spotify ---
+        case .playSpotify(let query):
+            // Release the duck: the AppleScript play starts audio, and a
+            // pending auto-resume would toggle the media key on top of it and
+            // pause what she just started.
+            endDuck()
+            spotify.play(query) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let hit):
+                    self.voice.speak(hit.isPlaylist ? "Playing \(hit.name)."
+                                                    : "Playing \(hit.name) on Spotify.",
+                                     force: true)
+                case .failure(.noCredentials):
+                    self.voice.speak("Spotify isn't set up yet. Add your Spotify keys "
+                                     + "from the menu bar, under Spotify Keys.", force: true)
+                case .failure(.noMatch):
+                    self.voice.speak("I couldn't find \(query) on Spotify.", force: true)
+                case .failure(.network):
+                    self.voice.speak("Spotify didn't answer. Check the connection or the keys.",
+                                     force: true)
+                }
+            }
         // --- Web radio ---
         case .playRadio(let genre):
             // Empty genre: play from favorites, or tell the user to search.
@@ -818,13 +853,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             // Otherwise search radio-browser by tag, take the first result.
+            // No tag hits: try it as a station name instead ("plaza one" is a
+            // station, not a genre), and only then give up.
             radio.searchByTag(tag: genre) { [weak self] stations in
                 guard let self else { return }
-                guard !stations.isEmpty else {
-                    self.voice.speak("No stations found for \(genre).", force: true)
+                if !stations.isEmpty {
+                    self.playStations(stations, at: 0)
                     return
                 }
-                self.playStations(stations, at: 0)
+                self.radio.searchByName(name: genre) { [weak self] named in
+                    guard let self else { return }
+                    guard !named.isEmpty else {
+                        self.voice.speak("No stations found for \(genre).", force: true)
+                        return
+                    }
+                    self.playStations(named, at: 0)
+                }
             }
         case .stopRadio:
             radio.stop()
@@ -953,6 +997,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.showWindow(nil)
     }
 
+    @objc private func menuEndpoints() {
+        let panel = endpoints ?? EndpointsController(voice: voice) { [weak self] in
+            // Same push the setup pane makes: serve.py owns the live value once
+            // it is running, so a model changed here has to be told to it.
+            DirectProvider.push(proxy: self?.proxy)
+        }
+        endpoints = panel
+        panel.showWindow(nil)
+    }
+
     @objc private func menuVoiceSettings() {
         let panel = voiceSettings ?? VoiceSettingsController(voice: voice)
         voiceSettings = panel
@@ -1020,6 +1074,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         for entry in menu.items where entry.action != nil { entry.target = self }
         return menu
+    }
+
+    /// Enter the Spotify developer app's client ID and secret. One field for
+    /// the pair, because that is how the dashboard shows them and pasting one
+    /// line beats tabbing between two.
+    @objc private func menuSpotifyKeys() {
+        let alert = NSAlert()
+        alert.messageText = "Spotify Keys"
+        alert.informativeText = """
+            Spotify has no keyless search, so this needs a free developer app: \
+            developer.spotify.com/dashboard → Create app (any name, any redirect \
+            URI — it isn't used). Paste the Client ID and Client Secret below, \
+            separated by a colon.
+
+            This searches the public catalog. Your own saved playlists stay \
+            private to your account and won't appear.
+            """
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "clientID:clientSecret"
+        field.stringValue = Keychain.key(for: SpotifyController.keychainKind)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Keychain.setKey(field.stringValue, for: SpotifyController.keychainKind)
     }
 
     @objc private func menuAddCharacter() {
@@ -1173,6 +1254,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.representedObject = entry.identifier
             menu.addItem(item)
         }
+        // Whichever of the two shapes the address in Endpoints answers — both,
+        // if something on it answers both. The section only exists when there is
+        // a server behind it, so a stale address quietly lists nothing.
+        if !SpeechService.voices.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem(title: "Speech Server", action: nil, keyEquivalent: ""))
+            for entry in SpeechService.voices {
+                let item = NSMenuItem(title: entry.label, action: #selector(menuSetVoice),
+                                      keyEquivalent: "")
+                item.representedObject = Voice.kokoroPrefix + entry.id
+                menu.addItem(item)
+            }
+        }
         if !Voicebox.profiles.isEmpty {
             menu.addItem(.separator())
             menu.addItem(NSMenuItem(title: "Voicebox", action: nil, keyEquivalent: ""))
@@ -1290,11 +1384,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// The menu nests, but the state refreshed on open still lives under one flat
+// set of tags — so both the tag lookup and the retargeting walk it whole.
+extension NSMenu {
+    var deepItems: [NSMenuItem] { items.flatMap { [$0] + ($0.submenu?.deepItems ?? []) } }
+
+    func deepItem(withTag tag: Int) -> NSMenuItem? {
+        deepItems.first { $0.tag == tag }
+    }
+}
+
 // Menu titles and checkmarks are computed when the menu opens — they track
 // state that changes from three different places.
 extension AppDelegate: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if let item = menu.item(withTag: Tag.chat) {
+        if let item = menu.deepItem(withTag: Tag.chat) {
             item.title = (chat?.isShown ?? false) ? "Hide Chat" : "Show Chat"
             // Advertised only when it registered — another launcher may own
             // ⌥Space, and a menu promising a key that does nothing is worse
@@ -1302,16 +1406,16 @@ extension AppDelegate: NSMenuDelegate {
             item.keyEquivalent = hotkey == nil ? "" : " "
             item.keyEquivalentModifierMask = .option
         }
-        menu.item(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
+        menu.deepItem(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
         // The folder is the agent's blast radius; showing only its last
         // component keeps the menu narrow, and the full path is one /cwd away.
-        menu.item(withTag: Tag.folder)?.title = WorkingFolder.saved.isEmpty
+        menu.deepItem(withTag: Tag.folder)?.title = WorkingFolder.saved.isEmpty
             ? "Working Folder: Home…"
             : "Working Folder: \((WorkingFolder.saved as NSString).lastPathComponent)…"
-        menu.item(withTag: Tag.login)?.state =
+        menu.deepItem(withTag: Tag.login)?.state =
             SMAppService.mainApp.status == .enabled ? .on : .off
 
-        if let backends = menu.item(withTag: Tag.backends)?.submenu {
+        if let backends = menu.deepItem(withTag: Tag.backends)?.submenu {
             // Draw immediately from the last known value, then correct it once
             // the proxy answers — menuNeedsUpdate cannot wait on the network.
             let mark = { (live: String) in
@@ -1323,7 +1427,7 @@ extension AppDelegate: NSMenuDelegate {
             Backend.refreshLive(proxy: proxy) { mark($0) }
         }
 
-        if let profiles = menu.item(withTag: Tag.profiles)?.submenu {
+        if let profiles = menu.deepItem(withTag: Tag.profiles)?.submenu {
             // Rebuilt rather than ticked: a profile directory can appear or go
             // away between two openings of this menu.
             let draw = { (live: String, all: [String]) in
@@ -1340,34 +1444,38 @@ extension AppDelegate: NSMenuDelegate {
             Profile.refreshLive(proxy: proxy) { draw($0, $1) }
         }
 
-        menu.item(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
-        menu.item(withTag: Tag.background)?.state = voice.backgroundMode ? .on : .off
+        menu.deepItem(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
+        menu.deepItem(withTag: Tag.background)?.state = voice.backgroundMode ? .on : .off
         // Drawn from the profiles we already have, then again once Voicebox
         // answers — menuNeedsUpdate cannot wait on the network.
         //
         // Named for whoever is on screen, because the voice is hers and not the
         // app's: a bare "Voice" submenu made picking one look global, and the
         // next character switch then looked like a bug.
-        menu.item(withTag: Tag.voices)?.title =
+        menu.deepItem(withTag: Tag.voices)?.title =
             Character.current.map { "Voice (\($0.label))" } ?? "Voice"
-        menu.item(withTag: Tag.voices)?.submenu = voiceMenu()
+        menu.deepItem(withTag: Tag.voices)?.submenu = voiceMenu()
         Voicebox.refresh(voice.voiceboxURL) { [weak self] in
             guard let self else { return }
-            menu.item(withTag: Tag.voices)?.submenu = self.voiceMenu()
+            menu.deepItem(withTag: Tag.voices)?.submenu = self.voiceMenu()
+        }
+        SpeechService.refreshVoices(voice.voiceboxURL) { [weak self] in
+            guard let self else { return }
+            menu.deepItem(withTag: Tag.voices)?.submenu = self.voiceMenu()
         }
 
         // Rebuilt rather than ticked: headphones come and go.
-        menu.item(withTag: Tag.inputs)?.submenu =
+        menu.deepItem(withTag: Tag.inputs)?.submenu =
             deviceMenu(input: true, action: #selector(menuSetInput))
-        menu.item(withTag: Tag.outputs)?.submenu =
+        menu.deepItem(withTag: Tag.outputs)?.submenu =
             deviceMenu(input: false, action: #selector(menuSetOutput))
 
         // Rebuilt rather than ticked, unlike before: the roster itself changes
         // now that characters can be added and removed, and so do the export and
         // remove rows, which only exist for a character the user added.
-        menu.item(withTag: Tag.characters)?.submenu = characterMenu()
+        menu.deepItem(withTag: Tag.characters)?.submenu = characterMenu()
 
-        if let sizes = menu.item(withTag: Tag.size)?.submenu {
+        if let sizes = menu.deepItem(withTag: Tag.size)?.submenu {
             for entry in sizes.items {
                 let value = entry.representedObject as? Double ?? 0
                 entry.state = abs(value - Double(sprite?.scale ?? 0)) < 0.001 ? .on : .off

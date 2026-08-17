@@ -85,9 +85,11 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     override init() {
         super.init()
         synth.delegate = self
-        // The voice menu is built before anyone opens it, and the profiles it
-        // lists live in another app that may have gained one since last launch.
+        // The voice menu is built before anyone opens it, and the voices it
+        // lists live in another process that may have gained one since last
+        // launch. Which of the two shapes answers is what decides the sections.
         Voicebox.refresh(voiceboxURL)
+        SpeechService.refreshVoices(voiceboxURL)
         // The engine outlives every reply, and CoreAudio reconfiguring under it
         // — a speaker appearing, the system default changing, Bluetooth waking —
         // silently returns it to the default device. This is the only warning.
@@ -217,6 +219,10 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     }
 
     static let voiceboxPrefix = "voicebox:"
+    /// The other custom-voice prefix: a voice on an OpenAI-shaped speech server.
+    /// Named for the one everybody runs, the way `voicebox:` is — the wire shape
+    /// is `/v1/audio/speech` and anything speaking it will answer.
+    static let kokoroPrefix = "kokoro:"
 
     /// `voice.id.<character>`. The bare `voice.id` is the pre-roster key and is
     /// still read as a fallback, so an existing install keeps the voice it was
@@ -257,7 +263,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// default deliberately instead of a silently failed identifier lookup.
     static func appleVoice() -> AVSpeechSynthesisVoice? {
         let id = storedVoice()
-        guard !id.isEmpty, !id.hasPrefix(voiceboxPrefix) else { return nil }
+        guard !id.isEmpty, !id.hasPrefix(voiceboxPrefix), !id.hasPrefix(kokoroPrefix)
+        else { return nil }
         return AVSpeechSynthesisVoice(identifier: id)
     }
 
@@ -269,15 +276,55 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         return String(voiceIdentifier.dropFirst(Self.voiceboxPrefix.count))
     }
 
+    /// The chosen speech-server voice ("kokoro:bf_isabella"), or nil when she
+    /// speaks with Apple's synthesiser or with Voicebox. Same field, same
+    /// server address, different shape on the wire — which one is decided by
+    /// the prefix on the voice, because that is what the person picked.
+    var speechVoice: String? {
+        guard !voiceboxURL.isEmpty, voiceIdentifier.hasPrefix(Self.kokoroPrefix)
+        else { return nil }
+        return String(voiceIdentifier.dropFirst(Self.kokoroPrefix.count))
+    }
+
     /// Where speech is generated. Empty is `AVSpeechSynthesizer`; anything else
-    /// is the address of a Voicebox server — see `Voicebox`.
+    /// is the address of a voice server — Voicebox, or anything OpenAI-shaped
+    /// (Kokoro). See `Voicebox` and `SpeechService`.
     var voiceboxURL: String {
         get { UserDefaults.standard.string(forKey: "voice.tts") ?? "" }
         set {
             let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             UserDefaults.standard.set(clean, forKey: "voice.tts")
             Voicebox.refresh(clean)
+            SpeechService.refreshVoices(clean)
         }
+    }
+
+    /// Shell commands that start the two voice servers, so neither has to be
+    /// started by hand before she can talk or listen. Empty is the normal case:
+    /// Apple's own synthesiser and recogniser need nothing launched, and so does
+    /// a server someone prefers to run themselves.
+    var speakingCommand: String {
+        get { UserDefaults.standard.string(forKey: "voice.tts.command") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.tts.command") }
+    }
+
+    var listeningCommand: String {
+        get { UserDefaults.standard.string(forKey: "voice.stt.command") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.stt.command") }
+    }
+
+    /// Start whichever voice servers have a command and are not already up.
+    ///
+    /// Called when voice mode starts and again before every line she speaks: a
+    /// model server that has been killed, crashed, or was never started is the
+    /// difference between her voice and the system one, and noticing that at the
+    /// moment she needs it is cheap — `isRunning` is a field read, and the probe
+    /// only happens when we have no process of our own.
+    func ensureSpeechServers() {
+        LocalServer.ensure(LocalServer.speaking, command: speakingCommand,
+                           probe: SpeechService.endpoint(voiceboxURL, ""))
+        LocalServer.ensure(LocalServer.listening, command: listeningCommand,
+                           probe: SpeechService.endpoint(speechURL, ""))
     }
 
     /// Microphone. Empty means whatever the system default is.
@@ -327,6 +374,21 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         synth.stopSpeaking(at: .immediate)
         // didCancel may land later in this runloop turn; clear on the next one.
         DispatchQueue.main.async { [weak self] in self?.replacingUtterance = false }
+        ensureSpeechServers()
+        if let named = speechVoice {
+            // Same newest-reply-wins bookkeeping as the Voicebox path below: a
+            // CPU-only model reads a long reply in about the time it takes to
+            // say it, which is long enough for a second reply to arrive.
+            spoken += 1
+            let mine = spoken
+            SpeechService.speak(String(clean.prefix(1200)), to: voiceboxURL, voice: named) {
+                [weak self] audio in
+                guard let self, mine == self.spoken else { return }
+                guard let audio else { return self.speakWithApple(clean) }
+                self.play(audio)
+            }
+            return
+        }
         if let profile = voiceboxProfile {
             // Generation is slow enough that a second reply can start before the
             // first is spoken; only the newest one is still worth hearing.
@@ -580,6 +642,11 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     // MARK: - Listening
 
     private func start() {
+        // Whatever she listens and speaks with, up front: the transcription
+        // server is needed as soon as the microphone opens, and the voice one
+        // takes long enough to load that starting it at the first reply would
+        // spend that reply in the system voice.
+        ensureSpeechServers()
         // A speech service replaces the recogniser outright, so none of what
         // Apple's needs — a language pack, an on-device model — applies.
         if !speechURL.isEmpty {
@@ -792,8 +859,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         // Thinking gap: before any real words arrive, give the speaker time to
         // gather their thoughts. Once the command has content, switch to the
         // normal end-of-speech delay.
-        let inGap = wakeLanded && command.isEmpty && thinkingGap > 0
-        let delay = inGap ? max(thinkingGap, endOfSpeechDelay) : endOfSpeechDelay
+        // Nothing behind the wake word yet, so there is nothing this timer
+        // could usefully send: firing it restarts the task and throws away the
+        // sentence being spoken into it. Hold on well past any end-of-speech
+        // delay and let real words reset it.
+        // ponytail: 4s floor rather than waiting forever — a stray wake word
+        // has to un-duck the music eventually.
+        let inGap = wakeLanded && command.isEmpty
+        let delay = inGap ? max(thinkingGap, 4) : endOfSpeechDelay
         if !command.isEmpty { wakeLanded = false }
 
         // Explicit end phrases send at once — no waiting for the timer.
@@ -833,12 +906,15 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// command unchanged if no phrase matched. Word-boundary checked so
     /// "clover" is not "cl" + "over" and "recover" is not "rec" + "over".
     static func stripEndPhrase(_ command: String) -> String {
-        let lower = command.lowercased()
+        // The recogniser punctuates: "Play the radio, over." has to end the
+        // command just like "over" bare does.
+        let trailing = CharacterSet(charactersIn: " ,.!?;:")
+        let trimmed = String(command.reversed().drop { trailing.contains($0.unicodeScalars.first!) }.reversed())
+        let lower = trimmed.lowercased()
         for phrase in ["go ahead", "over"] {
             if lower == phrase || lower.hasSuffix(" " + phrase) {
-                let end = command.index(command.endIndex, offsetBy: -phrase.count)
-                return command[command.startIndex..<end]
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
+                return String(trimmed.dropLast(phrase.count))
+                    .trimmingCharacters(in: trailing)
             }
         }
         return command

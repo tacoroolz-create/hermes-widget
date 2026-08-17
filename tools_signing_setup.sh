@@ -33,8 +33,31 @@ if [ "${1:-}" = "--remove" ]; then
 	exit 0
 fi
 
+# Stop the login-password dialog on every codesign. -T at import time sets the
+# key's ACL, but macOS gates on the *partition list*, which import does not
+# touch — without this, every build prompts.
+#
+# No -k: that flag is the keychain password, and there is no honest value to put
+# there (an earlier `-k ""` silently failed on every keychain that has one, which
+# is all of them, and `|| true` hid it). Omitting it makes `security` ask once,
+# in its own dialog, which is where a password belongs.
+allow_codesign() {
+	echo "==> allowing codesign to use the key without prompting"
+	if ! security set-key-partition-list -S apple-tool:,apple:,codesign: \
+			-s -l "$NAME" "$KEYCHAIN" >/dev/null 2>&1; then
+		echo "!! could not set the partition list — every build will ask for your" >&2
+		echo "   login password. Run this by hand:" >&2
+		echo "   security set-key-partition-list -S apple-tool:,apple:,codesign: \\" >&2
+		echo "       -s -l \"$NAME\" \"$KEYCHAIN\"" >&2
+		return 1
+	fi
+}
+
+# An identity from before this fix has the wrong partition list, so the repair
+# runs here too — that is the whole reason to re-run the script.
 if security find-identity -v -p codesigning "$KEYCHAIN" | grep -qF "$NAME"; then
-	echo "\"$NAME\" already exists — nothing to do."
+	echo "\"$NAME\" already exists."
+	allow_codesign
 	exit 0
 fi
 
@@ -78,9 +101,7 @@ security import "$TMP/id.p12" -k "$KEYCHAIN" -P "$PASS" \
 echo "==> trusting it for code signing"
 security add-trusted-cert -p codeSign -k "$KEYCHAIN" "$TMP/cert.pem" >/dev/null 2>&1 || true
 
-# Stop the "do you want to allow access" dialog on the first sign of each build.
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
-	-k "" "$KEYCHAIN" >/dev/null 2>&1 || true
+allow_codesign || true
 
 if security find-identity -v -p codesigning "$KEYCHAIN" | grep -qF "$NAME"; then
 	echo

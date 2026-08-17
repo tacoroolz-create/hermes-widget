@@ -30,8 +30,21 @@ It writes the strip, then prints the `idle` block for characters.json and the
 
     --range i,j[,step]  use these frames instead of searching for the loop
     --cells n           most cells the strip may hold (default 40)
+    --cols n            lay the strip out as a grid this many cells wide
+    --alpha             the frames are cut out already; do not chroma key them
     --seconds n         how long one cycle runs (default 8)
     --fps n             rate the cells play at (default: fill the whole cycle)
+
+`--cols` exists because a strip is one texture and a wide enough one stops
+uploading — the GPU's limit is 16384px, which 296px cells reach at 55 of them.
+Past that the cells wrap into rows, and both renderers address them by row and
+column instead of by column alone.
+
+    python3 tools_build_video_idle.py --css vera
+
+prints the `@keyframes` for a character already in characters.json, so a
+timeline can be retuned there — the numbers are the manifest's, not this
+script's — without rebuilding the strip.
 
 `--seconds` longer than the movement takes is what makes an idle *occasional*:
 cell 0 holds for the remainder, so `--seconds 180 --fps 6` is a gesture every
@@ -39,6 +52,7 @@ three minutes rather than one that never stops. Give `--fps` the rate the cells
 were sampled at and the movement plays at the speed it was rendered.
 """
 
+import json
 import statistics
 import sys
 from pathlib import Path
@@ -108,14 +122,74 @@ def flag(args: list[str], name: str, default=None):
     return args[args.index(name) + 1] if name in args else default
 
 
+def timeline(idle: dict) -> list[tuple[float, int]]:
+    """A ping-pong idle manifest expanded to its (percent, cell) steps.
+
+    The other idles are one pass through the strip, which both renderers derive
+    from `cells` and `fps` alone. This one is not: she plays a gesture out, holds
+    at the far end of it, blinks a few times from a second short range — out and
+    back, so the blink ends where it started — and then plays the whole gesture
+    backwards to where she began. A clip that does not end where it started
+    cannot loop any other way; every range here is walked in both directions,
+    which is what makes the wrap a return rather than a snap.
+
+    Five numbers describe that; expanded it is a couple of hundred steps, which
+    is why this exists in one place and Sprite.swift's copy is derived the same
+    way rather than listed. Whatever is left of `seconds` after the motion is her
+    standing still at the opening pose — the same remainder that makes every
+    other idle in this repo occasional rather than constant.
+    """
+    fps = idle.get("fps", 12)
+    first, last = idle["play"]
+    shut, open_ = idle["blink"]
+    frame = 1 / fps
+    steps = [(c, frame) for c in range(first, last + 1)]
+    for _ in range(idle.get("blinks", 1)):
+        steps.append((last, idle.get("hold", 3)))
+        steps += [(c, frame) for c in range(shut, open_ + 1)]
+        steps += [(c, frame) for c in range(open_ - 1, shut - 1, -1)]
+    steps += [(c, frame) for c in range(last, first - 1, -1)]
+    motion = sum(d for _, d in steps)
+    # A cycle shorter than the motion would run the keyframes past 100%, which
+    # Core Animation rejects outright; the manifest is the thing to fix, but
+    # playing at its own speed beats not playing.
+    seconds = max(idle.get("seconds", 8), motion)
+    out, t = [], 0.0
+    for c, d in [(first, seconds - motion)] + steps:
+        out.append((round(100 * t / seconds, 4), c))
+        t += d
+    return out
+
+
+def keyframes(name: str, steps: list[tuple[float, int]], cols: int) -> None:
+    """The steps as a style.css block. Offsets are exact cell multiples of the
+    256x384 box for the reason the block above `hermesIdle` gives."""
+    print(f"style.css:\n@keyframes {name} {{")
+    for at, c in steps:
+        x, y = c % cols * 256, c // cols * 384
+        print(f"  {f'{at:g}%':<9} {{ background-position: "
+              f"{-x if x else 0}px {-y if y else 0}px; }}")
+    print("}")
+
+
 def main() -> None:
     argv = sys.argv[1:]
+    if name := flag(argv, "--css"):
+        chars = json.loads((ROOT / "characters.json").read_text())["characters"]
+        idle = chars.get(name, {}).get("idle")
+        if not idle or "play" not in idle:
+            raise SystemExit(f"{name} has no ping-pong idle in characters.json")
+        keyframes(idle["anim"], timeline(idle), idle.get("cols", idle["cells"]))
+        return
+
     rng = flag(argv, "--range")
     cap = int(flag(argv, "--cells", 40))
+    cols = int(flag(argv, "--cols", 0))
     seconds = float(flag(argv, "--seconds", 8))
     rate = float(flag(argv, "--fps", 0))
+    precut = "--alpha" in argv
     args = [a for a in argv if not a.startswith("--")
-            and a not in {v for f in ("--range", "--cells", "--seconds", "--fps")
+            and a not in {v for f in ("--range", "--cells", "--cols", "--seconds", "--fps")
                           if (v := flag(argv, f)) is not None}]
     if len(args) != 2 or cap < 2 or seconds <= 0 or rate < 0:
         raise SystemExit(__doc__)
@@ -152,7 +226,10 @@ def main() -> None:
     print(f"  every {step} of them -> {len(pick)} cells at {fps:g}fps, "
           f"{len(pick) / fps:.1f}s of movement in a {seconds:g}s cycle")
 
-    frames = [key(Image.open(p)) for p in pick]
+    # Frames that arrive cut out already carry no backdrop to key, and keying
+    # them anyway reads their transparent black as character and returns a
+    # rectangle.
+    frames = [Image.open(p).convert("RGBA") if precut else key(Image.open(p)) for p in pick]
     solid = [f.getchannel("A").point(lambda v: 255 if v >= SOLID else 0) for f in frames]
     for p, a in zip(pick, solid):
         # A clip that opens on its still — the image the model was given, on
@@ -187,12 +264,16 @@ def main() -> None:
           f"offset ({dx:+d},{dy:+d}); head {statistics.median(m[0] for m in metrics) * scale:.0f}px "
           f"against its {ref_hw * fit:.0f}")
 
-    strip = Image.new("RGBA", (CELL[0] * len(frames), CELL[1]), (0, 0, 0, 0))
+    across = cols or len(frames)
+    down = -(-len(frames) // across)
+    strip = Image.new("RGBA", (CELL[0] * across, CELL[1] * down), (0, 0, 0, 0))
     for n, f in enumerate(frames):
         c = f.resize((round(f.width * scale), round(f.height * scale)), Image.LANCZOS)
-        strip.paste(c, (n * CELL[0] + dx, dy), c)
+        strip.paste(c, (n % across * CELL[0] + dx, n // across * CELL[1] + dy), c)
+    if max(strip.size) > 16384:
+        print(f"  ! {strip.size} is past the 16384px a texture may be — pass --cols")
     save(strip, out / "idle_strip.png")
-    print(f"  idle_strip.png {strip.size} — {len(frames)} cells")
+    print(f"  idle_strip.png {strip.size} — {len(frames)} cells, {across}x{down}")
 
     # style.css and Sprite.swift each spell this timeline out again; printing both
     # is what keeps the three copies test_idle_strip.py checks from drifting.
@@ -200,14 +281,18 @@ def main() -> None:
     # the cycle — the sequence Sprite.swift derives, written the way CSS wants it.
     anim = ("hermes" if out.name == "body_sprites" else out.name) + "FramesIdle"
     n = len(frames)
+    grid = f'"cols": {across}, ' if cols else ""
     print(f"\ncharacters.json:\n"
-          f'      "idle": {{ "cells": {n}, "anim": "{anim}", '
+          f'      "idle": {{ "cells": {n}, {grid}"anim": "{anim}", '
           f'"fps": {fps:g}, "seconds": {seconds:g} }}\n')
+    # A ping-pong timeline is added to that block by hand and printed by --css;
+    # this is the plain one-pass idle, whose steps both renderers derive.
     print(f"style.css:\n@keyframes {anim} {{")
     for k in range(n):
         at = 0 if k == 0 else round(100 - 100 * (n - k) / (fps * seconds), 4)
-        print(f"  {f'{at:g}%':<9} {{ background-position-x: "
-              f"{'0' if k == 0 else f'-{k * 256}'}px; }}")
+        x, y = k % across * 256, k // across * 384
+        print(f"  {f'{at:g}%':<9} {{ background-position: "
+              f"{-x if x else 0}px {-y if y else 0}px; }}")
     print("}")
 
 

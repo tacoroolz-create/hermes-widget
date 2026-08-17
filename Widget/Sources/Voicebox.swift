@@ -110,17 +110,9 @@ enum Voicebox {
         return nil
     }
 
-    /// The address is typed by hand, so it arrives with or without a scheme and
-    /// with or without a trailing slash — "127.0.0.1:17493" is what someone
-    /// reads off the Voicebox window.
+    /// Both custom voice servers take an address typed by hand into the same
+    /// field, so they normalise it the same way — see `SpeechService.endpoint`.
     static func endpoint(_ base: String, _ path: String) -> URL? {
-        var text = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if !text.contains("://") { text = "http://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
-        guard let url = URL(string: text + "/" + path),
-              url.scheme?.hasPrefix("http") == true, url.host != nil
-        else { return nil }
-        return url
+        SpeechService.endpoint(base, path)
     }
 }

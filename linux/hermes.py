@@ -42,10 +42,6 @@ from gi.repository import Gtk, Gdk, GLib
 # #body-sprite).  Everything is expressed in this box then multiplied by scale.
 DESIGN_W, DESIGN_H = 256, 384
 
-# Her boots, measured up from the box's bottom edge (§4.2: neutral's alpha
-# bbox bottom is 374.1 of 384).  The shadow ellipse sits here, not at 0.
-FEET_FROM_BOTTOM = 10
-
 # The top of her head, up from the box's bottom edge (§4.2: neutral top is
 # 112.3 of 384).  The speech bubble's tail points here.
 HEAD_FROM_BOTTOM = 384 - 112  # 272
@@ -138,16 +134,18 @@ def _char_dir(manifest, char_name):
     return os.path.join(_APP_DIR, d)
 
 def _char_idle(manifest, char_name):
-    """Return (cells, anim, seconds, fps) for the character's idle strip."""
+    """Return the character's `idle` manifest block, defaults filled in."""
     chars = manifest.get("characters", {})
     info  = chars.get(char_name, {})
-    idle  = info.get("idle", {})
-    return (
-        int(idle.get("cells", 4)),
-        idle.get("anim", "hermesIdle"),
-        float(idle.get("seconds", 8)),
-        float(idle.get("fps", 12)),
-    )
+    idle  = dict(info.get("idle", {}))
+    idle.setdefault("cells", 4)
+    idle.setdefault("anim", "hermesIdle")
+    idle.setdefault("seconds", 8.0)
+    idle.setdefault("fps", 12.0)
+    # A strip too wide to be one texture wraps into rows; without `cols` they
+    # are all one row, which is every character but vera.
+    idle.setdefault("cols", idle["cells"])
+    return idle
 
 def _char_glow(manifest, char_name):
     """Return (x, y, size, (r,g,b)) or None."""
@@ -211,14 +209,44 @@ class IdleTimeline:
     """Computes which idle cell to show at a given elapsed time.
 
     For the default 4-cell hermesIdle: a fixed sequence of cells at fixed
-    fractions over `seconds`.  For any other strip: cells 0..N-1 played in
-    order at `fps`, cycle length `seconds`.
+    fractions over `seconds`.  For a strip with `play`: the ping-pong —
+    tools_build_video_idle.timeline(), which Sprite.swift also mirrors.  For any
+    other strip: cells 0..N-1 played in order at `fps`, cycle length `seconds`.
     """
 
-    def __init__(self, cells, anim, seconds, fps):
+    def __init__(self, idle):
+        cells        = int(idle["cells"])
+        anim         = idle["anim"]
+        seconds      = float(idle["seconds"])
+        fps          = float(idle["fps"])
         self.seconds = seconds
         self.fps     = fps
-        if anim == "hermesIdle" and cells == 4:
+        self.cols    = int(idle["cols"])
+        self.rows    = -(-cells // self.cols)
+        if "play" in idle:
+            # She plays the gesture out, holds at the far end blinking from a
+            # second short range — every range walked both ways — and plays it
+            # backwards.  A clip that does not end where it began cannot loop
+            # any other way.
+            frame = 1.0 / fps
+            first, last = idle["play"]
+            shut, open_ = idle["blink"]
+            steps = [(c, frame) for c in range(first, last + 1)]
+            for _ in range(int(idle.get("blinks", 1))):
+                steps.append((last, float(idle.get("hold", 3))))
+                steps += [(c, frame) for c in range(shut, open_ + 1)]
+                steps += [(c, frame) for c in range(open_ - 1, shut - 1, -1)]
+            steps += [(c, frame) for c in range(last, first - 1, -1)]
+            motion = sum(d for _, d in steps)
+            self.seconds = seconds = max(seconds, motion)
+            steps = [(first, seconds - motion)] + steps
+            self.n_cells = cells
+            self.seq     = [c for c, _ in steps]
+            self.fracs   = [0.0]
+            for _, d in steps:
+                self.fracs.append(self.fracs[-1] + d / seconds)
+            self.fracs[-1] = 1.0
+        elif anim == "hermesIdle" and cells == 4:
             self.seq     = IDLE_4_CELLS
             self.fracs   = IDLE_4_FRACS
             self.n_cells = 4
@@ -264,7 +292,6 @@ REACTIONS = {
             (0.7, 0, 12,  1,    1),
             (1,   0,  0,  1,    1),
         ],
-        "jumps": True,
     },
     "sad": {     # bodyTremble
         "duration": 0.4,
@@ -274,7 +301,6 @@ REACTIONS = {
             (0.75, 0, -3, 1, 1, -0.5),
             (1,    0, -2, 1, 1,  0),
         ],
-        "jumps": False,
     },
     "surprised": {  # bodyRecoil
         "duration": 0.5,
@@ -284,7 +310,6 @@ REACTIONS = {
             (0.30, 0,  0, 1,    1),
             (1,    0,  0, 1,    1),
         ],
-        "jumps": True,
     },
     "annoyed": {  # bodyShake
         "duration": 0.4,
@@ -296,7 +321,6 @@ REACTIONS = {
             (0.8,  2, 0, 1, 1, -1),
             (1,    0, 0, 1, 1,  0),
         ],
-        "jumps": False,
     },
     "excited": {  # bodyJump
         "duration": 0.45,
@@ -307,7 +331,6 @@ REACTIONS = {
             (0.75, 0, 24, 1.03, 1.03),
             (1,    0,  0, 1,    1),
         ],
-        "jumps": True,
     },
     "blush": {  # bodyWobble
         "duration": 0.3,
@@ -317,7 +340,6 @@ REACTIONS = {
             (0.75, 0, 1, 0.97, 0.97, -1.5),
             (1,    0, 0, 1,    1,    0),
         ],
-        "jumps": False,
     },
 }
 
@@ -382,7 +404,6 @@ class SpriteWindow:
         self._react_active  = False
         self._react_dur     = 0.0
         self._react_frames  = None
-        self._react_jumps   = False
 
         # Drag state
         self._drag_start    = None  # (root_x, root_y, win_x, win_y)
@@ -512,7 +533,6 @@ class SpriteWindow:
             self._react_start   = time.monotonic()
             self._react_dur     = r["duration"]
             self._react_frames  = r["frames"]
-            self._react_jumps   = r["jumps"]
         else:
             self._react_active = False
 
@@ -525,9 +545,9 @@ class SpriteWindow:
     def use_character(self, char_name):
         """Switch to a different character's artwork."""
         d       = _char_dir(self.manifest, char_name)
-        cells, anim, secs, fps = _char_idle(self.manifest, char_name)
-        self.art  = SpriteArt(d, cells)
-        self.idle = IdleTimeline(cells, anim, secs, fps)
+        conf      = _char_idle(self.manifest, char_name)
+        self.art  = SpriteArt(d, conf["cells"])
+        self.idle = IdleTimeline(conf)
         self.glow = _char_glow(self.manifest, char_name)
         self.refresh()
 
@@ -563,8 +583,6 @@ class SpriteWindow:
 
         # ── Reaction transform ────────────────────────────────────────────────
         rx, ry, rsx, rsy, rdeg = 0, 0, 1, 1, 0
-        shadow_scale = 1.0
-        shadow_alpha = 1.0
         if self._react_active and self._react_frames:
             elapsed = now - self._react_start
             if elapsed >= self._react_dur:
@@ -573,33 +591,6 @@ class SpriteWindow:
                 t = elapsed / self._react_dur
                 rx, ry, rsx, rsy, rdeg = _reaction_transform(
                     self._react_frames, t, scale)
-                if self._react_jumps:
-                    # shadowShrink: scale [1,0.5,1,0.6,1] alpha [1,0.4,1,0.5,1]
-                    sw = [1.0, 0.5, 1.0, 0.6, 1.0]
-                    sa = [1.0, 0.4, 1.0, 0.5, 1.0]
-                    idx = min(int(t * 4), 3)
-                    u   = t * 4 - idx
-                    shadow_scale = sw[idx] + (sw[idx+1] - sw[idx]) * u
-                    shadow_alpha = sa[idx] + (sa[idx+1] - sa[idx]) * u
-
-        # ── Shadow ellipse ────────────────────────────────────────────────────
-        # #body-shadow: radial-gradient(ellipse, rgba(0,0,0,0.5) 0%, transparent 70%)
-        # In the Swift this is a 160×12 ellipse at feetFromBottom-6.
-        sw = 160 * scale * shadow_scale
-        sh = 12  * scale * shadow_scale
-        sx = w / 2 - sw / 2
-        sy = h - (FEET_FROM_BOTTOM * scale) - 6 * scale - sh / 2 + sh / 2
-        # Draw a radial-gradient ellipse via cairo radial pattern.
-        cr.save()
-        cr.translate(sx + sw / 2, sy + sh / 2)
-        cr.scale(sw / 2, sh / 2)
-        pat = cairo.RadialGradient(0, 0, 0, 0, 0, 1)
-        pat.add_color_stop_rgba(0, 0, 0, 0, 0.5 * shadow_alpha)
-        pat.add_color_stop_rgba(0.7, 0, 0, 0, 0)
-        cr.set_source(pat)
-        cr.arc(0, 0, 1, 0, 2 * math.pi)
-        cr.fill()
-        cr.restore()
 
         # ── Body sprite ───────────────────────────────────────────────────────
         surf, n_cells = self.art.expression_surface(self.expression)
@@ -607,24 +598,31 @@ class SpriteWindow:
             sw_px = surf.get_width()
             sh_px = surf.get_height()
 
-            # Source rectangle: for the idle strip, cell i is x=[i/N, (i+1)/N].
-            # For single images, the whole surface.
+            # Source rectangle: the idle strip's cell i, in reading order across
+            # `cols` and down `rows` — one row for every character but the one
+            # whose strip was too wide to be a single texture.  For single
+            # images, the whole surface.
+            src_y = 0
+            src_h = sh_px
             if n_cells > 1 and self.expression == "neutral":
-                cell = self.idle.cell_at(now - self._anim_start)
-                src_w = sw_px / n_cells
-                src_x = cell * src_w
+                cell  = self.idle.cell_at(now - self._anim_start)
+                cols  = self.idle.cols
+                src_w = sw_px / cols
+                src_h = sh_px / self.idle.rows
+                src_x = (cell % cols) * src_w
+                src_y = (cell // cols) * src_h
             else:
                 src_x = 0
                 src_w = sw_px
 
             # Destination: the design box scaled, with resizeAspect (contain).
-            # The PNG is 1024×1853 (or 11840×444 for idle), aspect ratio is
-            # close to 256:384 (2:3).  We scale to fit within the window.
+            # One cell is 296×444, the same 2:3 as the design box, so a cell
+            # and a whole-frame PNG both scale to fit the window the same way.
             box_w = DESIGN_W * scale
             box_h = DESIGN_H * scale
             # resizeAspect: scale to fit, centered horizontally, anchored at
             # bottom (transform-origin: center bottom in CSS).
-            src_aspect = src_w / sh_px
+            src_aspect = src_w / src_h
             box_aspect = box_w / box_h
             if src_aspect > box_aspect:
                 # Source is wider → fit width
@@ -654,8 +652,8 @@ class SpriteWindow:
             pattern.set_filter(cairo.FILTER_NEAREST)
             pattern.set_matrix(cairo.Matrix(
                 draw_w / src_w, 0,
-                0, draw_h / sh_px,
-                -src_x * draw_w / src_w, 0))
+                0, draw_h / src_h,
+                -src_x * draw_w / src_w, -src_y * draw_h / src_h))
             cr.paint()
             cr.restore()
 
@@ -1653,9 +1651,9 @@ class HermesApp:
         self._status_icon = None
 
         # Build the sprite.
-        cells, anim, secs, fps = _char_idle(self.manifest, self.char_name)
-        art   = SpriteArt(_char_dir(self.manifest, self.char_name), cells)
-        idle  = IdleTimeline(cells, anim, secs, fps)
+        conf  = _char_idle(self.manifest, self.char_name)
+        art   = SpriteArt(_char_dir(self.manifest, self.char_name), conf["cells"])
+        idle  = IdleTimeline(conf)
         glow  = _char_glow(self.manifest, self.char_name)
         self.sprite = SpriteWindow(self.config, self.manifest, art, idle, glow)
 

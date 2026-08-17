@@ -108,6 +108,56 @@ final class RadioController {
         get(url, completion: completion)
     }
 
+    /// Search stations by name. The fallback when a tag search finds nothing —
+    /// "play plaza one radio" isn't a genre, it's a station called Plaza One.
+    /// radio-browser matches names as a substring, so the spoken phrase works
+    /// as-is.
+    /// Two passes. The plain phrase first — "plaza one" already matches
+    /// "Plaza One 128k MP3". When that finds nothing the spoken name and the
+    /// listed one differ in punctuation or filler ("plaza one" vs "plaza.one"),
+    /// so retry on the phrase's most distinctive word and rank what comes back
+    /// by normalized name. Longest word, not first: "radio paradise" has to
+    /// query "paradise", since "radio" alone returns the whole directory.
+    func searchByName(name: String, completion: @escaping ([Station]) -> Void) {
+        fetchByName(name, limit: 10) { [weak self] direct in
+            guard let self else { return completion(direct) }
+            if !direct.isEmpty { return completion(direct) }
+            let words: [String] = name.components(separatedBy: " ").filter { !$0.isEmpty }
+            let token: String = words.max(by: { $0.count < $1.count }) ?? name
+            guard Self.normalize(token) != Self.normalize(name) else { return completion([]) }
+            // Wider limit: ranking needs candidates to choose between.
+            self.fetchByName(token, limit: 40) { wide in
+                completion(Self.ranked(wide, matching: name))
+            }
+        }
+    }
+
+    private func fetchByName(_ name: String, limit: Int, completion: @escaping ([Station]) -> Void) {
+        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        guard let url = URL(string: "\(Self.api)/stations/byname/\(enc)?limit=\(limit)&order=clickcount&reverse=true")
+        else { return completion([]) }
+        get(url, completion: completion)
+    }
+
+    /// Lowercase, letters and digits only. Collapses the spoken/written gap:
+    /// "plaza one", "Plaza.One" and "PLAZA-ONE" all become "plazaone".
+    static func normalize(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    /// Keep only stations whose normalized name relates to the target, exact
+    /// matches first, then names that merely contain it ("Plaza One 128k MP3"
+    /// contains "plazaone"). Results already arrive popularity-sorted, so
+    /// within a tier that order is left alone. Nothing related means an empty
+    /// list — a wrong station is worse than "no stations found".
+    static func ranked(_ stations: [Station], matching target: String) -> [Station] {
+        let t = normalize(target)
+        guard !t.isEmpty else { return [] }
+        let exact = stations.filter { normalize($0.name) == t }
+        let partial = stations.filter { normalize($0.name) != t && normalize($0.name).contains(t) }
+        return exact + partial
+    }
+
     /// Parse the radio-browser JSON array into `Station`s. Uses
     /// `url_resolved` when present — some entries redirect, and the resolved
     /// URL is the one AVPlayer can actually open.
@@ -175,19 +225,20 @@ final class RadioController {
         }
     }
 
-    /// Fuzzy-match a saved favorite by name. Case-insensitive substring in
-    /// either direction, so "jazz" finds "Jazz24" and "Jazz24" finds "jazz".
+    /// Fuzzy-match a saved favorite by name. Substring in either direction on
+    /// the normalized form, so "jazz" finds "Jazz24", "Jazz24" finds "jazz",
+    /// and spoken "plaza one" finds a saved "plaza.one".
     func favoriteNamed(_ name: String) -> URL? {
-        let target = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = Self.normalize(name)
         guard !target.isEmpty else { return nil }
         let favs = favorites()
         // Exact first.
-        if let exact = favs.first(where: { $0.name.lowercased() == target }) {
+        if let exact = favs.first(where: { Self.normalize($0.name) == target }) {
             return exact.url
         }
         // Then either contains the other.
         return favs.first(where: {
-            $0.name.lowercased().contains(target) || target.contains($0.name.lowercased())
+            Self.normalize($0.name).contains(target) || target.contains(Self.normalize($0.name))
         })?.url
     }
 }

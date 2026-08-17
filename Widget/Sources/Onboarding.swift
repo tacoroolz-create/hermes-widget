@@ -45,6 +45,8 @@ final class OnboardingController: NSWindowController {
     private let keyField = NSSecureTextField()
     private let modelField = NSComboBox()
     private let modelStatus = NSTextField(labelWithString: "")
+    private let commandField = NSTextField()
+    private let launchButton = NSButton()
     private var chosenBackend = Backend.saved
 
     init(proxy: ProxyProcess?, voice: Voice,
@@ -310,10 +312,20 @@ final class OnboardingController: NSWindowController {
         modelStatus.font = .systemFont(ofSize: 11)
         modelStatus.textColor = .secondaryLabelColor
 
+        commandField.placeholderString = "llama-server -hf … --port 8080"
+        commandField.stringValue = DirectProvider.savedCommand
+        commandField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        launchButton.title = "Start"
+        launchButton.bezelStyle = .rounded
+        launchButton.target = self
+        launchButton.action = #selector(launchServer)
+
         stack.addArrangedSubview(row("Provider", kindPopup))
         stack.addArrangedSubview(row("Address", baseField))
         stack.addArrangedSubview(row("API key", keyField))
         stack.addArrangedSubview(row("Model", modelField))
+        stack.addArrangedSubview(row("Server", commandField))
+        stack.addArrangedSubview(row("", launchButton))
         stack.addArrangedSubview(modelStatus)
 
         let getKey = NSButton(title: "Get an API key…", target: self, action: #selector(openKeyPage))
@@ -326,7 +338,7 @@ final class OnboardingController: NSWindowController {
         test.bezelStyle = .rounded
         stack.addArrangedSubview(test)
 
-        for field in [baseField, keyField] {
+        for field in [baseField, keyField, commandField] {
             field.translatesAutoresizingMaskIntoConstraints = false
             field.widthAnchor.constraint(equalToConstant: 340).isActive = true
         }
@@ -359,6 +371,9 @@ final class OnboardingController: NSWindowController {
         keyField.superview?.isHidden = !(kind?.needsKey ?? false)
         modelField.superview?.isHidden = !isDirect
         modelStatus.isHidden = !isDirect
+        commandField.superview?.isHidden = !isDirect
+        launchButton.superview?.isHidden = !isDirect
+        launchButton.title = LocalServer.isRunning(LocalServer.model) ? "Restart" : "Start"
 
         if let kind {
             baseField.placeholderString = kind.placeholder
@@ -399,6 +414,7 @@ final class OnboardingController: NSWindowController {
             baseField.stringValue = DirectProvider.savedBase
             keyField.stringValue = DirectProvider.key
             modelField.stringValue = DirectProvider.savedModel
+            commandField.stringValue = DirectProvider.savedCommand
             modelField.removeAllItems()
         } else {
             chosenBackend = String(selection.dropFirst(8))
@@ -412,6 +428,60 @@ final class OnboardingController: NSWindowController {
         let kind = DirectProvider.kind(String(selection.dropFirst(7)))
         guard !kind.keyURL.isEmpty, let url = URL(string: kind.keyURL) else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    @objc private func launchServer() {
+        commitModelPane(pushKey: true)
+        let command = commandField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else {
+            modelStatus.stringValue = "Nothing to start — the Server box is empty."
+            modelStatus.textColor = .secondaryLabelColor
+            return
+        }
+        do {
+            try LocalServer.start(LocalServer.model, command)
+        } catch {
+            modelStatus.stringValue = "Could not start it — \(error.localizedDescription)"
+            modelStatus.textColor = .systemRed
+            return
+        }
+        launchButton.title = "Restart"
+        modelStatus.stringValue = "Starting…"
+        modelStatus.textColor = .secondaryLabelColor
+        // Loading several GB of weights takes longer than one health check is
+        // willing to wait, so poll rather than declaring it dead on the first no.
+        waitForServer(attemptsLeft: 20)
+    }
+
+    private func waitForServer(attemptsLeft: Int) {
+        guard let proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/api/health")
+        else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            let body = data.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            let ok = (body?["ok"] as? Bool) ?? false
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    self.modelStatus.stringValue = "Running — \((body?["detail"] as? String) ?? "")"
+                    self.modelStatus.textColor = .systemGreen
+                    self.refreshModelList()
+                } else if attemptsLeft > 0, LocalServer.isRunning(LocalServer.model) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        self.waitForServer(attemptsLeft: attemptsLeft - 1)
+                    }
+                } else {
+                    // Either the command exited or it never listened. Both mean
+                    // the same thing to someone looking at this pane.
+                    self.launchButton.title = "Start"
+                    self.modelStatus.stringValue = LocalServer.isRunning(LocalServer.model)
+                        ? "Started, but nothing is answering at that address yet."
+                        : "The command exited. Check it runs in Terminal."
+                    self.modelStatus.textColor = .systemRed
+                }
+            }
+        }.resume()
     }
 
     @objc private func testConnection() {
@@ -442,6 +512,8 @@ final class OnboardingController: NSWindowController {
             DirectProvider.savedBase = baseField.stringValue
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             DirectProvider.savedModel = modelField.stringValue
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            DirectProvider.savedCommand = commandField.stringValue
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if pushKey { DirectProvider.key = keyField.stringValue }
             DirectProvider.push(proxy: proxy)

@@ -1050,36 +1050,6 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   #body-glow { animation: none; opacity: 0.6; }
 }
 
-#body-shadow {
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 160px;
-  height: 12px;
-  background: radial-gradient(ellipse, rgba(0,0,0,0.5) 0%, transparent 70%);
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-/* Shadow shrinks when sprite jumps (excited, happy, surprised) */
-@keyframes shadowShrink {
-  0%, 100% { transform: translateX(-50%) scale(1); opacity: 0.5; }
-  25%      { transform: translateX(-50%) scale(0.5); opacity: 0.2; }
-  50%      { transform: translateX(-50%) scale(1); opacity: 0.5; }
-  75%      { transform: translateX(-50%) scale(0.6); opacity: 0.25; }
-}
-
-#body-sprite.body-happy ~ #body-shadow {
-  animation: shadowShrink 0.5s ease-in-out;
-}
-#body-sprite.body-excited ~ #body-shadow {
-  animation: shadowShrink 0.45s ease-in-out;
-}
-#body-sprite.body-surprised ~ #body-shadow {
-  animation: shadowShrink 0.5s ease-out;
-}
-
 /* Emotion backgrounds.
    The character is swappable, so these come from custom properties that app.js
    rewrites on :root from characters.json. A variable has to hold the WHOLE
@@ -1109,9 +1079,13 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
    what keeps the pixel offsets below valid for every strip. */
 #body-sprite.body-neutral {
   background-image: var(--sprite-idle, url('body_sprites/idle_strip.png'));
-  background-size: calc(var(--idle-cells, 4) * 100%) 100%;
-  background-position: 0 bottom;   /* frame 0; the base rule's `center` would
-                                      splice two half-cells when not animating */
+  background-size: calc(var(--idle-cols, var(--idle-cells, 4)) * 100%)
+                   calc(var(--idle-rows, 1) * 100%);
+  background-position: 0 0;        /* cell 0; the base rule's `center` would
+                                      splice two half-cells when not animating.
+                                      Top-left, not `0 bottom`: a strip with rows
+                                      counts them down from the top, and with one
+                                      row the cell is the whole height anyway. */
   animation: var(--idle-anim, hermesIdle) var(--idle-seconds, 8s) step-end infinite;
 }
 
@@ -1184,58 +1158,167 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   99.9074%  { background-position-x: -9984px; }
 }
 
+/* The whole-frame timeline (vera). Her cells are every frame of a 77-frame clip,
+   played at the 12fps it was sampled at, so the motion is the clip's own motion
+   rather than a sequence assembled out of poses — no cut here is a cut the clip
+   did not already make. The clip does not end where it began: she stands, folds
+   her arms, and stays folded. So it ping-pongs instead of looping — out to cell
+   49, five blinks three seconds apart from cells 51-56, then the same frames
+   backwards to where she started, and the rest of the cycle standing still
+   there. `play`, `blink`, `blinks` and `hold` in characters.json are those four
+   numbers; this block is what they expand to, printed by
+   `python3 tools_build_video_idle.py --css vera`. Sprite.swift derives the same
+   steps, and test_idle_strip.py checks the two still agree.
 
-/* The whole-frame timeline (vera). Her cells are every frame of a 3.4s window
-   of one clip, played at the 12fps it was sampled at, so the motion is the
-   clip's own motion rather than a sequence assembled out of poses — no cut here
-   is a cut the clip did not already make. The window runs from the frame
-   nearest neutral.png, out through two movements, and back to where it started,
-   which is what lets it loop forwards; the wrap at 100% is one frame's worth of
-   travel. Cell 0 holds for the rest of the cycle, and `seconds` in
-   characters.json is what makes the motion occasional. Regenerate the strip with
-   tools_build_char.py --sheet; cells, fps and seconds all live in the manifest. */
-@keyframes framesIdle {
-  0%       { background-position-x: 0px; }            /* rest, and the first frame of the clip */
-  86.1111% { background-position-x: -256px; }   /* she starts moving */
-  86.4583% { background-position-x: -512px; }
-  86.8056% { background-position-x: -768px; }
-  87.1528% { background-position-x: -1024px; }
-  87.5000% { background-position-x: -1280px; }
-  87.8472% { background-position-x: -1536px; }
-  88.1944% { background-position-x: -1792px; }
-  88.5417% { background-position-x: -2048px; }
-  88.8889% { background-position-x: -2304px; }
-  89.2361% { background-position-x: -2560px; }
-  89.5833% { background-position-x: -2816px; }
-  89.9306% { background-position-x: -3072px; }
-  90.2778% { background-position-x: -3328px; }
-  90.6250% { background-position-x: -3584px; }
-  90.9722% { background-position-x: -3840px; }
-  91.3194% { background-position-x: -4096px; }
-  91.6667% { background-position-x: -4352px; }
-  92.0139% { background-position-x: -4608px; }
-  92.3611% { background-position-x: -4864px; }
-  92.7083% { background-position-x: -5120px; }   /* the far end of the sway */
-  93.0556% { background-position-x: -5376px; }
-  93.4028% { background-position-x: -5632px; }
-  93.7500% { background-position-x: -5888px; }
-  94.0972% { background-position-x: -6144px; }
-  94.4444% { background-position-x: -6400px; }
-  94.7917% { background-position-x: -6656px; }
-  95.1389% { background-position-x: -6912px; }
-  95.4861% { background-position-x: -7168px; }
-  95.8333% { background-position-x: -7424px; }
-  96.1806% { background-position-x: -7680px; }
-  96.5278% { background-position-x: -7936px; }
-  96.8750% { background-position-x: -8192px; }
-  97.2222% { background-position-x: -8448px; }
-  97.5694% { background-position-x: -8704px; }
-  97.9167% { background-position-x: -8960px; }
-  98.2639% { background-position-x: -9216px; }
-  98.6111% { background-position-x: -9472px; }
-  98.9583% { background-position-x: -9728px; }
-  99.3056% { background-position-x: -9984px; }
-  99.6528% { background-position-x: -10240px; }   /* home; the wrap to 0% is one frame of the clip */
+   Cells wrap into rows here — 11 across, 7 down — because 77 of them in one row
+   is a 22792px texture and the GPU stops at 16384, so the offsets move in both
+   axes: -256px a column, -384px a row. */
+@keyframes veraFramesIdle {
+  0%        { background-position: 0px 0px; }
+  20.1042%  { background-position: 0px 0px; }
+  20.1389%  { background-position: -256px 0px; }
+  20.1736%  { background-position: -512px 0px; }
+  20.2083%  { background-position: -768px 0px; }
+  20.2431%  { background-position: -1024px 0px; }
+  20.2778%  { background-position: -1280px 0px; }
+  20.3125%  { background-position: -1536px 0px; }
+  20.3472%  { background-position: -1792px 0px; }
+  20.3819%  { background-position: -2048px 0px; }
+  20.4167%  { background-position: -2304px 0px; }
+  20.4514%  { background-position: 0px -384px; }
+  20.4861%  { background-position: -256px -384px; }
+  20.5208%  { background-position: -512px -384px; }
+  20.5556%  { background-position: -768px -384px; }
+  20.5903%  { background-position: -1024px -384px; }
+  20.625%   { background-position: -1280px -384px; }
+  20.6597%  { background-position: -1536px -384px; }
+  20.6944%  { background-position: -1792px -384px; }
+  20.7292%  { background-position: -2048px -384px; }
+  20.7639%  { background-position: -2304px -384px; }
+  20.7986%  { background-position: 0px -768px; }
+  20.8333%  { background-position: -256px -768px; }
+  20.8681%  { background-position: -512px -768px; }
+  20.9028%  { background-position: -768px -768px; }
+  20.9375%  { background-position: -1024px -768px; }
+  20.9722%  { background-position: -1280px -768px; }
+  21.0069%  { background-position: -1536px -768px; }
+  21.0417%  { background-position: -1792px -768px; }
+  21.0764%  { background-position: -2048px -768px; }
+  21.1111%  { background-position: -2304px -768px; }
+  21.1458%  { background-position: 0px -1152px; }
+  21.1806%  { background-position: -256px -1152px; }
+  21.2153%  { background-position: -512px -1152px; }
+  21.25%    { background-position: -768px -1152px; }
+  21.2847%  { background-position: -1024px -1152px; }
+  21.3194%  { background-position: -1280px -1152px; }
+  21.3542%  { background-position: -1536px -1152px; }
+  21.3889%  { background-position: -1792px -1152px; }
+  21.4236%  { background-position: -2048px -1152px; }
+  21.4583%  { background-position: -2304px -1152px; }
+  21.4931%  { background-position: 0px -1536px; }
+  21.5278%  { background-position: -256px -1536px; }
+  21.5625%  { background-position: -512px -1536px; }
+  21.5972%  { background-position: -768px -1536px; }
+  21.6319%  { background-position: -1024px -1536px; }
+  21.6667%  { background-position: -1280px -1536px; }
+  21.7014%  { background-position: -1536px -1536px; }
+  21.7361%  { background-position: -1792px -1536px; }
+  21.7708%  { background-position: -2048px -1536px; }
+  21.8056%  { background-position: -2304px -1536px; }
+  21.8403%  { background-position: 0px -1920px; }
+  21.875%   { background-position: 0px -1920px; }
+  46.875%   { background-position: -256px -1920px; }
+  46.9097%  { background-position: -512px -1920px; }
+  46.9444%  { background-position: -768px -1920px; }
+  46.9792%  { background-position: -1024px -1920px; }
+  47.0139%  { background-position: -1280px -1920px; }
+  47.0486%  { background-position: -1536px -1920px; }
+  47.0833%  { background-position: -1792px -1920px; }
+  47.1181%  { background-position: -1536px -1920px; }
+  47.1528%  { background-position: -1280px -1920px; }
+  47.1875%  { background-position: -1024px -1920px; }
+  47.2222%  { background-position: -768px -1920px; }
+  47.2569%  { background-position: -512px -1920px; }
+  47.2917%  { background-position: -256px -1920px; }
+  47.3264%  { background-position: 0px -1920px; }
+  72.3264%  { background-position: -256px -1920px; }
+  72.3611%  { background-position: -512px -1920px; }
+  72.3958%  { background-position: -768px -1920px; }
+  72.4306%  { background-position: -1024px -1920px; }
+  72.4653%  { background-position: -1280px -1920px; }
+  72.5%     { background-position: -1536px -1920px; }
+  72.5347%  { background-position: -1792px -1920px; }
+  72.5694%  { background-position: -1536px -1920px; }
+  72.6042%  { background-position: -1280px -1920px; }
+  72.6389%  { background-position: -1024px -1920px; }
+  72.6736%  { background-position: -768px -1920px; }
+  72.7083%  { background-position: -512px -1920px; }
+  72.7431%  { background-position: -256px -1920px; }
+  72.7778%  { background-position: 0px -1920px; }
+  97.7778%  { background-position: -256px -1920px; }
+  97.8125%  { background-position: -512px -1920px; }
+  97.8472%  { background-position: -768px -1920px; }
+  97.8819%  { background-position: -1024px -1920px; }
+  97.9167%  { background-position: -1280px -1920px; }
+  97.9514%  { background-position: -1536px -1920px; }
+  97.9861%  { background-position: -1792px -1920px; }
+  98.0208%  { background-position: -1536px -1920px; }
+  98.0556%  { background-position: -1280px -1920px; }
+  98.0903%  { background-position: -1024px -1920px; }
+  98.125%   { background-position: -768px -1920px; }
+  98.1597%  { background-position: -512px -1920px; }
+  98.1944%  { background-position: -256px -1920px; }
+  98.2292%  { background-position: 0px -1920px; }
+  98.2639%  { background-position: -2304px -1536px; }
+  98.2986%  { background-position: -2048px -1536px; }
+  98.3333%  { background-position: -1792px -1536px; }
+  98.3681%  { background-position: -1536px -1536px; }
+  98.4028%  { background-position: -1280px -1536px; }
+  98.4375%  { background-position: -1024px -1536px; }
+  98.4722%  { background-position: -768px -1536px; }
+  98.5069%  { background-position: -512px -1536px; }
+  98.5417%  { background-position: -256px -1536px; }
+  98.5764%  { background-position: 0px -1536px; }
+  98.6111%  { background-position: -2304px -1152px; }
+  98.6458%  { background-position: -2048px -1152px; }
+  98.6806%  { background-position: -1792px -1152px; }
+  98.7153%  { background-position: -1536px -1152px; }
+  98.75%    { background-position: -1280px -1152px; }
+  98.7847%  { background-position: -1024px -1152px; }
+  98.8194%  { background-position: -768px -1152px; }
+  98.8542%  { background-position: -512px -1152px; }
+  98.8889%  { background-position: -256px -1152px; }
+  98.9236%  { background-position: 0px -1152px; }
+  98.9583%  { background-position: -2304px -768px; }
+  98.9931%  { background-position: -2048px -768px; }
+  99.0278%  { background-position: -1792px -768px; }
+  99.0625%  { background-position: -1536px -768px; }
+  99.0972%  { background-position: -1280px -768px; }
+  99.1319%  { background-position: -1024px -768px; }
+  99.1667%  { background-position: -768px -768px; }
+  99.2014%  { background-position: -512px -768px; }
+  99.2361%  { background-position: -256px -768px; }
+  99.2708%  { background-position: 0px -768px; }
+  99.3056%  { background-position: -2304px -384px; }
+  99.3403%  { background-position: -2048px -384px; }
+  99.375%   { background-position: -1792px -384px; }
+  99.4097%  { background-position: -1536px -384px; }
+  99.4444%  { background-position: -1280px -384px; }
+  99.4792%  { background-position: -1024px -384px; }
+  99.5139%  { background-position: -768px -384px; }
+  99.5486%  { background-position: -512px -384px; }
+  99.5833%  { background-position: -256px -384px; }
+  99.6181%  { background-position: 0px -384px; }
+  99.6528%  { background-position: -2304px 0px; }
+  99.6875%  { background-position: -2048px 0px; }
+  99.7222%  { background-position: -1792px 0px; }
+  99.7569%  { background-position: -1536px 0px; }
+  99.7917%  { background-position: -1280px 0px; }
+  99.8264%  { background-position: -1024px 0px; }
+  99.8611%  { background-position: -768px 0px; }
+  99.8958%  { background-position: -512px 0px; }
+  99.9306%  { background-position: -256px 0px; }
+  99.9653%  { background-position: 0px 0px; }
 }
 
 /* Someone who asked for less motion gets a still portrait. */

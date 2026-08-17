@@ -64,4 +64,15 @@ assert(VoiceCommands.match("what alarms are set") == .listAlarms)
 assert(VoiceCommands.match("what time is it") == nil)
 assert(VoiceCommands.match("play jazz radio") == .playRadio("jazz"))
 
+// Spotify: the query survives, the filler doesn't.
+assert(VoiceCommands.match("play some rainy day jazz on spotify") == .playSpotify("rainy day jazz"))
+assert(VoiceCommands.match("play bohemian rhapsody on spotify") == .playSpotify("bohemian rhapsody"))
+assert(VoiceCommands.match("find me deep focus on spotify") == .playSpotify("deep focus"))
+assert(VoiceCommands.match("play the deep focus playlist") == .playSpotify("deep focus playlist"))
+assert(VoiceCommands.match("pause spotify") == .pauseMedia)
+// Spotify doesn't get to eat the neighbours.
+assert(VoiceCommands.match("play jazz radio") != .playSpotify("jazz radio"))
+assert(VoiceCommands.match("play music") == .resumeMedia)
+assert(VoiceCommands.match("what is spotify") == nil)
+
 print("ok")

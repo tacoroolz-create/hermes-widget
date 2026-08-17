@@ -86,10 +86,31 @@ cp Widget/Resources/menubar.png Widget/Resources/menubar@2x.png "$APP/Contents/R
 # both the document root and the proxy.
 WEB="$APP/Contents/Resources/web"
 mkdir -p "$WEB/body_sprites"
-cp index.html app.js style.css serve.py "$WEB/"
+# direct_backend.py is imported by serve.py at module scope — leaving it out
+# does not degrade the bring-your-own-key path, it stops the proxy dead on
+# import and the chat window loads nothing at all.
+cp index.html app.js style.css serve.py direct_backend.py "$WEB/"
 # The character builder ships too — "New Character from Image…" runs this exact
 # script, so the app can make a character without a checkout to run it from.
 cp tools_build_char.py "$WEB/"
+# Anything serve.py imports at module scope has to be beside it in the bundle
+# or in the stdlib. Miss one and the proxy dies on import, which the app shows
+# as a blank chat window and nothing else — so fail the build instead.
+/usr/bin/python3 - "$WEB" <<'PY'
+import ast, importlib.util, pathlib, sys
+web = pathlib.Path(sys.argv[1])
+tree = ast.parse((web / "serve.py").read_text())
+names = set()
+for node in tree.body:                      # module scope only — a guarded
+    if isinstance(node, ast.Import):        # import inside a function is the
+        names |= {a.name.split(".")[0] for a in node.names}   # caller's problem
+    elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        names.add(node.module.split(".")[0])
+missing = [n for n in sorted(names)
+           if not (web / f"{n}.py").exists() and importlib.util.find_spec(n) is None]
+if missing:
+    sys.exit("serve.py imports are missing from the bundle: " + ", ".join(missing))
+PY
 cp portrait.png "$WEB/"
 cp body_sprites/*.png "$WEB/body_sprites/"
 rm -f "$WEB/body_sprites/"*.orig.png "$WEB/body_sprites/_source_sheet.png"

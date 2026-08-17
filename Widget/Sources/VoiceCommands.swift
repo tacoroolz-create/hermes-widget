@@ -32,8 +32,10 @@ enum VoiceCommand: Equatable {
     case nextTrack
     case previousTrack
     case whatPlaying
+    // Spotify (search + play through the desktop app)
+    case playSpotify(String)      // "play X on spotify" → search query
     // Web radio
-    case playRadio(String)      // "play jazz radio" → genre/name; "" = play from favorites
+    case playRadio(String)    // "play jazz radio" → genre/name; "" = play from favorites
     case stopRadio
     case nextStation
     case saveStation
@@ -81,6 +83,8 @@ enum VoiceCommands {
             "pause music": .pauseMedia,
             "pause the music": .pauseMedia,
             "pause podcast": .pauseMedia,
+            "pause spotify": .pauseMedia,
+            "stop spotify": .pauseMedia,
             "pause the podcast": .pauseMedia,
             "play music": .resumeMedia,
             "resume music": .resumeMedia,
@@ -184,6 +188,12 @@ enum VoiceCommands {
             if !when.isEmpty { return .setAlarm(when) }
         }
 
+        // --- Spotify ---
+        // "play X on spotify", "find X on spotify", "play the X playlist".
+        // Runs before radio and media so "play some jazz on spotify" isn't
+        // eaten by the generic "play music" contains check further down.
+        if let q = spotifyQuery(s) { return .playSpotify(q) }
+
         // --- Web radio (fuzzy) ---
         // "play jazz radio" / "play some blues radio" → extract the genre/name
         // between "play " and " radio". Must run before the generic "play music"
@@ -261,11 +271,42 @@ enum VoiceCommands {
         return nil
     }
 
-    /// Normalize: lowercase, trim, collapse whitespace runs to single spaces.
-    private static func normalize(_ text: String) -> String {
+    /// Normalize: lowercase, trim, collapse whitespace runs to single spaces,
+    /// drop trailing punctuation. The recogniser sentence-cases and punctuates
+    /// ("Play jazz radio."), and every phrase below is written without it.
+    /// Curly apostrophes get straightened for the same reason ("what's").
+    static func normalize(_ text: String) -> String {
         text.lowercased()
+            .replacingOccurrences(of: "\u{2019}", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?;:"))
+    }
+
+    /// Pull a Spotify search query out of a phrase, or nil if it isn't one.
+    ///
+    /// Two shapes count: anything ending in "on spotify" (the explicit ask),
+    /// and "play the X playlist" (unambiguous enough on its own — nothing else
+    /// here plays playlists). The leading verb and filler words are stripped so
+    /// what reaches the search API is the thing the user actually named.
+    private static func spotifyQuery(_ s: String) -> String? {
+        var body = s
+        if let range = body.range(of: " on spotify", options: .backwards) {
+            body = String(body[body.startIndex..<range.lowerBound])
+        } else if body.hasPrefix("play ") && body.hasSuffix(" playlist") {
+            // Keep the word "playlist" — it steers the search toward one.
+        } else {
+            return nil
+        }
+
+        for prefix in ["play some ", "play the ", "play me ", "play ", "put on the ",
+                       "put on ", "start the ", "start ", "search spotify for ",
+                       "search for ", "find me ", "find "] where body.hasPrefix(prefix) {
+            body = String(body.dropFirst(prefix.count))
+            break
+        }
+        body = body.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
+        return body.isEmpty ? nil : body
     }
 
     /// Match "hermes" or "claude" from the tail of a switch/use phrase.

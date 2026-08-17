@@ -99,10 +99,17 @@ final class HelpWindow: NSWindowController {
         this app for that address — nowhere else, and nothing leaves at all \
         while this is empty.
         • **Speak with** is empty for the system synthesiser. Point it at a \
-        Voicebox server and its cloned voices join the **Voice** submenu \
-        alongside the system ones. A cold model can take a minute for the \
-        first line; if the server does not answer, she falls back to the \
-        system voice rather than going quiet.
+        voice server — Kokoro or anything else with an OpenAI-shaped \
+        `/v1/audio/speech`, or Voicebox — and the voices it offers join the \
+        **Voice** submenu alongside the system ones. A cold model can take a \
+        minute for the first line; if the server does not answer, she falls \
+        back to the system voice rather than going quiet.
+        • **Endpoints…** is where those two addresses live alongside the \
+        command that starts each server, and the model server's as well. A \
+        command typed there is run when she needs it and stopped when Hermes \
+        quits, so nothing has to be started in a terminal first — and one \
+        already listening on the address is left alone rather than started \
+        twice.
         • **End of speech** is how long a pause finishes a command. Sentences \
         being cut in half means raise it.
         • **Thinking gap** is extra grace between the wake word and your first \
@@ -172,9 +179,19 @@ final class HelpWindow: NSWindowController {
         normal; deny it and they quietly do nothing until you allow it in \
         System Settings → Privacy & Security → Automation.
 
+        *"play rainy day jazz on spotify"* — anything of the form *play X on \
+        spotify*, plus *"play the X playlist"* — searches Spotify and starts \
+        the best match in the desktop app, playlists included. Needs keys \
+        first: menu bar → *Spotify Keys…*, which explains where to get the \
+        free pair. It searches the public catalog, so editorial and public \
+        playlists are fair game but your own saved ones are not — those belong \
+        to your account, and nothing here logs into it.
+
         *"play jazz radio"* — anything of the form *play X radio*, with an \
         optional *some* — searches the public radio-browser.info directory for \
-        that tag and plays the most popular match. That search leaves your \
+        that tag and plays the most popular match. If nothing matches the tag \
+        it searches station names instead, so *"play plaza one radio"* finds \
+        the station by name. That search leaves your \
         machine; nothing else about the station commands does. *"next station"* \
         walks the rest of the results, *"stop the radio"* ends it, *"save this \
         station"* keeps it, after which *"play radio"* on its own starts from \

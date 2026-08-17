@@ -42,7 +42,7 @@ DEFAULT_BASE = {
 
 # Anthropic's Messages API requires max_tokens. The page sends 0 for "no limit",
 # which is not a thing Anthropic accepts, so a number has to come from somewhere.
-ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
+ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
 ANTHROPIC_VERSION = "2023-06-01"
 
 

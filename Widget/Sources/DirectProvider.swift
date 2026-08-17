@@ -53,6 +53,16 @@ enum DirectProvider {
         set { Keychain.setKey(newValue, for: savedKind) }
     }
 
+    /// The shell command that starts a local model server (llama-server, vllm,
+    /// whatever). Per kind like everything else here — the command that serves
+    /// an OpenAI-compatible endpoint is not the one that starts Ollama.
+    ///
+    /// Empty is the normal case: a hosted provider needs nothing launched.
+    static var savedCommand: String {
+        get { UserDefaults.standard.string(forKey: "direct.command.\(savedKind)") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "direct.command.\(savedKind)") }
+    }
+
     /// Enough to answer with. Ollama is the one kind that needs no key.
     static var configured: Bool {
         !savedModel.isEmpty && (!kind(savedKind).needsKey || !key.isEmpty)

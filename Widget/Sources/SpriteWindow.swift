@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 
 /// The always-on-screen sprite: a borderless, transparent, floating window
-/// containing two layers — the shadow ellipse and the character.
+/// containing the character, and the lens glow for whoever has one.
 final class SpriteWindowController: NSWindowController {
     /// Fired on a click that was not a drag.
     var onClick: (() -> Void)?
@@ -139,7 +139,6 @@ private final class SpriteView: NSView {
     var onDrop: (([URL]) -> Void)?
     var scale: CGFloat = 1 { didSet { layoutLayers() } }
 
-    private let shadowLayer = CAGradientLayer()
     private let bodyLayer = CALayer()
     /// #body-glow. A sublayer of the body, not a sibling, so it rides the
     /// reaction transforms instead of detaching from the face mid-bounce.
@@ -152,13 +151,6 @@ private final class SpriteView: NSView {
         // Required on macOS — without it CALayer.filters is silently ignored,
         // and the sad / annoyed / blush colour shifts never appear.
         layerUsesCoreImageFilters = true
-
-        // #body-shadow: radial-gradient(ellipse, rgba(0,0,0,0.5) 0%, transparent 70%)
-        shadowLayer.type = .radial
-        shadowLayer.colors = [NSColor(white: 0, alpha: 0.5).cgColor, NSColor.clear.cgColor]
-        shadowLayer.locations = [0, 0.7]
-        shadowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        shadowLayer.endPoint = CGPoint(x: 1, y: 1)
 
         // `resizeAspect` is CSS `background-size: contain`, which is how the web
         // app fits the emotion PNGs. The idle strip's cells share the box's 2:3
@@ -176,7 +168,6 @@ private final class SpriteView: NSView {
         glowLayer.isHidden = true
         bodyLayer.addSublayer(glowLayer)
 
-        layer?.addSublayer(shadowLayer)
         layer?.addSublayer(bodyLayer)
 
         registerForDraggedTypes([.fileURL])
@@ -206,10 +197,6 @@ private final class SpriteView: NSView {
                                 g.color.copy(alpha: 0)!]
             glowLayer.locations = [0, 0.35, 0.7]
         }
-        shadowLayer.frame = CGRect(
-            x: bounds.midX - 80 * scale,
-            y: Sprite.feetFromBottom * scale - 6 * scale,
-            width: 160 * scale, height: 12 * scale)
         CATransaction.commit()
     }
 
@@ -218,7 +205,6 @@ private final class SpriteView: NSView {
         let s = window?.backingScaleFactor ?? 2
         layer?.contentsScale = s
         bodyLayer.contentsScale = s
-        shadowLayer.contentsScale = s
     }
 
     // MARK: Animation
@@ -249,7 +235,7 @@ private final class SpriteView: NSView {
         }
 
         if expression == "neutral" {
-            bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 0.25, height: 1)
+            bodyLayer.contentsRect = Sprite.restRect
             if !Sprite.reduceMotion {
                 bodyLayer.add(Sprite.idleAnimation(), forKey: "idle")
             }
@@ -267,12 +253,6 @@ private final class SpriteView: NSView {
         a.duration = reaction.duration
         a.timingFunction = CAMediaTimingFunction(name: reaction.timing)
         bodyLayer.add(a, forKey: "reaction")
-
-        if reaction.jumps {
-            shadowLayer.add(
-                Sprite.shadowAnimation(duration: reaction.duration, timing: reaction.timing),
-                forKey: "shadow")
-        }
     }
 
     // MARK: Mouse

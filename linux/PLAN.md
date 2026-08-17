@@ -398,7 +398,7 @@ Replaces `main.swift`, `SpriteWindow.swift`, `BubbleWindow.swift`, `ChatWindow.s
 
 ### Windows
 
-- **Sprite** — §2.7 + §2.8. Cairo draw of shadow ellipse + current expression cell.
+- **Sprite** — §2.7 + §2.8. Cairo draw of the current expression cell.
   Left-drag moves it (save position); left-click without drag opens chat;
   right-click opens the same menu as the tray.
 - **Bubble** — same window recipe, 116×62, tail pointing at the head anchor,
