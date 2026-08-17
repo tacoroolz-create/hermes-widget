@@ -40,7 +40,7 @@ type `terminal` into the search box, and click the Terminal icon.)*
 Click into the terminal window, then paste this whole line and press **Enter**:
 
 ```bash
-sudo apt update && sudo apt install -y git && git clone https://github.com/YOUR-USER/YOUR-REPO.git ~/hermes && bash ~/hermes/linux/install.sh
+sudo apt update && sudo apt install -y git && git clone https://github.com/tacoroolz-create/hermes-widget.git ~/hermes && bash ~/hermes/linux/install.sh
 ```
 
 > **Pasting into a terminal needs Ctrl+Shift+V, not Ctrl+V.** Right-click →
@@ -185,7 +185,7 @@ Anything else: [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ## For whoever is sending this
 
-Replace `YOUR-USER/YOUR-REPO` in the command above with the real repo, and set
+Replace `tacoroolz-create/hermes-widget` in the command above with your fork, and set
 `REPO_URL_DEFAULT` at the top of [install.sh](install.sh) to match — that second
 one is only read by the `curl` one-liner below, not by the clone command.
 
@@ -194,7 +194,7 @@ one is only read by the `curl` one-liner below, not by the clone command.
 The one-liner also works, once `REPO_URL_DEFAULT` is set:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR-USER/YOUR-REPO/main/linux/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tacoroolz-create/hermes-widget/main/linux/install.sh | bash
 ```
 
 But it clones to a temp directory and deletes it afterwards, leaving no source on

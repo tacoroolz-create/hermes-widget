@@ -22,7 +22,7 @@ set -euo pipefail
 # │ this script from inside it never does, because the files are already     │
 # │ there. Leaving it unset breaks the one-line install and nothing else.    │
 # └──────────────────────────────────────────────────────────────────────────┘
-REPO_URL_DEFAULT="https://github.com/YOUR-USER/YOUR-REPO.git"
+REPO_URL_DEFAULT="https://github.com/tacoroolz-create/hermes-widget.git"
 
 # ── Source detection ─────────────────────────────────────────────────────────
 # This script sits in linux/ inside the repo. The portable half (serve.py,
@@ -59,7 +59,7 @@ else
     REPO_URL="${1:-$REPO_URL_DEFAULT}"
 
     case "$REPO_URL" in
-        *YOUR-USER*|"")
+        *tacoroolz-create*|"")
             echo "This copy of install.sh has no repo URL baked into it."
             echo ""
             echo "Whoever packaged this needs to set REPO_URL_DEFAULT at the top"

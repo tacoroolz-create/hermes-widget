@@ -32,7 +32,7 @@ Ubuntu-based distributions (target: Voyager 26.04 LTS). Clone and run — one li
 and it leaves the checkout behind for fixing and updating:
 
 ```bash
-sudo apt update && sudo apt install -y git && git clone <repo-url> ~/hermes && bash ~/hermes/linux/install.sh
+sudo apt update && sudo apt install -y git && git clone https://github.com/tacoroolz-create/hermes-widget.git ~/hermes && bash ~/hermes/linux/install.sh
 ```
 
 Written for someone who has never opened a terminal:
