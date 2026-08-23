@@ -14,7 +14,7 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     /// The agent finished saying something. The host decides whether that is
     /// worth a speech bubble — the page cannot see whether it is on screen — and
     /// whether to read it out loud.
-    var onReply: ((String) -> Void)?
+    var onReply: ((String, String?) -> Void)?
 
     private let web: WKWebView
     private var retries = 0
@@ -79,6 +79,20 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     }
 
     func reload() { web.reload() }
+
+    /// Cancel a reply that is still coming. Presses the page's own STOP — the
+    /// send button doubles as it mid-stream — rather than reaching for the
+    /// AbortController, which is module-scoped and never lands on `window`.
+    /// Silencing her voice is not enough on its own: the stream would finish
+    /// regardless and be read out the moment it landed.
+    func stopStream() {
+        web.evaluateJavaScript("""
+          (function () {
+            const btn = document.getElementById('send-btn');
+            if (btn && btn.textContent === 'STOP') btn.click();
+          })()
+        """)
+    }
 
     /// Show a message the host received on the agent's behalf. Runs when the
     /// page next gets the chance — a suspended page executes this on resume,
@@ -249,7 +263,7 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
             onExpression?(expr)
         }
         switch payload["event"] as? String {
-        case "reply": onReply?(payload["text"] as? String ?? "")
+        case "reply": onReply?(payload["text"] as? String ?? "", payload["mood"] as? String)
         case "error": NSLog("chat page error: %@", payload["text"] as? String ?? "")
         default: break
         }

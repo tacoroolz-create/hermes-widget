@@ -205,7 +205,7 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
         // Split long paragraphs at sentence boundaries so nothing is lost.
         // AVSpeechSynthesizer caps utterances at ~1200 chars; without this,
         // a 5000-char paragraph would speak its first 1200 and drop the rest.
-        let pieces = splitSentences(clean, max: 1100)
+        let pieces = Voice.splitSentences(clean, max: 1100)
         for (i, piece) in pieces.enumerated() {
             let u = AVSpeechUtterance(string: piece)
             u.voice = Voice.appleVoice()
@@ -260,29 +260,6 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
         return normalized.components(separatedBy: "\n\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-    }
-
-    /// Break a paragraph into ≤max-char pieces at sentence boundaries (. ! ?),
-    /// falling back to word boundaries when no sentence end is in range.
-    /// Short paragraphs return a single piece.
-    private func splitSentences(_ text: String, max: Int) -> [String] {
-        guard text.count > `max` else { return [text] }
-        var out: [String] = []
-        var rest = text[...]
-        while !rest.isEmpty {
-            if rest.count <= `max` { out.append(String(rest)); break }
-            // Find the last sentence end within the cap.
-            let chunk = rest.prefix(`max`)
-            let cut = chunk.lastIndex(where: { ".!?".contains($0) }) ?? chunk.lastIndex(of: " ")
-            if let cut {
-                out.append(String(rest[...cut]).trimmingCharacters(in: .whitespaces))
-                rest = rest[rest.index(after: cut)...]
-            } else {
-                out.append(String(chunk))
-                rest = rest[chunk.endIndex...]
-            }
-        }
-        return out.filter { !$0.isEmpty }
     }
 
     // MARK: - File resolution (fuzzy)

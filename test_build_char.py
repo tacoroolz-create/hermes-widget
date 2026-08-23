@@ -7,6 +7,12 @@ deleted chest panel or a body nudged 15px off centre both still produce a
 perfectly valid PNG.
 """
 
+# macOS ships Python 3.9, and it is the interpreter the bundled serve.py
+# runs this with. `X | None` in an annotation is evaluated at def time there
+# and raises TypeError; this defers every annotation to a string instead.
+from __future__ import annotations
+
+import statistics
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +20,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 import tools_build_char as t
+import tools_build_video_idle as v
 
 TMP = Path(tempfile.mkdtemp())
 
@@ -314,6 +321,46 @@ def test_cutout_still_drops_stray_pieces_when_not_a_sheet():
     assert kept.getpixel((177, 307)) == 0, "a sparkle survived the single-figure cutout"
     assert t.cutout(im, enclosed=False, pieces=True).getchannel("A").getpixel((177, 307)) == 255, \
         "pieces=True must keep it — that is the whole difference"
+
+
+def clip(travel, toes):
+    """A stance whose feet are planted, translated by `travel[k]` px per frame.
+
+    `toes[k]` shortens the left boot, which is what a real clip does when she
+    rolls onto a toe — the contact patch changes shape while the foot has not
+    gone anywhere. It is the thing that makes a footprint centroid useless.
+    """
+    out = []
+    for dx, toe in zip(travel, toes):
+        a = Image.new("L", t.CELL, 0)
+        d = ImageDraw.Draw(a)
+        d.rectangle((110 + dx, 120, 180 + dx, 380), fill=255)          # body
+        d.rectangle((110 + dx, 380, 135 + dx, 430 - toe), fill=255)    # left boot
+        d.rectangle((155 + dx, 380, 180 + dx, 430), fill=255)          # right boot
+        out.append(a)
+    return out
+
+
+def test_plant_measures_travel_and_not_the_contact_patch():
+    travel = [0, 1, 2, 3, 4, 3, 2, 1, 0, 0]
+    got = [ox for ox, _ in v.drift(clip(travel, [0, 0, 0, 40, 40, 40, 0, 0, 0, 0]))]
+    mid = statistics.median_low(travel)
+    assert got == [x - mid for x in travel], \
+        f"travel {travel} with a toe lifting measured as {got} — a centroid would swing here"
+
+
+def test_replant_puts_every_cell_back_on_one_spot():
+    strip = Image.new("RGBA", (t.CELL[0] * 6, t.CELL[1]), (0, 0, 0, 0))
+    for n, a in enumerate(clip([0, 1, 2, 3, 2, 1], [0, 0, 30, 30, 0, 0])):
+        strip.paste(Image.merge("RGBA", (a, a, a, a)), (n * t.CELL[0], 0))
+    out = TMP / "plant"
+    out.mkdir(exist_ok=True)
+    strip.save(out / "idle_strip.png")
+    v.replant(out)
+    done = Image.open(out / "idle_strip.png").getchannel("A")
+    heels = {done.crop((n * t.CELL[0], 0, (n + 1) * t.CELL[0], t.CELL[1])).getbbox()[2]
+             for n in range(6)}
+    assert len(heels) == 1, f"the right boot ends at {sorted(heels)} — the slide is still there"
 
 
 if __name__ == "__main__":

@@ -856,9 +856,13 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   gap: 14px;
 }
 
-.settings-body::-webkit-scrollbar { width: 8px; }
+.settings-body::-webkit-scrollbar { width: 10px; }
+.settings-body::-webkit-scrollbar-track {
+  background: var(--frame-gap);
+  border-left: 1px solid var(--frame-edge);
+}
 .settings-body::-webkit-scrollbar-thumb {
-  background: var(--frame-mid);
+  background: var(--frame-hi);
   border: 1px solid var(--frame-edge);
 }
 
@@ -1440,6 +1444,7 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   #messages { padding: 10px; }
   .msg { max-width: 96%; }
   #input-area { min-height: 0; }
+  #body-sprite-frame { display: none; }   /* 256px of sprite over a 640px column */
 }
 
 @media (max-width: 400px) {

@@ -75,6 +75,11 @@ magenta is usually safe. Black fails on dark hair and green fails on green eyes
 Every file it overwrites is backed up once as `<name>.orig.png`.
 """
 
+# macOS ships Python 3.9, and it is the interpreter the bundled serve.py
+# runs this with. `X | None` in an annotation is evaluated at def time there
+# and raises TypeError; this defers every annotation to a string instead.
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path

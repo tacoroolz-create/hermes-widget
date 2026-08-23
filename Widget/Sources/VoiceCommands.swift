@@ -37,6 +37,12 @@ enum VoiceCommand: Equatable {
     // Web radio
     case playRadio(String)    // "play jazz radio" → genre/name; "" = play from favorites
     case stopRadio
+    // Podcasts — the saved list holds them alongside stations, so these only
+    // apply while one is playing.
+    case nextEpisode
+    case previousEpisode
+    case playEpisode(Int)     // "play episode 5" → 5, counting from the newest
+    case whatEpisode
     case nextStation
     case saveStation
     case whatStation
@@ -46,6 +52,37 @@ enum VoiceCommand: Equatable {
     case setBriefing(String)          // time phrase; asks the AI and speaks the reply
     case cancelAlarms
     case listAlarms
+    // Dictionary
+    case define(String)           // "what does ephemeral mean" → the word
+    // Quotes
+    case inspireMe                // "i need inspiration" → a Kanye line
+    case relaxMe                  // "i need to relax" → a zen quote
+    // Wikipedia
+    case lookUp(String)           // "who is ada lovelace" → the subject
+    case onThisDay                // "what happened on this day"
+    // Weather
+    case weather(String)          // "" = the remembered city
+    // Answered on this machine — a sum, a conversion, a clock. The text is
+    // already the answer: `Calc` works it out while matching, since it needs
+    // nothing but the phrase and cannot fail halfway.
+    case answer(String)
+
+    /// Whether this command means "stop".
+    ///
+    /// The host cancels whatever an earlier command still has in flight when
+    /// one of these arrives — a definition, a quote, a station search — so the
+    /// answer to something asked a second ago cannot speak over the silence
+    /// just asked for. Here rather than in the dispatch switch so there is one
+    /// list to keep, and one a test can read.
+    var isStop: Bool {
+        switch self {
+        case .stopTalking, .stopReading, .stopRadio, .pauseMedia,
+             .cancelAlarms, .voiceOff:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 enum VoiceCommands {
@@ -85,6 +122,10 @@ enum VoiceCommands {
             "pause podcast": .pauseMedia,
             "pause spotify": .pauseMedia,
             "stop spotify": .pauseMedia,
+            "stop the music": .pauseMedia,
+            "stop music": .pauseMedia,
+            "stop the podcast": .pauseMedia,
+            "stop playing music": .pauseMedia,
             "pause the podcast": .pauseMedia,
             "play music": .resumeMedia,
             "resume music": .resumeMedia,
@@ -103,6 +144,14 @@ enum VoiceCommands {
             "what's this song": .whatPlaying,
             // --- Web radio ---
             "play radio": .playRadio(""),
+            "next episode": .nextEpisode,
+            "skip the episode": .nextEpisode,
+            "skip episode": .nextEpisode,
+            "skip this episode": .nextEpisode,
+            "previous episode": .previousEpisode,
+            "last episode": .previousEpisode,
+            "go back an episode": .previousEpisode,
+            "what episode is this": .whatEpisode,
             "stop the radio": .stopRadio,
             "stop radio": .stopRadio,
             "next station": .nextStation,
@@ -123,6 +172,18 @@ enum VoiceCommands {
             "what alarms do i have": .listAlarms,
             "what's scheduled": .listAlarms,
             "what is scheduled": .listAlarms,
+            // --- Quotes ---
+            "i need inspiration": .inspireMe,
+            "i need some inspiration": .inspireMe,
+            "inspire me": .inspireMe,
+            "i need motivation": .inspireMe,
+            "motivate me": .inspireMe,
+            "i need to relax": .relaxMe,
+            "i need to chill": .relaxMe,
+            "help me relax": .relaxMe,
+            "calm me down": .relaxMe,
+            "i need to calm down": .relaxMe,
+            "i need some zen": .relaxMe,
         ]
         if let cmd = exact[s] { return cmd }
 
@@ -145,6 +206,18 @@ enum VoiceCommands {
         if s.contains("be quiet") { return .stopTalking }
         if s.contains("go quiet") { return .hideSprite }
         if s.contains("come back") { return .showSprite }
+
+        // --- Quotes (fuzzy) ---
+        // Whole phrases only: "relax" and "inspiration" on their own turn up
+        // in plenty of sentences that are questions for the AI.
+        if s.contains("need inspiration") || s.contains("need some inspiration")
+            || s.contains("inspire me") || s.contains("need motivation")
+            || s.contains("motivate me") { return .inspireMe }
+        if s.contains("need to relax") || s.contains("help me relax")
+            || s.contains("need to chill") || s.contains("calm me down")
+            || s.contains("need to calm down") || s.contains("need some zen") {
+            return .relaxMe
+        }
 
         // --- Scheduler (fuzzy) ---
         // Before the radio/media "play" checks: none of these start with
@@ -188,6 +261,9 @@ enum VoiceCommands {
             if !when.isEmpty { return .setAlarm(when) }
         }
 
+        // --- Dictionary ---
+        if let word = defineWord(s) { return .define(word) }
+
         // --- Spotify ---
         // "play X on spotify", "find X on spotify", "play the X playlist".
         // Runs before radio and media so "play some jazz on spotify" isn't
@@ -207,11 +283,28 @@ enum VoiceCommands {
             } else {
                 tail = String(tail.dropFirst("play ".count))
             }
-            if tail.hasSuffix(" radio") {
-                let genre = String(tail.dropLast(" radio".count)).trimmingCharacters(in: .whitespaces)
-                if !genre.isEmpty { return .playRadio(genre) }
+            // " podcast" alongside " radio": both land on .playRadio, which
+            // checks the saved list before it searches, and the saved list is
+            // where podcasts live. "play podcast" on its own is not this — it
+            // has no name in front of it, so it falls through to .resumeMedia.
+            for suffix in [" radio", " podcast"] where tail.hasSuffix(suffix) {
+                let name = String(tail.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { return .playRadio(name) }
             }
         }
+        // --- Podcast episodes ---
+        // Before the station checks: "skip the episode" has no overlap with
+        // them, and "play episode 5" would otherwise be read as a station name.
+        if let n = episodeNumber(s) { return .playEpisode(n) }
+        if s.contains("next episode") || s.contains("skip the episode")
+            || s.contains("skip this episode") { return .nextEpisode }
+        if s.contains("previous episode") || s.contains("go back an episode") {
+            return .previousEpisode
+        }
+        if s.contains("what episode is this") || s.contains("which episode is this") {
+            return .whatEpisode
+        }
+
         if s.contains("next station") || s.contains("next radio station") { return .nextStation }
         if s.contains("stop the radio") || s.contains("stop radio") { return .stopRadio }
         if s.contains("save this station") || s.contains("save station") { return .saveStation }
@@ -222,7 +315,9 @@ enum VoiceCommands {
         // Phrases that might have filler words around them ("can you pause
         // the music", "what's playing right now").
         if s.contains("pause music") || s.contains("pause the music")
-            || s.contains("pause podcast") || s.contains("pause the podcast") {
+            || s.contains("pause podcast") || s.contains("pause the podcast")
+            || s.contains("stop the music") || s.contains("stop music")
+            || s.contains("stop the podcast") {
             return .pauseMedia
         }
         if s.contains("resume music") || s.contains("resume the podcast")
@@ -268,6 +363,20 @@ enum VoiceCommands {
             }
         }
 
+        // --- Questions, last of all ---
+        // These four match on a word rather than on a whole phrase — "weather",
+        // "who is" — so they run after every command that names itself, or
+        // "read me weather.txt" becomes a forecast.
+        //
+        // A sum, a conversion or a clock is worked out here and now: `Calc`
+        // needs nothing but the phrase, so the answer travels in the command.
+        if let text = Calc.answer(for: s) { return .answer(text) }
+        if let cmd = weatherAsk(s) { return cmd }
+        if s.contains("on this day") || s.contains("today in history") {
+            return .onThisDay
+        }
+        if let subject = lookUpSubject(s) { return .lookUp(subject) }
+
         return nil
     }
 
@@ -281,6 +390,58 @@ enum VoiceCommands {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?;:"))
+    }
+
+    /// "play episode 5" / "play episode five" / "play the fifth episode" → 5.
+    /// nil when the phrase isn't asking for a numbered episode.
+    ///
+    /// The recogniser writes small numbers as words about as often as digits,
+    /// so both have to work. `NumberFormatter` already knows every spelling,
+    /// ordinals included — a hand-written table would only be shorter until it
+    /// met "twenty-third".
+    static func episodeNumber(_ s: String) -> Int? {
+        let words = s.components(separatedBy: " ")
+        guard let i = words.firstIndex(of: "episode") else { return nil }
+        // The words after ("episode twenty three"), then the one before
+        // ("fifth episode"). Neither being a number means this is some other
+        // episode phrase — "next episode", "what episode is this" — not ours.
+        //
+        // Three words at most, longest first: "episode five please" has to try
+        // "five please" and fail before "five" can succeed.
+        var length = min(3, words.count - i - 1)
+        while length >= 1 {
+            let phrase = words[(i + 1)...(i + length)].joined(separator: " ")
+            if let n = number(phrase), n > 0 { return n }
+            // Shrink only past a word that is not itself part of a number.
+            // Dropping "twelve" from "one hundred twelve" would answer 100 to
+            // a question about 112, and a confidently wrong episode is worse
+            // than admitting the phrase wasn't understood.
+            if length > 1, number(words[i + length]) != nil { return nil }
+            length -= 1
+        }
+        if i > 0, let n = number(words[i - 1]), n > 0 { return n }
+        return nil
+    }
+
+    /// A count from digits or from English, cardinal or ordinal — `spellOut`
+    /// reads "five" and "fifth" alike, and is the only style that reads either.
+    ///
+    /// The hyphens matter. Spelled out, "twenty three" is *two thousand and
+    /// three* to `NumberFormatter` and "twenty-three" is 23, and the recogniser
+    /// writes the spaces.
+    private static func number(_ phrase: String) -> Int? {
+        let cleaned = phrase.trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
+        if let n = Int(cleaned) { return n }
+        let f = NumberFormatter()
+        f.numberStyle = .spellOut
+        // Hyphenated only — falling back to the spaced form is exactly the
+        // 2003 bug, so the phrase that fails hyphenated is not a number.
+        //
+        // ponytail: this reads up to ninety-nine spelled out; "one hundred
+        // twelve" doesn't parse in any form and comes back nil. The recogniser
+        // writes numbers that size as digits, which do parse. Write a number
+        // parser only if a spoken three-word episode turns up in practice.
+        return f.number(from: cleaned.replacingOccurrences(of: " ", with: "-"))?.intValue
     }
 
     /// Pull a Spotify search query out of a phrase, or nil if it isn't one.
@@ -307,6 +468,92 @@ enum VoiceCommands {
         }
         body = body.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
         return body.isEmpty ? nil : body
+    }
+
+    /// A weather question, with the city if one was named.
+    ///
+    /// The city trails "in", which nothing else in a weather question uses, so
+    /// one backwards search covers every way of asking it — whatever follows
+    /// the last "in" is the place. No "in" at all means the remembered one.
+    private static func weatherAsk(_ s: String) -> VoiceCommand? {
+        let asks = ["weather", "temperature", "how hot is it", "how cold is it",
+                    "is it raining", "it like outside"]
+        guard asks.contains(where: { s.contains($0) }) else { return nil }
+        if let r = s.range(of: " in ", options: .backwards) {
+            let city = String(s[r.upperBound...])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
+            if !city.isEmpty { return .weather(city) }
+        }
+        return .weather("")
+    }
+
+    /// Pull the subject out of an encyclopedia question, or nil if it isn't one.
+    ///
+    /// Deliberately narrow. "Who is X" is nearly always a person with a page;
+    /// bare "what is X" is not — it is how half of all questions to the AI
+    /// begin, and a lead paragraph is a worse answer than a conversation for
+    /// most of them. So: people, and the three ways of asking outright.
+    private static func lookUpSubject(_ s: String) -> String? {
+        var body = s
+        if let r = body.range(of: " on wikipedia", options: .backwards) {
+            body = String(body[body.startIndex..<r.lowerBound])
+        }
+        guard let stripped = strip(["who is ", "who was ", "who's ", "who are ",
+                                    "who were ", "tell me about ", "look up ",
+                                    "wikipedia "], from: body)
+        else { return nil }
+        let subject = stripped.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
+        // A pronoun, or anything about her, is a conversation and not a
+        // lookup. Five words is the ceiling: past that it is a sentence, and
+        // Wikipedia has no article called a sentence.
+        guard !subject.isEmpty, !pronouns.contains(subject),
+              !subject.hasPrefix("your "), subject.split(separator: " ").count <= 5
+        else { return nil }
+        return subject
+    }
+
+    /// Pull the word out of a definition question, or nil if it isn't one.
+    ///
+    /// Two shapes: "what does X mean" and "define X". One word only — the
+    /// dictionary holds headwords, not phrases, so "what does machine learning
+    /// mean" and "what does that mean" stay with the AI, where a real answer
+    /// lives; a failed lookup in their place would be a worse reply than none.
+    private static func defineWord(_ s: String) -> String? {
+        var body = s
+        if let r = s.range(of: " mean", options: .backwards),
+           s[r.lowerBound...] == " mean" || s[r.lowerBound...] == " means" {
+            body = String(s[s.startIndex..<r.lowerBound])
+            guard let stripped = strip(["what does the word ", "what does ",
+                                        "what's ", "what is "], from: body)
+            else { return nil }
+            body = stripped
+        } else {
+            guard let stripped = strip(["define the word ", "define ",
+                                        "what's the definition of ",
+                                        "what is the definition of ",
+                                        "the definition of ", "definition of "], from: body)
+            else { return nil }
+            body = stripped
+        }
+        body = body.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
+        guard !body.isEmpty, !body.contains(" "), !pronouns.contains(body) else { return nil }
+        return body
+    }
+
+    /// Words that pass the one-word test but mean "the thing you just said".
+    /// A dictionary entry for "that" is never the answer to "what does that
+    /// mean" — the AI has the context that question is about.
+    private static let pronouns: Set<String> = [
+        "it", "that", "this", "these", "those", "he", "she", "they", "them",
+        "everything", "anything", "something", "all", "any",
+        // "Who are you" is the one lookup she must never do.
+        "you", "your", "yours", "me", "my", "i", "we", "us",
+    ]
+
+    /// Drop the first matching prefix, or nil when none of them fit.
+    private static func strip(_ prefixes: [String], from s: String) -> String? {
+        for p in prefixes where s.hasPrefix(p) { return String(s.dropFirst(p.count)) }
+        return nil
     }
 
     /// Match "hermes" or "claude" from the tail of a switch/use phrase.

@@ -26,9 +26,16 @@ final class HelpWindow: NSWindowController {
         cursor in it without a trip to the menu bar. If another launcher \
         already owns that combination, nothing happens; the menu still works.
 
-        Clicking the sprite opens the chat. When she has something to say on \
-        her own, it arrives as a speech bubble beside her; clicking the bubble \
-        opens the chat at that message.
+        **⌥Escape** is the stop, from anywhere: it cuts off the reply she is \
+        speaking, the one still arriving behind it, the book she is reading \
+        and a ringing alarm, all at once. She cannot hear *"stop talking"* \
+        while she is talking — the microphone is closed against her own voice \
+        — so this and the sprite are the two interrupts that work mid-sentence.
+
+        Clicking the sprite opens the chat, except while she is speaking or an \
+        alarm is ringing, when it stops her instead. When she has something to \
+        say on her own, it arrives as a speech bubble beside her; clicking the \
+        bubble opens the chat at that message.
 
         **Who is answering**
 
@@ -140,8 +147,10 @@ final class HelpWindow: NSWindowController {
 
         • Windows: *"go quiet"* / *"hide"* / *"hide yourself"* puts the sprite \
         away, *"come back"* / *"show yourself"* brings her back.
-        • *"stop talking"* / *"be quiet"* cuts off the reply she is speaking \
-        now, without turning anything off.
+        • *"stop talking"* / *"be quiet"* stops everything she is doing out \
+        loud — the spoken reply, the reply still arriving, the book, the \
+        alarm bell — without turning anything off. Same as **⌥Escape** and a \
+        click on the sprite while she talks.
         • *"open settings"* / *"voice settings"*, *"open help"* / *"help"*.
         • *"reload chat"* / *"reload"* rebuilds the page; *"restart hermes"* \
         relaunches the app. Plain *"restart"* is left for the AI, since it is \
@@ -172,7 +181,7 @@ final class HelpWindow: NSWindowController {
 
         **Music and radio**
 
-        *"pause the music"* (or the podcast), *"play music"* to resume, *"next \
+        *"pause the music"* / *"stop the music"* (or the podcast), *"play music"* to resume, *"next \
         track"* / *"skip song"*, *"previous track"*, *"what's playing"* / *"what \
         song is this"* — these drive Music or Spotify, whichever is open. The \
         first one triggers a one-time automation permission prompt, which is \
@@ -181,11 +190,13 @@ final class HelpWindow: NSWindowController {
 
         *"play rainy day jazz on spotify"* — anything of the form *play X on \
         spotify*, plus *"play the X playlist"* — searches Spotify and starts \
-        the best match in the desktop app, playlists included. Needs keys \
-        first: menu bar → *Spotify Keys…*, which explains where to get the \
-        free pair. It searches the public catalog, so editorial and public \
-        playlists are fair game but your own saved ones are not — those belong \
-        to your account, and nothing here logs into it.
+        the best match on your active device, playlists included. Needs a \
+        one-time login: menu bar → *Agent* → *Spotify Login…*, which walks \
+        you through creating a free Spotify developer app and authorizing \
+        with your account. It searches your own saved playlists as well as \
+        the public catalog, and playback uses Spotify Connect — so Spotify \
+        must be running on your phone or computer, with any track started \
+        first so it shows up as an active device. Playback requires Premium.
 
         *"play jazz radio"* — anything of the form *play X radio*, with an \
         optional *some* — searches the public radio-browser.info directory for \
@@ -196,6 +207,61 @@ final class HelpWindow: NSWindowController {
         walks the rest of the results, *"stop the radio"* ends it, *"save this \
         station"* keeps it, after which *"play radio"* on its own starts from \
         your saved ones and *"what station is this"* names the current one.
+
+        *"play sleep with me podcast"* — podcasts live in the same saved list \
+        as radio stations, and *play X podcast* checks that list before it \
+        searches anywhere. Add one under **Voice → Stations & Podcasts…** by \
+        pasting its RSS feed URL: Hermes works out whether a URL is a feed or \
+        a stream when you add it, names the entry from the feed, and starts \
+        with the newest episode. That window is also where you delete either \
+        kind.
+
+        While an episode is playing: *"pause"* and *"resume"* keep your place, \
+        as does *"stop the podcast"* — come back tomorrow and it picks up \
+        where you stopped, unless you had finished, in which case it starts \
+        clean. *"Next episode"* and *"skip the episode"* move back through the \
+        archive, since the list runs newest first; *"previous episode"* moves \
+        the other way. *"Play episode 12"* — or *"play episode twelve"* — \
+        counts from the newest, and *"what episode is this"* names the current \
+        one.
+
+        **Words**
+
+        *"what does ephemeral mean"*, or *"define ephemeral"* — looks the word \
+        up in the free dictionaryapi.dev directory and speaks the first \
+        definition. One word at a time, and only the word leaves your machine. \
+        Phrases, pronouns and anything with no entry go to the AI instead, \
+        which is the better answer for them anyway.
+
+        *"I need inspiration"* / *"inspire me"* speaks a random Kanye West line \
+        from api.kanye.rest. *"I need to relax"* / *"calm me down"* speaks a \
+        random zen quote from zenquotes.io. Both are free and keyless, both \
+        leave your machine, and neither knows anything about you — the request \
+        is the whole of what is sent.
+
+        *"Who is Ada Lovelace"*, *"tell me about the Voyager program"*, *"look \
+        up petrichor"* — reads the opening of the Wikipedia article, cut to \
+        three sentences. Only *who is*, *tell me about*, *look up* and \
+        *wikipedia X* go there: a bare *"what is X"* is how most questions to \
+        the AI begin, and a lead paragraph is the worse answer for them. \
+        Anything with no article, or an ambiguous one, goes on to the AI \
+        instead. *"What happened on this day"* / *"today in history"* speaks \
+        one of the day's entries from the same encyclopedia, picked at random.
+
+        **Weather, sums and the clock**
+
+        *"What's the weather in Portland"* speaks the current temperature, the \
+        sky and today's high and low, from the free Open-Meteo service. It \
+        remembers the last place you named, so *"what's the weather"* on its \
+        own means there from then on — she is never asked where this Mac is, \
+        so there is no location permission and nothing to allow. The place \
+        name is all that leaves the machine.
+
+        *"What's 18 percent of 340"*, *"how many kilometers in five miles"*, \
+        *"convert 100 celsius to fahrenheit"*, *"what time is it in Tokyo"*, \
+        *"what day is it"* — answered on this Mac, with no network and no \
+        model. Sums are plain arithmetic only: no parentheses, no functions. \
+        Anything that isn't one of these three shapes goes to the AI as usual.
 
         **Alarms, timers and briefings**
 
@@ -265,6 +331,29 @@ final class HelpWindow: NSWindowController {
         scroll.documentView = text
         text.autoresizingMask = [.width]
         window.contentView = scroll
-        window.center()
+    }
+
+    /// Centred at show time, not at init: this window is built once and kept,
+    /// and a position worked out on the display arrangement of an hour ago can
+    /// be on a monitor that has since been unplugged. The pointer is the best
+    /// guess at which screen someone is actually looking at — `center()` picks
+    /// the one with the key window, and an accessory app often has none.
+    override func showWindow(_ sender: Any?) {
+        if let window {
+            let screen = NSScreen.screens.first {
+                NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
+            } ?? NSScreen.main
+            if let visible = screen?.visibleFrame {
+                window.setFrameOrigin(NSPoint(
+                    x: visible.midX - window.frame.width / 2,
+                    y: visible.midY - window.frame.height / 2))
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)   // an accessory app is never frontmost
+        super.showWindow(sender)
+        // Activation is a request, not a guarantee — macOS may refuse it while
+        // another app holds focus, and then the window is ordered front of an
+        // application that is still behind. This owes nothing to activation.
+        window?.orderFrontRegardless()
     }
 }

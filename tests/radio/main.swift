@@ -42,4 +42,78 @@ assert(names(twoPartial) == ["Plaza One HLS", "Plaza One 128k MP3"], "\(names(tw
 assert(RadioController.ranked(results, matching: "nightwave").isEmpty)
 assert(RadioController.ranked(results, matching: "  ").isEmpty)
 
+// --- favorites round trip: kinds persist, deletes stick, old files still read ---
+
+let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+    .appendingPathComponent("hermes-favs-\(UUID().uuidString).json")
+let radio = RadioController()
+radio.favoritesURL = tmp
+defer { try? FileManager.default.removeItem(at: tmp) }
+
+assert(radio.favorites().isEmpty)   // no file yet is not a crash
+
+let feed = URL(string: "https://rss.art19.com/hello-from-magic-tavern")!
+let stream = URL(string: "http://live.example.com/jazz")!
+radio.addFavorite(name: "Hello From The Magic Tavern", url: feed, kind: .podcast)
+radio.addFavorite(name: "Jazz24", url: stream)
+
+// The kind is what tells playback whether to resolve a feed or open audio, so
+// it has to survive the file.
+assert(radio.favorites().map { $0.kind } == [.podcast, .station],
+       "\(radio.favorites().map { $0.kind })")
+assert(radio.favoriteNamed("magic tavern")?.kind == .podcast)
+assert(radio.favoriteNamed("jazz")?.kind == .station)
+
+// Dedupe on URL, not name.
+radio.addFavorite(name: "Magic Tavern again", url: feed, kind: .podcast)
+assert(radio.favorites().count == 2)
+
+radio.removeFavorite(url: feed)
+assert(radio.favorites().map { $0.name } == ["Jazz24"], "\(radio.favorites().map { $0.name })")
+assert(radio.favoriteNamed("magic tavern") == nil)
+
+// A file written before podcasts existed has no "kind" — those are stations,
+// not a parse failure that drops the entry.
+let legacy = #"[{"name":"Plaza One","url":"http://plaza.one/mp3"}]"#
+try! legacy.write(to: tmp, atomically: true, encoding: .utf8)
+assert(radio.favorites().count == 1, "legacy entry dropped")
+assert(radio.favorites()[0].kind == .station)
+
+// A corrupt file is an empty list, never a crash.
+try! "{ not json".write(to: tmp, atomically: true, encoding: .utf8)
+assert(radio.favorites().isEmpty)
+
+// --- resume position: what counts as a place worth coming back to ---
+
+let posFile = URL(fileURLWithPath: NSTemporaryDirectory())
+    .appendingPathComponent("hermes-pos-\(UUID().uuidString).json")
+radio.positionsURL = posFile
+defer { try? FileManager.default.removeItem(at: posFile) }
+
+let ep = URL(string: "https://example.com/s6e1.mp3")!
+assert(radio.position(for: ep) == nil)   // never started
+
+func writePositions(_ d: [String: Double]) {
+    try! JSONSerialization.data(withJSONObject: d).write(to: posFile)
+}
+
+// Forty minutes in is a place to come back to.
+writePositions([ep.absoluteString: 2400])
+assert(radio.position(for: ep) == 2400)
+
+// Ten seconds in is not — resuming there is indistinguishable from starting,
+// and costs a seek that can only go wrong.
+writePositions([ep.absoluteString: 10])
+assert(radio.position(for: ep) == nil)
+
+// A different episode of the same show has its own place.
+let other = URL(string: "https://example.com/s5e40.mp3")!
+writePositions([ep.absoluteString: 2400, other.absoluteString: 61])
+assert(radio.position(for: ep) == 2400)
+assert(radio.position(for: other) == 61)
+
+// A corrupt file loses places, not the app.
+try! "not json".write(to: posFile, atomically: true, encoding: .utf8)
+assert(radio.position(for: ep) == nil)
+
 print("ok")

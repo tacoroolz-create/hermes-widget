@@ -177,7 +177,7 @@ async function loadCharacters() {
 let currentExpression = '';
 let reactTimeout = null;
 
-function setPortraitExpression(expr) {
+function setPortraitExpression(expr, toNative = true) {
   // Map unknown expressions to neutral
   const mapped = EMOTION_TO_SPRITE[expr] ? expr : 'neutral';
 
@@ -187,7 +187,11 @@ function setPortraitExpression(expr) {
 
   // The native sprite is the widget's body sprite — it only needs the changes,
   // since Core Animation plays each one-shot once per expression, same as CSS.
-  if (mapped !== prevExpression) toSprite({ expr: mapped });
+  // `toNative` is false for the post-reply neutral reset: in voice mode the
+  // native sprite is driven by the speech timeline (dominant at start, neutral
+  // at end), not by the text stream, so a delayed reset here would blank her
+  // face mid-sentence.
+  if (mapped !== prevExpression && toNative) toSprite({ expr: mapped });
 
   // Portrait frame. Guard this block rather than returning from the whole
   // function: the widget's chat window has no portrait, and an early return
@@ -288,6 +292,39 @@ function detectExpression(text) {
   }
 
   return 'neutral';
+}
+
+// The reply's single mood for voice mode: one face and one sound at the start
+// of speech, instead of a face per emoji as the text streams in. The mood is
+// whichever expression turns up most often across the whole reply — emoji,
+// kaomoji and text patterns all count, and ties break toward the earlier tier
+// (emoji > kaomoji > text), which is the order they are tallied in.
+function dominantExpression(text) {
+  const tally = {};
+  const order = [];
+  const bump = (expr, n) => {
+    if (!n) return;
+    if (!(expr in tally)) { tally[expr] = 0; order.push(expr); }
+    tally[expr] += n;
+  };
+  for (const e of EMOJI_MAP) bump(e.expr, countMatches(e.re, text));
+  for (const k of KAOMOJI_MAP) bump(k.expr, countMatches(k.re, text));
+  for (const p of TEXT_PATTERNS) bump(p.expr, countMatches(p.re, text));
+  let best = 'neutral';
+  let bestN = 0;
+  for (const expr of order) {
+    if (tally[expr] > bestN) { best = expr; bestN = tally[expr]; }
+  }
+  return best;
+}
+
+// Count every occurrence of a regex in text. The maps' regexes are written
+// without the global flag (they are used for a single `.test` elsewhere), so a
+// global copy is built here to count all matches rather than just the first.
+function countMatches(re, text) {
+  const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
+  const m = text.match(new RegExp(re.source, flags));
+  return m ? m.length : 0;
 }
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -722,7 +759,6 @@ async function send(userText) {
             scrollBottom();
           }
           bodyEl.classList.add('stream-cursor');
-          setPortraitExpression(detectExpression(fullContent));
           setStatus('STREAMING', 'busy');
         }
 
@@ -745,10 +781,10 @@ async function send(userText) {
     history.push({ role: 'assistant', content: fullContent || '(no content)' });
     saveHistory();
     setStatus('READY', 'ready');
-    setTimeout(() => setPortraitExpression('neutral'), 2500);
+    setTimeout(() => setPortraitExpression('neutral', false), 2500);
     // The host decides whether this warrants a bubble — it knows whether the
     // chat window is on screen right now and this page does not.
-    toSprite({ event: 'reply', text: fullContent });
+    toSprite({ event: 'reply', text: fullContent, mood: dominantExpression(fullContent) });
 
   } catch (err) {
     // An abort is the user cancelling — STOP, clearing, or switching backends.
@@ -863,8 +899,10 @@ async function testSettings() {
 function applySettings() {
   cfg = { ...cfg, ...readSettingsForm() };
   // Reflect normalization back into the form so what you see is what was saved.
-  $('cfg-endpoint').value = cfg.endpoint;
-  $('cfg-model').value    = cfg.model;
+  $('cfg-endpoint').value  = cfg.endpoint;
+  $('cfg-model').value     = cfg.model;
+  $('cfg-maxtokens').value = cfg.maxTokens;
+  if ($('cfg-context').value.trim()) $('cfg-context').value = cfg.contextLength;
 
   localStorage.setItem('hermes-firstrun', '1');
   saveConfig();
@@ -875,6 +913,7 @@ function applySettings() {
   if (!override) rememberContext(cfg.model, 0);
   applyModelContext(cfg.model, override);
   closeSettings();
+  appendSystemMsg(`\u25c6 Settings saved \u2014 ${cfg.model} @ ${cfg.endpoint}`);
   probeLink();
 }
 
@@ -1037,6 +1076,12 @@ async function cmdModel(args) {
   }
 
   const newModel = args.trim();
+  // Same contract as /character: reject what we know is wrong, allow anything
+  // when the server never told us what exists (direct mode, offline probe).
+  if (availableModels.length && !availableModels.includes(newModel)) {
+    appendSystemMsg(`\u25c6 No such model: ${newModel}\n\u25c6 Available: ${availableModels.join(', ')}`);
+    return;
+  }
   const oldModel = cfg.model;
   cfg.model = newModel;
   saveConfig();

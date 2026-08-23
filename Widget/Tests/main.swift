@@ -20,6 +20,16 @@ assert(Voice.command(in: "hey hermes") == "")
 // A false start: the last wake word wins.
 assert(Voice.command(in: "hey hermes uh hey hermes what time is it") == "what time is it")
 
+// --- near-wake: half her name in the tail, no full match ---
+
+assert(Voice.nearWake("the radio said hermez"))
+assert(Voice.nearWake("hey"))
+// A full match is not a near one — that path pauses instead of ducking.
+assert(!Voice.nearWake("hey hermes what time is it"))
+// Her name scrolled out of the tail; nobody just said it.
+assert(!Voice.nearWake("hermes one two three four five six seven"))
+assert(!Voice.nearWake("a perfectly ordinary sentence"))
+
 // A custom phrase, including one-word and three-word ones.
 assert(Voice.command(in: "computer what time is it", wake: "computer") == "what time is it")
 assert(Voice.command(in: "hey hermes what time is it", wake: "computer") == nil)
@@ -36,6 +46,20 @@ assert(Voice.plain("**bold** and `code`") == "bold and code")
 assert(Voice.plain("# Heading\n- one\n- two") == "Heading\none\ntwo")
 assert(Voice.plain("see [the docs](http://x.y)") == "see the docs")
 assert(Voice.plain("before\n```\nlet x = 1\n```\nafter") == "before\n (code) \nafter")
+
+// --- splitSentences: a long reply is chunked, not truncated ---
+// The bug this guards: a 1200-char cap used to cut her off mid-word ("I can p").
+let long = String(repeating: "This is a sentence. ", count: 200)   // 4000 chars
+let pieces = Voice.splitSentences(long, max: 1200)
+assert(pieces.count > 1)
+assert(pieces.allSatisfy { $0.count <= 1200 })
+// Nothing dropped: the pieces put back together are the whole thing again.
+assert(pieces.joined().replacingOccurrences(of: " ", with: "")
+       == long.replacingOccurrences(of: " ", with: ""))
+// Cuts land on sentence ends, not mid-word.
+assert(pieces.dropLast().allSatisfy { $0.hasSuffix(".") })
+// Short text is one piece and comes back untouched.
+assert(Voice.splitSentences("Short reply.", max: 1200) == ["Short reply."])
 
 
 import Foundation

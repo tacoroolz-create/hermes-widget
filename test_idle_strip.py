@@ -7,6 +7,11 @@ drift apart: the web view and the widget simply animate differently. The strip
 width is the third copy of the same number. This checks all three agree.
 """
 
+# macOS ships Python 3.9, and it is the interpreter the bundled serve.py
+# runs this with. `X | None` in an annotation is evaluated at def time there
+# and raises TypeError; this defers every annotation to a string instead.
+from __future__ import annotations
+
 import json
 import re
 import sys

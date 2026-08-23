@@ -19,6 +19,11 @@ clip's median pose and applied to all of them. Registering each frame separately
 — which is right for a contact sheet, where every cell is drawn at its own scale
 — would pin her head and feet in place and cancel the animation.
 
+What each frame does get of its own is a translation that puts her feet back on
+the spot the median frame stands on. The model shifts the whole figure sideways
+when she shifts her weight, and a figure that translates while its feet are on
+the ground is moonwalking; the pose is the animation, the travel is not (`drift`).
+
 A generated clip does not loop: played end to end it snaps back on the wrap. So
 the usable idle is a sub-range whose ends meet, which this searches for. Frames
 are then dropped to fit `--cells`, because the strip becomes one texture and a
@@ -28,6 +33,7 @@ It writes the strip, then prints the `idle` block for characters.json and the
 `@keyframes` for style.css — the same timeline spelled three ways, which
 `test_idle_strip.py` exists to catch drifting apart.
 
+    --plant <dir>       re-plant the feet of a strip already built, in place
     --range i,j[,step]  use these frames instead of searching for the loop
     --cells n           most cells the strip may hold (default 40)
     --cols n            lay the strip out as a grid this many cells wide
@@ -51,6 +57,11 @@ cell 0 holds for the remainder, so `--seconds 180 --fps 6` is a gesture every
 three minutes rather than one that never stops. Give `--fps` the rate the cells
 were sampled at and the movement plays at the speed it was rendered.
 """
+
+# macOS ships Python 3.9, and it is the interpreter the bundled serve.py
+# runs this with. `X | None` in an annotation is evaluated at def time there
+# and raises TypeError; this defers every annotation to a string instead.
+from __future__ import annotations
 
 import json
 import statistics
@@ -118,6 +129,103 @@ def loop(paths: list[Path], probes: list[Image.Image]) -> tuple[int, int]:
     return i, j
 
 
+BOOT = 0.10        # of her height: the band of her that the floor holds still
+
+
+def boots(a: Image.Image, h: int) -> Image.Image:
+    """The bottom `h` rows of the figure — her boots and the floor under them."""
+    y1 = a.getbbox()[3]
+    return a.crop((0, y1 - h, a.width, y1))
+
+
+def slip(band: Image.Image, ref: Image.Image) -> int:
+    """How far sideways `band` sits from `ref` — the offset that best covers it.
+
+    A best-fit translation of the whole band, not the position of any point in
+    it, because there is no point to anchor to: she is redrawn whole in every
+    frame, so a toe lifts, a heel rolls, and the patch actually touching the
+    floor is two blobs in one frame and one in the next. Its centroid swings
+    ±13px on this clip, which slid 3 — correcting by that would be the worse
+    moonwalk. A shape that changes still overlaps itself best at the offset it
+    travelled by, which is the one number wanted here.
+    """
+    span = max(2, round(band.width * 0.05))
+    # Negated: the shift that *moves* it onto the reference is the opposite of
+    # where it sits, and every caller wants where it sits.
+    return -min(range(-span, span + 1),
+                key=lambda s: sum(i * v for i, v in enumerate(ImageChops.difference(
+                    ImageChops.offset(band, s, 0), ref).histogram())))
+
+
+def drift(alphas: list[Image.Image]) -> list[tuple[int, int]]:
+    """Each frame's travel against the clip's median, in the clip's own pixels.
+
+    A video model is not asked to keep her feet still and does not: shifting her
+    weight translates the whole figure a few pixels, so her boots glide along the
+    floor a cycle at a time — the moonwalk. One transform for the whole clip
+    cannot take it out, because it is not the camera that moved.
+
+    Subtracting this per frame is a *translation only*, which is why it does not
+    contradict the shared transform above: what registering each frame
+    separately would have cancelled is the per-frame scale and the head anchor,
+    not this. The pose still animates; it animates over feet that stay put.
+
+    Vertical is the floor line itself — the last row of alpha — which is the one
+    measurement a changing contact patch cannot move. The band is cut from each
+    frame's own bottom, so the two axes do not fight over the same pixels.
+
+    It is wrong for a clip where she is meant to travel: a step to the side would
+    come out as the floor sliding under her. An idle stance does not travel, and
+    anything far enough to be a step prints a warning rather than doing it in
+    silence.
+    """
+    floors = [a.getbbox()[3] for a in alphas]
+    h = round(statistics.median(f - a.getbbox()[1] for a, f in zip(alphas, floors)) * BOOT)
+    ref = boots(alphas[0], h)
+    slips = [slip(boots(a, h), ref) for a in alphas]
+    # median_low, not median: an even-length clip has no middle frame, and half a
+    # pixel of offset is a rounding decision made 40 times on the same body.
+    mx, my = statistics.median_low(slips), statistics.median_low(floors)
+    return [(x - mx, y - my) for x, y in zip(slips, floors)]
+
+
+def replant(out: Path) -> None:
+    """Take the slide out of a strip already built, for a clip that is gone.
+
+    The frames do not survive a build — only the strip does — and this repo's
+    first video idle was cut before any of this existed. The correction is a
+    translation, so it comes out of the finished cells as well as it would have
+    come out of the frames; the cells carry margin on both sides, so shifting
+    one a few px moves nothing into its neighbour.
+    """
+    path = out / "idle_strip.png"
+    strip = Image.open(path).convert("RGBA")
+    across, down = strip.width // CELL[0], strip.height // CELL[1]
+    cells = [strip.crop((c * CELL[0], r * CELL[1], (c + 1) * CELL[0], (r + 1) * CELL[1]))
+             for r in range(down) for c in range(across)]
+    slide = drift([c.getchannel("A").point(lambda v: 255 if v >= SOLID else 0) for c in cells])
+    fixed = Image.new("RGBA", strip.size, (0, 0, 0, 0))
+    for n, (cell, (ox, oy)) in enumerate(zip(cells, slide)):
+        # Shifted inside its own cell and copied whole, with no alpha mask
+        # anywhere: pasting an RGBA image through itself squares its alpha, and
+        # a second pass over a built strip would eat the edge it already keyed.
+        tile = Image.new("RGBA", CELL, (0, 0, 0, 0))
+        tile.paste(cell, (-round(ox), -round(oy)))
+        fixed.paste(tile, (n % across * CELL[0], n // across * CELL[1]))
+    report(slide, 1.0)
+    save(fixed, path)
+    print(f"  {len(cells)} cells re-planted in {path}")
+
+
+def report(slide: list[tuple[float, float]], scale: float) -> None:
+    """What the plant moved, in strip pixels, and whether it should have."""
+    worst = max(max(abs(ox), abs(oy)) for ox, oy in slide) * scale
+    print(f"  feet drift ±{worst:.1f}px across the clip, taken out per frame")
+    if worst > CELL[0] * 0.05:
+        print("  ! that is a long way for a stance — if she steps in this clip, planting "
+              "her boots drags the rest of her back instead")
+
+
 def flag(args: list[str], name: str, default=None):
     return args[args.index(name) + 1] if name in args else default
 
@@ -174,6 +282,9 @@ def keyframes(name: str, steps: list[tuple[float, int]], cols: int) -> None:
 
 def main() -> None:
     argv = sys.argv[1:]
+    if name := flag(argv, "--plant"):
+        replant(ROOT / name)
+        return
     if name := flag(argv, "--css"):
         chars = json.loads((ROOT / "characters.json").read_text())["characters"]
         idle = chars.get(name, {}).get("idle")
@@ -264,12 +375,18 @@ def main() -> None:
           f"offset ({dx:+d},{dy:+d}); head {statistics.median(m[0] for m in metrics) * scale:.0f}px "
           f"against its {ref_hw * fit:.0f}")
 
+    # The shared transform places the clip; this places each frame within it, so
+    # her boots stay on one spot of floor while the rest of her moves.
+    slide = drift(solid)
+    report(slide, scale)
+
     across = cols or len(frames)
     down = -(-len(frames) // across)
     strip = Image.new("RGBA", (CELL[0] * across, CELL[1] * down), (0, 0, 0, 0))
-    for n, f in enumerate(frames):
+    for n, (f, (ox, oy)) in enumerate(zip(frames, slide)):
         c = f.resize((round(f.width * scale), round(f.height * scale)), Image.LANCZOS)
-        strip.paste(c, (n % across * CELL[0] + dx, n // across * CELL[1] + dy), c)
+        strip.paste(c, (n % across * CELL[0] + dx - round(ox * scale),
+                        n // across * CELL[1] + dy - round(oy * scale)), c)
     if max(strip.size) > 16384:
         print(f"  ! {strip.size} is past the 16384px a texture may be — pass --cols")
     save(strip, out / "idle_strip.png")

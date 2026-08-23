@@ -58,6 +58,19 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Speech is transcribed on this Mac to hear "Hey Hermes" and what you say next.</string>
 
+	<!-- Custom URL scheme for Spotify OAuth callback. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+	    <dict>
+	        <key>CFBundleURLName</key>
+	        <string>com.clockworkwellness.hermes-widget.spotify</string>
+	        <key>CFBundleURLSchemes</key>
+	        <array>
+	            <string>hermes-widget</string>
+	        </array>
+	    </dict>
+	</array>
+
 	<!-- The chat is served by serve.py over plain HTTP on the loopback
 	     interface. Nothing else is exempted. -->
 	<key>NSAppTransportSecurity</key>

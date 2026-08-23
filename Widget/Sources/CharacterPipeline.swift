@@ -64,21 +64,52 @@ enum CharacterPipeline {
 
     // MARK: - Building from one image
 
+    /// A build in progress, so the Cancel button on the progress sheet is a
+    /// real one rather than a way to hide the sheet while the minute of work
+    /// carries on and adopts a character nobody is waiting for any more.
+    ///
+    /// Main thread only, both sides: `build` fills `process` in on main, so a
+    /// `cancel()` that lands before the child is even up is still honoured
+    /// the moment there is something to kill.
+    final class Build {
+        fileprivate var process: Process?
+        fileprivate(set) var cancelled = false
+
+        func cancel() {
+            cancelled = true
+            process?.terminate()
+        }
+    }
+
     /// Run `tools_build_char.py <image> <slug>`, writing into the user's
     /// characters directory. Long enough to block on — a minute or so — so it
     /// runs off the main queue and reports back on it.
+    ///
+    /// The returned handle is the interrupt: `cancel()` kills the child, and
+    /// the half-written character directory is removed on the way out by the
+    /// same path a failed build uses.
+    @discardableResult
     static func build(image: URL, name: String, glow: Bool,
-                      then done: @escaping (Result<String, Error>) -> Void) {
+                      then done: @escaping (Result<String, Error>) -> Void) -> Build {
+        let handle = Build()
         let finish = { (result: Result<String, Error>) in
             DispatchQueue.main.async { done(result) }
         }
         let slug: String
-        do { slug = try self.slug(from: name) } catch { return finish(.failure(error)) }
+        do { slug = try self.slug(from: name) } catch {
+            finish(.failure(error))
+            return handle
+        }
 
         guard let script = Bundle.main.url(forResource: "tools_build_char", withExtension: "py",
-                                           subdirectory: "web")
-        else { return finish(.failure(Failure.noScript)) }
-        guard let python = python() else { return finish(.failure(Failure.noPython)) }
+                                           subdirectory: "web") else {
+            finish(.failure(Failure.noScript))
+            return handle
+        }
+        guard let python = python() else {
+            finish(.failure(Failure.noPython))
+            return handle
+        }
 
         DispatchQueue.global(qos: .userInitiated).async {
             guard hasPillow(python) else { return finish(.failure(Failure.noPillow)) }
@@ -103,6 +134,12 @@ enum CharacterPipeline {
             do { try process.run() } catch {
                 return finish(.failure(Failure.scriptFailed(error.localizedDescription)))
             }
+            // The child is up: hand it to the Cancel button, and honour a
+            // cancel that got here first.
+            DispatchQueue.main.async {
+                handle.process = process
+                if handle.cancelled { process.terminate() }
+            }
             // Read before waiting: a pipe that fills up blocks the child, and
             // this one prints a line per frame.
             let output = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -122,6 +159,7 @@ enum CharacterPipeline {
             writeManifest(slug: slug, label: name, log: log)
             finish(.success(slug))
         }
+        return handle
     }
 
     /// `--glow` prints the block characters.json wants; the label is whatever

@@ -8,7 +8,7 @@ private enum Tag {
     static let chat = 1, sprite = 2, size = 3, login = 4, voice = 5, voices = 6
     static let backends = 7, characters = 8, inputs = 9, outputs = 10, folder = 11
     static let wake = 12, profiles = 13, background = 14
-    static let reading = 15, readingList = 16
+    static let reading = 15, readingList = 16, hush = 17
 }
 
 /// Which Hermes profile answers — its own home directory, key and api_server
@@ -193,6 +193,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var help: HelpWindow?
     private var statusItem: NSStatusItem?
     private var hotkey: Hotkey?
+    /// The panic stop, ⌥Escape. Separate from `hotkey` so one being taken by
+    /// another app does not cost the other.
+    private var hushKey: Hotkey?
+    /// Bumped by every "stop". Anything that answers over the network captures
+    /// it before it asks and checks it before it speaks, so a stop said in the
+    /// second the lookup took beats it home. See `hush` and `stillWanted`.
+    private var interruptEpoch = 0
     /// Alarms, timers and scheduled briefings. Created up front: pending
     /// entries load from disk at launch and must tick whether or not anything
     /// has spoken to it yet.
@@ -204,6 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pausedReadingOnWake = false
     /// Reading List management window — kept around so it survives closing.
     private var readingListController: ReadingListController?
+    /// Saved stations and podcasts, added and deleted in one window.
+    private var stationsController: StationsWindowController?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let proxy: ProxyProcess
@@ -236,15 +245,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Clicking her toggles the chat. If she is mid-bubble, the click is
         // answering the bubble — dismiss it rather than leaving it hanging over
         // a conversation the user is now reading.
-        sprite.onClick = { [weak self] in self?.toggleChat() }
+        sprite.onClick = { [weak self] in
+            // Clicking her opens the chat, always. It used to double as "be
+            // quiet" while she spoke, but that meant reading the reply killed
+            // the voice reading it — and with barge-in ("hey hermes, stop
+            // talking") the click no longer has to be the interrupt. ⌥Escape
+            // and the menu's Hush still stop a ringing alarm.
+            self?.toggleChat()
+        }
         bubble.onClick = { [weak self] in self?.showChat() }
 
         chat.onExpression = { [weak sprite, weak self] in
             sprite?.set(expression: $0)
             self?.voice.playExpression($0)
         }
-        chat.onReply = { [weak self] text in
-            self?.voice.speak(text)
+        // The speech timeline's own expression: the reply's dominant mood,
+        // fired when audio starts (not when the text streamed in), and neutral
+        // when it ends. Same action as `chat.onExpression` — a different clock.
+        voice.onExpression = { [weak sprite, weak self] in
+            sprite?.set(expression: $0)
+            self?.voice.playExpression($0)
+        }
+        chat.onReply = { [weak self] text, mood in
+            self?.voice.speak(text, expression: mood)
             self?.messageArrived()
         }
 
@@ -311,8 +334,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // won't start playback if nothing was paused. Checking duckMedia here
         // instead would leave music stuck if the user toggled ducking off
         // between the pause and the resume.
+        // Her name came through half-heard — drop the stream's volume so the
+        // retry is not fighting it. This is the override that does not need a
+        // clean match to fire.
+        voice.onNearWake = { [weak self] in self?.radio.duckVolume() }
+
         voice.onDoneSpeaking = { [weak self] in
             self?.media.resume()
+            self?.radio.unduckVolume()
             self?.radio.resume()
             self?.resumeWakePausedReading()
         }
@@ -340,6 +369,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.voice.speak("That station isn't responding. Try another one.", force: true)
         }
 
+        // Every route into an episode — "play X podcast", "next episode",
+        // "play episode 5", the window's Play button — lands here, so the
+        // announcement is written once.
+        radio.onEpisodeChange = { [weak self] episode in
+            self?.voice.speak("Episode \(episode.title).", force: true)
+        }
+
         // Dropping a folder on her is the shortest possible way to say "work
         // here" — no panel, no path typed, which is the whole point of the app.
         sprite.onDrop = { [weak self] urls in self?.handleDrop(urls) }
@@ -352,6 +388,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // is. Nil back means another launcher owns the combination — no alert,
         // the menu bar and the sprite both still work.
         hotkey = Hotkey.optionSpace { [weak self] in self?.summon() }
+        // The other half: she can be summoned from anywhere, so she has to be
+        // stoppable from anywhere too.
+        hushKey = Hotkey.optionEscape { [weak self] in self?.hush() }
 
         // No-op until Info.plist names a feed — see Updater.
         Updater.shared.start()
@@ -369,6 +408,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.showOnboarding(page: .character, firstRun: true)
             }
+        }
+    }
+
+    /// Custom URL scheme handler — Spotify OAuth redirects here after the
+    /// user logs in. The scheme (`hermes-widget://`) is registered in
+    /// Info.plist under CFBundleURLTypes.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == SpotifyController.redirectScheme {
+            spotify.handleURL(url)
         }
     }
 
@@ -530,8 +578,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       keyEquivalent: "").tag = Tag.folder
         agent.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
                       keyEquivalent: "")
-        agent.addItem(withTitle: "Spotify Keys…",
-                      action: #selector(menuSpotifyKeys), keyEquivalent: "")
+        agent.addItem(withTitle: "Spotify Login…",
+                      action: #selector(menuSpotifyLogin), keyEquivalent: "")
         menu.addItem(submenu(agent, titled: "Agent"))
 
         let voices = NSMenu()
@@ -539,6 +587,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                        action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
         voices.addItem(withTitle: "Voice Replies Only",
                        action: #selector(menuToggleBackground), keyEquivalent: "").tag = Tag.background
+        voices.addItem(withTitle: "Stop Talking",
+                       action: #selector(menuHush), keyEquivalent: "").tag = Tag.hush
+        voices.addItem(.separator())
         voices.addItem(withTitle: "Voice Settings…",
                        action: #selector(menuVoiceSettings), keyEquivalent: "").tag = Tag.wake
         voices.addItem(withTitle: "Endpoints…",
@@ -554,6 +605,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                        action: #selector(menuAddReadingFile), keyEquivalent: "").tag = Tag.reading
         voices.addItem(withTitle: "Reading List…",
                        action: #selector(menuReadingList), keyEquivalent: "").tag = Tag.readingList
+        voices.addItem(withTitle: "Stations & Podcasts…",
+                       action: #selector(menuStations), keyEquivalent: "")
         menu.addItem(submenu(voices, titled: "Voice"))
 
         let app = NSMenu()
@@ -713,12 +766,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         readingListController?.showWindow(nil)
     }
 
+    /// Open the Stations & Podcasts window. Playback is handed back through
+    /// `playStations` so the list behind "next station" stays the one that
+    /// started it.
+    @objc private func menuStations() {
+        if stationsController == nil {
+            stationsController = StationsWindowController(radio: radio) { [weak self] station in
+                self?.playStations([station], at: 0)
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        stationsController?.showWindow(nil)
+    }
+
     // MARK: - Spoken commands
 
     /// Execute a voice command matched by `VoiceCommands.match` — the spoken
     /// equivalent of clicking the menu item. Each case calls the same code path
     /// the menu does, so there is one source of truth per action.
     private func executeVoiceCommand(_ cmd: VoiceCommand) {
+        // Any command that means "stop" also cancels what an earlier command
+        // still has in flight. Without this, "define ephemeral" followed by
+        // "be quiet" still reads the definition out, and "stop the radio"
+        // during a station search still starts a station a moment later.
+        if cmd.isStop { interruptEpoch &+= 1 }
+        let mark = interruptEpoch
+
         switch cmd {
         case .switchBackend(let name):
             // Same path as menuSetBackend: post to the proxy, reload on change.
@@ -735,8 +808,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sprite?.setVisible(true)
             endDuck()
         case .stopTalking:
-            voice.stopSpeaking()
-            endDuck()
+            // Not just the synthesiser: the reply still streaming, the book
+            // and a ringing alarm all count as her talking. `hush` releases
+            // the duck itself, so no `endDuck()` here.
+            hush()
         case .openSettings:
             menuVoiceSettings()
             endDuck()
@@ -793,9 +868,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reader?.stop()
         // --- Media control (music/podcasts) ---
         case .pauseMedia:
-            media.userPause()
+            // Her own stream is "the music" whenever it is on — a media key
+            // would pause Music or Spotify and leave the radio playing. Test
+            // `current`, not `isPlaying`: the wake-word duck clears the latter.
+            //
+            // A podcast pauses and keeps its place; a live stream stops, since
+            // there is no place in a live stream to come back to.
+            if radio.current?.kind == .podcast {
+                radio.userPause()
+                voice.speak("Paused.", force: true)
+            } else if radio.current != nil {
+                radio.stop()
+                voice.speak("Radio stopped.", force: true)
+            } else {
+                // Then whatever she started on Spotify — that plays on the
+                // account's active device, which may well be a phone the
+                // media key cannot reach. No-op unless she started it, and
+                // the key is still the answer when it was not.
+                spotify.pause { [weak self] stopped in
+                    guard !stopped else { return }
+                    self?.media.userPause()
+                }
+            }
         case .resumeMedia:
-            media.userResume()
+            // Release the wake duck first: this command speaks no reply, so
+            // nothing else would, and the music paused on wake would stay
+            // paused. Her own resume is a no-op inside it while userPaused
+            // is still set, which is why it runs before the line below.
+            endDuck()
+            // Her own paused episode wins over the media key, which would
+            // resume Spotify and leave the episode sitting where it stopped.
+            // No spoken confirmation: the episode itself is the confirmation,
+            // and a reply here would talk over the first seconds of it.
+            if !radio.userResume() { media.userResume() }
         case .nextTrack:
             // Release the duck first: skipping while duck-paused would change
             // the track silently and leave the music stopped.
@@ -812,24 +917,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         force: true)
         // --- Spotify ---
         case .playSpotify(let query):
-            // Release the duck: the AppleScript play starts audio, and a
-            // pending auto-resume would toggle the media key on top of it and
-            // pause what she just started.
+            // Release the duck: the Web API play starts audio on the user's
+            // active Spotify device, and a pending auto-resume would toggle
+            // the media key on top of it and pause what she just started.
             endDuck()
             spotify.play(query) { [weak self] result in
-                guard let self else { return }
+                guard let self, self.stillWanted(mark) else { return }
                 switch result {
                 case .success(let hit):
                     self.voice.speak(hit.isPlaylist ? "Playing \(hit.name)."
                                                     : "Playing \(hit.name) on Spotify.",
                                      force: true)
-                case .failure(.noCredentials):
-                    self.voice.speak("Spotify isn't set up yet. Add your Spotify keys "
-                                     + "from the menu bar, under Spotify Keys.", force: true)
+                case .failure(.notConfigured):
+                    self.voice.speak("Spotify isn't set up yet. Use Spotify Login "
+                                     + "from the menu bar, under Agent.", force: true)
+                case .failure(.notAuthorized):
+                    self.voice.speak("Spotify needs you to log in first. "
+                                     + "Use Spotify Login from the menu bar.", force: true)
+                case .failure(.noActiveDevice):
+                    self.voice.speak("Spotify isn't running. Open it on your phone "
+                                     + "or computer, start any track, then try again.",
+                                     force: true)
                 case .failure(.noMatch):
                     self.voice.speak("I couldn't find \(query) on Spotify.", force: true)
                 case .failure(.network):
-                    self.voice.speak("Spotify didn't answer. Check the connection or the keys.",
+                    self.voice.speak("Spotify didn't answer. Check the connection.",
+                                     force: true)
+                case .failure(.premiumRequired):
+                    self.voice.speak("Spotify playback needs a Premium account.",
                                      force: true)
                 }
             }
@@ -847,22 +962,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // Favorite match: play it with the rest of the favorites behind it,
             // so "next station" has somewhere to go from here too.
-            if let favURL = radio.favoriteNamed(genre) {
+            if let fav = radio.favoriteNamed(genre) {
                 let favs = favoriteStations
-                playStations(favs, at: favs.firstIndex { $0.url == favURL } ?? 0)
+                playStations(favs, at: favs.firstIndex { $0.url == fav.url } ?? 0)
                 return
             }
             // Otherwise search radio-browser by tag, take the first result.
             // No tag hits: try it as a station name instead ("plaza one" is a
             // station, not a genre), and only then give up.
             radio.searchByTag(tag: genre) { [weak self] stations in
-                guard let self else { return }
+                guard let self, self.stillWanted(mark) else { return }
                 if !stations.isEmpty {
                     self.playStations(stations, at: 0)
                     return
                 }
                 self.radio.searchByName(name: genre) { [weak self] named in
-                    guard let self else { return }
+                    guard let self, self.stillWanted(mark) else { return }
                     guard !named.isEmpty else {
                         self.voice.speak("No stations found for \(genre).", force: true)
                         return
@@ -873,6 +988,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .stopRadio:
             radio.stop()
             voice.speak("Radio stopped.", force: true)
+        // --- Podcast episodes ---
+        case .nextEpisode, .previousEpisode:
+            guard radio.current?.kind == .podcast else {
+                voice.speak("No podcast is playing.", force: true)
+                return
+            }
+            // Newest first, so "next" walks back through the archive and runs
+            // out at the oldest; "previous" runs out at the newest.
+            let moved = cmd == .nextEpisode ? radio.nextEpisode() : radio.previousEpisode()
+            if !moved {
+                voice.speak(cmd == .nextEpisode ? "That's the oldest episode I have."
+                                                : "That's the newest episode.",
+                            force: true)
+            }
+        case .playEpisode(let number):
+            guard let station = radio.current, station.kind == .podcast else {
+                voice.speak("Play a podcast first, then ask for an episode.", force: true)
+                return
+            }
+            // Spoken numbers count from one; the list counts from zero.
+            let index = number - 1
+            if radio.playEpisode(at: index) { return }
+            // The whole feed is already loaded, so a miss means there is no
+            // such episode — say the count rather than quietly playing the
+            // oldest one instead.
+            if !radio.episodes.isEmpty {
+                voice.speak("\(station.name) only has \(radio.episodes.count) episodes.",
+                            force: true)
+                return
+            }
+            radio.play(station: station, episode: index)
+        case .whatEpisode:
+            guard let episode = radio.currentEpisode else {
+                voice.speak("No podcast is playing.", force: true)
+                return
+            }
+            voice.speak("Episode \(radio.episodeIndex + 1), \(episode.title).", force: true)
         case .nextStation:
             guard !radioResults.isEmpty else {
                 voice.speak("Search for a station first.", force: true)
@@ -915,6 +1067,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endDuck()
         case .listAlarms:
             voice.speak(scheduler.summary(), force: true)
+        // --- Dictionary ---
+        case .define(let word):
+            Define.look(up: word) { [weak self] definition in
+                guard let self, self.stillWanted(mark) else { return }
+                guard let definition else {
+                    // No entry, or no network. The AI knows more words than the
+                    // dictionary does, so the question goes on to it rather than
+                    // dead-ending in an apology.
+                    self.chat?.wake()
+                    self.chat?.send("What does \(word) mean?")
+                    return
+                }
+                self.voice.speak(definition, force: true)
+            }
+        // --- Quotes ---
+        case .inspireMe:
+            Quotes.kanye { [weak self] quote in
+                // No AI fallback here, unlike a definition: a model asked for
+                // a Kanye line will happily invent one, and an invented quote
+                // attributed to a real person is worse than a miss.
+                guard let self, self.stillWanted(mark) else { return }
+                self.voice.speak(quote ?? "Kanye isn't answering. Try again in a moment.",
+                                 force: true)
+            }
+        case .relaxMe:
+            Quotes.zen { [weak self] quote in
+                guard let self, self.stillWanted(mark) else { return }
+                self.voice.speak(quote ?? "The quote service isn't answering. Try again in a moment.",
+                                 force: true)
+            }
+        // --- Answered on this machine ---
+        case .answer(let text):
+            // Already worked out by `Calc` while the phrase was being matched
+            // — nothing was asked of anyone, so there is nothing to wait for.
+            voice.speak(text, force: true)
+        // --- Wikipedia ---
+        case .lookUp(let subject):
+            Wiki.look(up: subject) { [weak self] summary in
+                guard let self, self.stillWanted(mark) else { return }
+                guard let summary else {
+                    // No article, or an ambiguous one. The AI knows about more
+                    // things than an encyclopedia has articles, so the question
+                    // goes on to it rather than dead-ending in an apology —
+                    // the same bargain a missed definition makes.
+                    self.chat?.wake()
+                    self.chat?.send("Who or what is \(subject)?")
+                    return
+                }
+                self.voice.speak(summary, force: true)
+            }
+        case .onThisDay:
+            Wiki.onThisDay { [weak self] event in
+                guard let self, self.stillWanted(mark) else { return }
+                // No AI fallback, for the reason the Kanye line has none: a
+                // model asked what happened on a date will answer confidently
+                // whether or not anything did.
+                self.voice.speak(event ?? "Wikipedia isn't answering. Try again in a moment.",
+                                 force: true)
+            }
+        // --- Weather ---
+        case .weather(let named):
+            guard !named.isEmpty || !Weather.city.isEmpty else {
+                voice.speak("Where are you? Say 'what's the weather in Portland' once "
+                            + "and I'll remember it.", force: true)
+                return
+            }
+            Weather.report(for: named) { [weak self] report in
+                guard let self, self.stillWanted(mark) else { return }
+                self.voice.speak(report ?? "I couldn't get the forecast. Check the place name, "
+                                 + "or try again in a moment.", force: true)
+            }
         }
     }
 
@@ -945,11 +1168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Saved stations as `Station`s. Favorites keep only a name and a URL —
     /// the directory's tags and country are not worth persisting.
-    private var favoriteStations: [RadioController.Station] {
-        radio.favorites().map {
-            RadioController.Station(name: $0.name, url: $0.url, tags: [], country: "")
-        }
-    }
+    private var favoriteStations: [RadioController.Station] { radio.favorites() }
 
     /// The one way playback starts, so the playlist behind "next station" is
     /// always the list that started it — a search or the favorites. Setting
@@ -982,6 +1201,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resumeWakePausedReading()
     }
 
+    /// Stop everything she is doing out loud, at once.
+    ///
+    /// One function, because "stop" has to mean whichever of them is running,
+    /// and the user does not know which that is: the spoken reply, the reply
+    /// still arriving over the network behind it, the book, the alarm bell.
+    /// Silencing only the synthesiser was the old behaviour and it barely
+    /// interrupted anything — the stream finished regardless and was read out
+    /// a second later, over the silence that had just been asked for.
+    ///
+    /// Reached three ways: "stop talking", a click on the sprite while she is
+    /// speaking, and ⌥Escape from anywhere.
+    private func hush() {
+        interruptEpoch &+= 1
+        voice.stopSpeaking()
+        chat?.stopStream()
+        scheduler.stopRinging()
+        // The book pauses rather than stops — "be quiet" is not "forget my
+        // place". Clearing the wake flag first is what stops the duck release
+        // below picking it straight back up, which is what used to happen.
+        pausedReadingOnWake = false
+        reader?.pause()
+        // Music was never hers to interrupt; whatever the wake word ducked
+        // comes back. Both are no-ops when nothing was ducked.
+        media.resume()
+        radio.resume()
+    }
+
+    /// Whether a command that started when `mark` was taken is still wanted.
+    /// Every lookup here answers over the network, and the answer must not
+    /// arrive after a stop and speak anyway.
+    private func stillWanted(_ mark: Int) -> Bool { interruptEpoch == mark }
+
     /// Pick the book back up after a wake word that didn't turn out to be
     /// about the book. No-op unless the wake word is what paused it.
     private func resumeWakePausedReading() {
@@ -990,11 +1241,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reader?.resume()
     }
 
+    /// The menu's half of ⌥Escape. Always enabled: working out whether there
+    /// is anything to stop is what the button is for.
+    @objc private func menuHush() { hush() }
+
     @objc private func menuHelp() {
         let window = help ?? HelpWindow()
         help = window
-        NSApp.activate(ignoringOtherApps: true)   // an accessory app is never frontmost
-        window.showWindow(nil)
+        window.showWindow(nil)   // activates and orders front regardless
     }
 
     @objc private func menuEndpoints() {
@@ -1076,31 +1330,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    /// Enter the Spotify developer app's client ID and secret. One field for
-    /// the pair, because that is how the dashboard shows them and pasting one
-    /// line beats tabbing between two.
-    @objc private func menuSpotifyKeys() {
+    /// Set up Spotify: enter the developer app's Client ID, then log in via
+    /// the browser (PKCE OAuth). One field for the client ID — the secret is
+    /// no longer needed with PKCE, which is why this is "Login" not "Keys".
+    @objc private func menuSpotifyLogin() {
         let alert = NSAlert()
-        alert.messageText = "Spotify Keys"
+        alert.messageText = "Spotify Setup"
         alert.informativeText = """
-            Spotify has no keyless search, so this needs a free developer app: \
-            developer.spotify.com/dashboard → Create app (any name, any redirect \
-            URI — it isn't used). Paste the Client ID and Client Secret below, \
-            separated by a colon.
+            Spotify needs a free developer app for search: \
+            developer.spotify.com/dashboard → Create app (any name). \
+            Set the Redirect URI to \(SpotifyController.redirectURI). \
+            Paste the Client ID below, then click Login to authorize \
+            with your Spotify account.
 
-            This searches the public catalog. Your own saved playlists stay \
-            private to your account and won't appear.
+            This uses PKCE OAuth — no client secret needed, and your \
+            saved playlists are visible too. Playback requires Premium.
             """
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        field.placeholderString = "clientID:clientSecret"
-        field.stringValue = Keychain.key(for: SpotifyController.keychainKind)
+        field.placeholderString = "Client ID"
+        field.stringValue = Keychain.key(for: SpotifyController.keychainClientID)
         alert.accessoryView = field
-        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Login")
+        alert.addButton(withTitle: "Save Client ID")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        Keychain.setKey(field.stringValue, for: SpotifyController.keychainKind)
+        let response = alert.runModal()
+
+        if response == .alertThirdButtonReturn { return }
+
+        // Save the client ID regardless of which button was clicked.
+        let clientID = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        Keychain.setKey(clientID, for: SpotifyController.keychainClientID)
+
+        if response == .alertFirstButtonReturn {
+            // "Login" — start the OAuth flow.
+            if SpotifyController.isAuthorized {
+                // Already logged in — confirm re-login.
+                let confirm = NSAlert()
+                confirm.messageText = "Already logged in"
+                confirm.informativeText = """
+                    You're already connected to Spotify. \
+                    Log in again with a different account?
+                    """
+                confirm.addButton(withTitle: "Log In Again")
+                confirm.addButton(withTitle: "Cancel")
+                if confirm.runModal() != .alertFirstButtonReturn { return }
+            }
+            spotify.onLogin = { [weak self] success in
+                guard let self else { return }
+                self.spotify.onLogin = nil
+                let result = NSAlert()
+                result.messageText = success ? "Spotify connected" : "Login failed"
+                if !success {
+                    result.informativeText = """
+                        Check your client ID and redirect URI \
+                        in the Spotify developer dashboard, then try again.
+                        """
+                }
+                result.addButton(withTitle: "OK")
+                NSApp.activate(ignoringOtherApps: true)
+                result.runModal()
+            }
+            spotify.startLogin()
+        }
     }
 
     @objc private func menuAddCharacter() {
@@ -1138,10 +1431,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         spinner.startAnimation(nil)
         progress.accessoryView = spinner
         progress.addButton(withTitle: "Cancel")
-        let sheet = progress.window
 
-        CharacterPipeline.build(image: image, name: name, glow: false) { [weak self] result in
-            sheet.orderOut(nil)
+        // Cancel used to only hide the sheet: the builder ran to the end and
+        // adopted a character the user had just said no to. The two ways out
+        // are told apart by what ends the modal — the button returns its own
+        // code, the completion below ends it with `stopModal`.
+        var cancelled = false
+        let build = CharacterPipeline.build(image: image, name: name, glow: false) {
+            [weak self] result in
+            guard !cancelled else { return }
             NSApp.stopModal()
             switch result {
             case .success(let slug):
@@ -1151,10 +1449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         NSApp.activate(ignoringOtherApps: true)
-        sheet.center()
-        sheet.makeKeyAndOrderFront(nil)
-        NSApp.runModal(for: sheet)
-        sheet.orderOut(nil)
+        if progress.runModal() == .alertFirstButtonReturn {
+            cancelled = true
+            build.cancel()
+        }
     }
 
     @objc private func menuImportCharacter() {
@@ -1407,6 +1705,11 @@ extension AppDelegate: NSMenuDelegate {
             item.keyEquivalentModifierMask = .option
         }
         menu.deepItem(withTag: Tag.sprite)?.title = (sprite?.isVisible ?? false) ? "Hide Sprite" : "Show Sprite"
+        if let item = menu.deepItem(withTag: Tag.hush) {
+            // Same rule as ⌥Space: advertised only when it registered.
+            item.keyEquivalent = hushKey == nil ? "" : "\u{1b}"
+            item.keyEquivalentModifierMask = .option
+        }
         // The folder is the agent's blast radius; showing only its last
         // component keeps the menu narrow, and the full path is one /cwd away.
         menu.deepItem(withTag: Tag.folder)?.title = WorkingFolder.saved.isEmpty

@@ -150,5 +150,31 @@ check('ordinary links and code still render', () => {
   assert(quote.includes('<blockquote>quoted</blockquote>'), `blockquote broke: ${quote}`);
 });
 
+check('/model refuses an id the server never listed', () => {
+  const said = vm.runInContext(`
+    availableModels = ['hermes-agent', 'hermes-agent-large'];
+    cfg.model = 'hermes-agent';
+    const said = [];
+    appendSystemMsg = m => said.push(m);
+    cmdModel('totally-fake-model');
+    [cfg.model, said.join('')];
+  `, sandbox);
+  assert(said[0] === 'hermes-agent', `config took a fake model: ${said[0]}`);
+  assert(/No such model/.test(said[1]), `no rejection message: ${said[1]}`);
+});
+
+check('/model still allows anything when no list was detected', () => {
+  const model = vm.runInContext(`
+    availableModels = [];
+    cfg.model = 'hermes-agent';
+    appendSystemMsg = () => {};
+    applyModelContext = async () => {};
+    saveConfig = () => {};
+    cmdModel('some-local-gguf');
+    cfg.model;
+  `, sandbox);
+  assert(model === 'some-local-gguf', `blocked with no list to check against: ${model}`);
+});
+
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

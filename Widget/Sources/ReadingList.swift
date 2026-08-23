@@ -141,6 +141,7 @@ final class ReadingListController: NSWindowController, NSWindowDelegate {
         rebuild()
         NSApp.activate(ignoringOtherApps: true)   // accessory app is never frontmost
         super.showWindow(sender)
+        window?.orderFrontRegardless()   // activation may be refused; this is not
     }
 }
 

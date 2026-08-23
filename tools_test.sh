@@ -53,6 +53,31 @@ run "swift units" "swiftc -o build/voice_test \
 	Widget/Sources/CharacterPipeline.swift \
 	Widget/Tests/main.swift && build/voice_test"
 
+# Spoken-command matching, and the parsers behind the keyless lookups: the
+# dictionary, the quotes, Wikipedia, the forecast, and the sums answered here.
+run "voice commands" "swiftc -o build/voice_cmds \
+	tests/voice/main.swift \
+	Widget/Sources/VoiceCommands.swift \
+	Widget/Sources/Net.swift \
+	Widget/Sources/Define.swift \
+	Widget/Sources/Quotes.swift \
+	Widget/Sources/Wiki.swift \
+	Widget/Sources/Weather.swift \
+	Widget/Sources/Calc.swift && build/voice_cmds"
+
+# Podcast feed parsing (the enclosure, the show title, a body cut mid-character)
+# and the saved list that holds stations and podcasts together.
+run "podcast feeds" "swiftc -o build/podcast_test \
+	tests/podcast/main.swift \
+	Widget/Sources/Podcast.swift \
+	Widget/Sources/Net.swift && build/podcast_test"
+
+run "radio + favorites" "swiftc -o build/radio_test \
+	tests/radio/main.swift \
+	Widget/Sources/RadioController.swift \
+	Widget/Sources/Podcast.swift \
+	Widget/Sources/Net.swift && build/radio_test"
+
 echo
 if [ ${#FAILED[@]} -eq 0 ]; then
 	echo "all passed"

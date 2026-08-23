@@ -203,6 +203,7 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)   // an accessory app is never frontmost
         super.showWindow(sender)
+        window?.orderFrontRegardless()   // activation may be refused; this is not
     }
 
     func windowWillClose(_ note: Notification) {
