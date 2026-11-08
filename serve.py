@@ -917,12 +917,36 @@ class SkinHandler(SimpleHTTPRequestHandler):
             self._send_json(200, merged_characters())
             return
         # The document root is the directory serve.py sits in, which in a
-        # checkout is the whole repo — .git, .env files and all. Nothing the page
-        # loads begins with a dot, so nothing that does is ours to hand out.
-        if any(part.startswith(".") for part in path.split("/")):
-            self.send_error(404, "Not Found")
+        # checkout is the whole repo — .git, .env files and all. Nothing the
+        # page loads begins with a dot, so nothing that does is ours to hand out.
+        if self._blocked_static():
             return
         super().do_GET()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        # The stock handler answers HEAD with no guard at all — a body-less
+        # confirmation the file exists, plus its length. Static only: every
+        # route above is GET/POST, so the guards plus super() are the whole verb.
+        if self._reject_bad_host():
+            return
+        if self._blocked_static():
+            return
+        super().do_HEAD()
+
+    def _blocked_static(self) -> bool:
+        """Refuse any path under a dot-named component, whatever its encoding.
+
+        The browser sends `/%2edata`, this check used to look at the raw path,
+        and SimpleHTTPRequestHandler did the unquoting afterwards — so the
+        encoded form of `.git` or `.data` sailed straight through a guard that
+        had already said no to the real name. The guard now sees the decoded
+        path, the same one translate_path will resolve.
+        """
+        decoded = urllib.parse.unquote(self.path.split("?", 1)[0])
+        if any(part.startswith(".") for part in decoded.split("/")):
+            self.send_error(404, "Not Found")
+            return True
+        return False
 
     def _backend_state(self) -> dict:
         active = get_backend()

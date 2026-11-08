@@ -45,3 +45,8 @@ dsa_priv.pem
 # run that produced them. Same reason Vendor/ and the Linux installer are
 # not committed.
 dogfood-output/
+
+# The web panel's on-disk key and state files (keyring_file.KeyStore and the
+# /api/direct state). Keys are plaintext at rest by design — 0600, user-owned —
+# and none of that belongs in history.
+.data/

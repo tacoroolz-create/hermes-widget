@@ -67,6 +67,16 @@ def test_missing_parent_dirs_created():
     assert kf.KeyStore(path).get("openrouter") == "sk-or"
 
 
+def test_parent_dir_mode_is_700():
+    # The directory holds keys; group/other get nothing. (makedirs' mode only
+    # reaches the leaf it creates — pre-existing parents keep their mode.)
+    path = os.path.join(tempfile.mkdtemp(), "vault", "keys.json")
+    import keyring_file as kf
+    kf.KeyStore(path).set("openrouter", "sk-or")
+    mode = stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode)
+    assert mode == 0o700, oct(mode)
+
+
 def test_empty_key_treated_as_absent():
     path = os.path.join(tempfile.mkdtemp(), "keys.json")
     import keyring_file as kf
@@ -105,6 +115,9 @@ class KeyStore(unittest.TestCase):
 
     def test_missing_parent_dirs_created(self):
         test_missing_parent_dirs_created()
+
+    def test_parent_dir_mode_is_700(self):
+        test_parent_dir_mode_is_700()
 
     def test_empty_key_treated_as_absent(self):
         test_empty_key_treated_as_absent()

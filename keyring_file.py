@@ -68,7 +68,9 @@ class KeyStore:
         # leaves the old file whole instead of a truncated half-JSON one.
         parent = os.path.dirname(self._path)
         if parent:
-            os.makedirs(parent, exist_ok=True)
+            # The dir holds keys: make it traversable by the owner only. (Dirs
+            # that already exist keep their mode — exist_ok means what it says.)
+            os.makedirs(parent, mode=0o700, exist_ok=True)
         tmp = self._path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as fh:

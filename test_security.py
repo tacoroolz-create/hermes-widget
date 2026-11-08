@@ -212,6 +212,40 @@ def test_dotfiles_are_not_served():
         assert status == 404, f"{path} returned {status}"
 
 
+# Planted in __main__ before the server starts; the whole point of the tests
+# below is that nothing ever reaches it.
+DATA_CANARY = "sk-planted-canary"
+
+
+def test_percent_encoded_dotfiles_are_not_served():
+    """The guard looked at the raw path; SimpleHTTPRequestHandler decodes it.
+
+    `/%2edata` sails past a startswith(".") check and only becomes `.data`
+    inside translate_path, by which time the guard has already waved it
+    through. That is the keys file, served to anyone who asks.
+    """
+    for path in ("/%2edata/keys.json", "/%2E%64%61%74%61/keys.json",
+                 "/.data/keys.json"):
+        status, body = SRV.request("GET", path)
+        assert status == 404, f"{path} returned {status}"
+        assert DATA_CANARY not in body, f"{path} leaked the keys file"
+
+
+def test_head_takes_the_same_guard():
+    """do_HEAD was never overridden, so the dotfile guard ran for GET only.
+
+    No body to leak, but a 200 plus Content-Length confirms the file exists
+    and how big it is. HEAD must walk the same guard GET does.
+    """
+    for path in ("/.data/keys.json", "/%2edata/keys.json", "/.git/config"):
+        status, _ = SRV.request("HEAD", path)
+        assert status == 404, f"HEAD {path} returned {status}"
+
+    # And a real file still answers HEAD — the guard is a filter, not a wall.
+    status, _ = SRV.request("HEAD", "/style.css")
+    assert status == 200, f"HEAD /style.css returned {status}"
+
+
 def test_the_working_folder_can_only_be_a_folder():
     """/api/backend accepts a cwd, and it is a path an agent then runs in."""
     status, body = SRV.request("POST", "/api/backend",
@@ -225,6 +259,17 @@ def test_the_working_folder_can_only_be_a_folder():
 
 
 if __name__ == "__main__":
+    # The file the encoded-path and HEAD tests try to read. Restored afterwards
+    # if a real one was there — a developer's web-panel keys are not ours to
+    # delete just because a test wanted a canary.
+    planted = os.path.join(HERE, ".data", "keys.json")
+    prior = None
+    if os.path.exists(planted):
+        with open(planted) as fh:
+            prior = fh.read()
+    os.makedirs(os.path.dirname(planted), exist_ok=True)
+    with open(planted, "w") as fh:
+        fh.write(json.dumps({"canary": DATA_CANARY}))
     SRV = Server()
     try:
         tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
@@ -240,3 +285,8 @@ if __name__ == "__main__":
         sys.exit(1 if failed else 0)
     finally:
         SRV.stop()
+        if prior is None:
+            os.unlink(planted)
+        else:
+            with open(planted, "w") as fh:
+                fh.write(prior)
