@@ -105,6 +105,42 @@
   </div>
   <div class="settings-body">
 
+    <section id="cfg-providers">
+      <h3>PROVIDER</h3>
+      <div id="provider-cards" role="listbox" aria-label="LLM provider"></div>
+      <div id="provider-key-row" hidden>
+        <label for="cfg-provider-key">API KEY</label>
+        <input type="password" id="cfg-provider-key" autocomplete="off" placeholder="Paste key — stored on the server, never shown again">
+        <a id="provider-key-url" href="#" target="_blank" rel="noopener">GET KEY ↗</a>
+        <button type="button" id="provider-test">TEST</button>
+      </div>
+      <div id="provider-status" role="status"></div>
+    </section>
+
+    <section id="cfg-model-row">
+      <label for="cfg-model-select">MODEL</label>
+      <select id="cfg-model-select" name="modelPreset" class="cfg-select">
+        <option value="">— Select Model —</option>
+      </select>
+      <input type="text" id="cfg-model" name="model" aria-label="Model ID (this field is what gets saved)" placeholder="hermes-agent">
+    </section>
+
+    <section id="cfg-voice">
+      <h3>VOICE</h3>
+      <label for="cfg-voice-engine">ENGINE</label>
+      <select id="cfg-voice-engine">
+        <option value="system">System voices (free)</option>
+        <option value="kokoro">Kokoro speech server</option>
+        <option value="voicebox">Voicebox</option>
+      </select>
+      <label for="cfg-voice-id">VOICE</label>
+      <select id="cfg-voice-id"></select>
+      <button type="button" id="cfg-voice-test">PREVIEW</button>
+    </section>
+
+    <details id="cfg-advanced">
+      <summary>ADVANCED — endpoint, context, prompt, limits</summary>
+
     <div class="setting-group">
       <label for="cfg-name">DISPLAY NAME <span class="dim">(OVERRIDE PROFILE NAME, OR LEAVE BLANK)</span></label>
       <input type="text" id="cfg-name" name="name" maxlength="16" placeholder="Auto: uses active profile name">
@@ -118,14 +154,6 @@
     <div class="setting-group">
       <label for="cfg-key">API KEY <span class="dim">(BLANK = USE serve.py PROXY KEY)</span></label>
       <input type="password" id="cfg-key" name="key" placeholder="Leave blank if using serve.py">
-    </div>
-
-    <div class="setting-group">
-      <label for="cfg-model-select">MODEL <span class="dim">(PICK FROM LIST, OR TYPE ONE BELOW)</span></label>
-      <select id="cfg-model-select" name="modelPreset" class="cfg-select">
-        <option value="">— Select Model —</option>
-      </select>
-      <input type="text" id="cfg-model" name="model" aria-label="Model ID (this field is what gets saved)" placeholder="hermes-agent">
     </div>
 
     <div class="setting-group">
@@ -158,6 +186,8 @@
         <span class="slider"></span>
       </label>
     </div>
+
+    </details>
 
     <p id="settings-status" class="settings-status" role="status" aria-live="polite"></p>
 
