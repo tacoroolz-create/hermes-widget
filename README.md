@@ -184,6 +184,8 @@ Stable hooks, so you don't have to scrape the DOM by position:
 - `GET /api/models` → `{models, profile}`
 - `GET /api/profile` → `{profile, available, upstream, pinned, upstreamOk, detail}`; `POST` the same path with `{"profile": name}` to switch
 - `GET /api/context-length?model=<id>` → `{model, contextLength, source}` — `source` is `provider`, `claude`, `cache`, or `default`
+- `POST /api/direct/probe` with `{"provider": id, "key"?}` → try-before-save: checks the provider's `/models` with the typed key or the stored one, **saves nothing** (not memory, not disk). `200 {"ok": true, "models": n}`; failures keep their meaning — `401 {"ok": false, "error": …}` for a bad key (the provider's own words), `502` unreachable, `504` timeout, `404` unknown provider. Keys are never echoed back.
+- `POST /v1/audio/speech` with `{"input", "voice"?, "engine"}` → proxied to the speech server named for `engine` (`kokoro` / `voicebox`) in `.data/endpoints.json`; the audio bytes come back under the server's own content-type, and the server's own errors pass through with status intact (body capped at 64 KiB). With no `endpoints.json` — or no entry for that engine — the answer is always JSON, never an HTML error page: `503 {"error": "no speech server configured for engine '<name>' — set one in .data/endpoints.json"}`
 - `POST /v1/chat/completions` → proxied to Hermes, OpenAI-compatible, SSE streaming
 
 **Config panel element ids** — every input has a stable `id` and a matching

@@ -171,6 +171,14 @@ _seed_direct_config()
 _direct_models_lock = threading.Lock()
 _direct_models_cache: "dict[str, tuple[float, list]]" = {}
 
+# Bounds on "is this thing alive" answers. The probe is a settings-panel
+# question, so it can't wait on a provider the way a chat reply can; speech
+# synthesis generates before it speaks, so its number is the generous one.
+# Module-level so the tests can shrink them — the suite shouldn't pay for
+# real patience.
+PROBE_TIMEOUT = 8.0
+SPEECH_TIMEOUT = 30.0
+
 
 def _provider_models(pid: str):
     """(models, None) for /api/direct/models?provider=, or (None, (status, msg)).
@@ -193,6 +201,30 @@ def _provider_models(pid: str):
     with _direct_models_lock:
         _direct_models_cache[pid] = (now, models)
     return models, None
+
+
+def _speech_engines() -> dict:
+    """{engine: base URL} from .data/endpoints.json, {} when there is none.
+
+    Two shapes get in: {"engines": {...}} (what the widget's Endpoints window
+    writes) and a bare {engine: url} (the file predates the wrapper and hand
+    edits happen). Non-string values are skipped rather than raised over — a
+    typo in this file must not take down voice listing or speech.
+    """
+    try:
+        with open(DATA_DIR / "endpoints.json") as fh:
+            spec = json.load(fh)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(spec, dict):
+        return {}
+    engines = spec.get("engines") if isinstance(spec.get("engines"), dict) else spec
+    out = {}
+    if isinstance(engines, dict):
+        for engine, base in engines.items():
+            if isinstance(base, str) and base.strip():
+                out[str(engine)] = base.strip().rstrip("/")
+    return out
 
 
 def _voice_rows(body):
@@ -247,21 +279,10 @@ def _probe_speech_voices(base: str) -> list:
 def _voices_payload() -> dict:
     """GET /api/voices. The "system": "client" sentinel answers even with no
     endpoints.json — the page always has its built-in voices to offer."""
-    try:
-        with open(DATA_DIR / "endpoints.json") as fh:
-            spec = json.load(fh)
-    except Exception:  # noqa: BLE001
-        spec = {}
-    engines = {}
-    if isinstance(spec, dict):
-        engines = spec.get("engines") if isinstance(spec.get("engines"), dict) else spec
     voices = []
-    if isinstance(engines, dict):
-        for engine, base in engines.items():
-            if not isinstance(base, str) or not base.strip():
-                continue
-            for vid, label in _probe_speech_voices(base.strip().rstrip("/")):
-                voices.append({"id": vid, "label": label, "engine": str(engine)})
+    for engine, base in _speech_engines().items():
+        for vid, label in _probe_speech_voices(base):
+            voices.append({"id": vid, "label": label, "engine": engine})
     return {"voices": voices, "system": "client"}
 
 
@@ -1196,6 +1217,11 @@ class SkinHandler(SimpleHTTPRequestHandler):
         # which agent that is, or puts words in her mouth.
         if self._reject_bad_host() or self._reject_cross_site():
             return
+        if path == "/v1/audio/speech":
+            # Speech is not chat: left to the prefix rule below, this would be
+            # proxied to the LLM provider like every other /v1/* call.
+            self._speech_proxy()
+            return
         if path.startswith("/v1/"):
             self._proxy()
             return
@@ -1287,6 +1313,46 @@ class SkinHandler(SimpleHTTPRequestHandler):
             _save_direct_state()
             state["ready"] = direct_backend.CONFIG.ready
             self._send_json(200, {"ok": True, **state})
+            return
+        if path == "/api/direct/probe":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            try:
+                body = json.loads(raw or "{}")
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "body must be JSON"})
+                return
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "body must be an object"})
+                return
+            pid = str(body.get("provider") or "").strip()
+            entry = direct_backend.provider(pid)
+            if entry is None and pid not in {
+                r["id"] for r in direct_backend.CONFIG.providers_state()
+            }:
+                self._send_json(404, {"error": "unknown provider"})
+                return
+            # Try-before-you-save: the probe's whole promise is saying "this
+            # key works" without ever becoming the place a key gets saved. A
+            # typed key overrides the stored one inside a throwaway snapshot —
+            # no update(), no keyring, no state file.
+            snap = direct_backend.CONFIG.slot_snapshot(pid)
+            if body.get("key"):
+                snap["key"] = str(body["key"]).strip()
+            try:
+                models = direct_backend.fetch_models(
+                    snap, (entry or {}).get("modelsPath") or None,
+                    timeout=PROBE_TIMEOUT)
+            except direct_backend.ProviderError as e:
+                # The provider's own 401/403 means "the key is wrong" — that
+                # distinction is the probe's reason to exist, so it survives
+                # here instead of being flattened into 502 like a chat error.
+                status = e.status
+                if e.http_status in (401, 403):
+                    status = 401
+                self._send_json(status, {"ok": False, "error": str(e)})
+                return
+            self._send_json(200, {"ok": True, "models": len(models)})
             return
         if path == "/api/profile":
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -1633,6 +1699,105 @@ class SkinHandler(SimpleHTTPRequestHandler):
             # is what tells it the reply was abandoned and the CLI has to be
             # killed rather than left holding unread events.
             stream.close()
+
+    def _speech_proxy(self) -> None:
+        """POST /v1/audio/speech — passthrough to a configured speech server.
+
+        The page (PREVIEW in settings; later, spoken replies) needs TTS without
+        knowing where the speech servers live. endpoints.json maps an engine
+        name ("kokoro", "voicebox") to a base URL and this forwards an
+        OpenAI-shaped request to <base>/v1/audio/speech, then streams the audio
+        back under the server's own content-type.
+
+        Every failure here is JSON, even "nothing is configured" — the panel
+        shows the message verbatim, and the static handler's HTML error page
+        would arrive as an alert full of markup. With no endpoints.json the
+        exact answer is
+            503 {"error": "no speech server configured for engine '<name>' —
+                 set one in .data/endpoints.json"}
+        """
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        # Input text plus a voice id — 64 KiB of request is generous; more is
+        # a misdirected upload, not a sentence to speak.
+        raw = self.rfile.read(min(length, 65536)).decode("utf-8", "replace") if length else ""
+        try:
+            body = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            self._send_json(400, {"error": "body must be JSON"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "body must be an object"})
+            return
+        engine = str(body.get("engine") or "").strip()
+        text = str(body.get("input") or "")
+        if not text.strip():
+            self._send_json(400, {"error": "input is empty"})
+            return
+        base = _speech_engines().get(engine)
+        if base is None:
+            self._send_json(503, {"error":
+                f"no speech server configured for engine {engine!r} — "
+                f"set one in .data/endpoints.json"})
+            return
+        # The engine name doubles as the model: kokoro's server selects the
+        # loaded synth that way, and a voicebox ignores it.
+        payload = {"model": engine, "input": text}
+        if body.get("voice"):
+            payload["voice"] = str(body["voice"])
+        req = urllib.request.Request(
+            f"{base}/v1/audio/speech",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "*/*"})
+        try:
+            upstream = urllib.request.urlopen(req, timeout=SPEECH_TIMEOUT)
+        except urllib.error.HTTPError as e:
+            # The server's own status and body (capped): it knows what it
+            # didn't like — a bad voice id, an over-long input — and flattening
+            # that into a 502 would erase the answer.
+            try:
+                detail = e.read(65537)[:65536]
+            except Exception:  # noqa: BLE001
+                detail = b""
+            ctype = "application/json"
+            if e.headers is not None:
+                ctype = e.headers.get("Content-Type") or ctype
+            self.send_response(e.code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(detail)))
+            self.end_headers()
+            if detail:
+                self.wfile.write(detail)
+            return
+        except urllib.error.URLError as e:
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                self._send_json(504, {"error": "speech server timed out"})
+            else:
+                self._send_json(502, {"error": f"cannot reach speech server: {reason}"})
+            return
+        except (TimeoutError, socket.timeout):
+            self._send_json(504, {"error": "speech server timed out"})
+            return
+        with upstream:
+            self.send_response(200)
+            self.send_header(
+                "Content-Type",
+                upstream.headers.get("Content-Type") or "application/octet-stream")
+            # A length is forwarded when the server gives one; without it the
+            # HTTP/1.0 close marks the end, the same deal _proxy works under.
+            upstream_len = upstream.headers.get("Content-Length")
+            if upstream_len:
+                self.send_header("Content-Length", upstream_len)
+            self.end_headers()
+            while True:
+                chunk = upstream.read(8192)
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
     def _proxy(self) -> None:
         path = self.path  # keep query string

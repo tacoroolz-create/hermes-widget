@@ -543,11 +543,18 @@ class ProviderError(Exception):
     502 when the provider said no or could not be reached, 504 when it never
     answered. The message is ours or the provider's own error text — never the
     key, which no message here touches.
+
+    `http_status` is the provider's own code when there was one. Chat-path
+    callers want the flattening to 502 (a failed call is a failed call), but
+    the settings probe exists to tell "401 — bad key" apart from "502 — the
+    server is down", so the raw code rides along for whoever needs it.
     """
 
-    def __init__(self, message: str, status: int = 502) -> None:
+    def __init__(self, message: str, status: int = 502,
+                 http_status: "int | None" = None) -> None:
         super().__init__(message)
         self.status = status
+        self.http_status = http_status
 
 
 def _error_message(detail: bytes) -> str:
@@ -603,7 +610,8 @@ def fetch_models(cfg, models_path: str | None = None, timeout: float = 6.0) -> l
         except Exception:  # noqa: BLE001
             detail = b""
         raise ProviderError(
-            _error_message(detail) or f"provider answered {e.code}", 502) from e
+            _error_message(detail) or f"provider answered {e.code}", 502,
+            http_status=e.code) from e
     except urllib.error.URLError as e:
         reason = getattr(e, "reason", e)
         if isinstance(reason, (TimeoutError, socket.timeout)):

@@ -93,11 +93,14 @@ def main() -> int:
     check_push()
     check_gateway_launch()
     check_direct_api()
+    check_direct_probe()
     check_voices()
+    check_speech_proxy()
     check_corrupt_seeded_state()
 
     print(f"ok — key, context_length={ctx}, {len(models)} models, profile switching, "
-          f"push, gateway launch, direct api, voices, corrupt seeded state")
+          f"push, gateway launch, direct api, probe, voices, speech proxy, "
+          f"corrupt seeded state")
     return 0
 
 
@@ -443,6 +446,137 @@ def check_direct_api() -> None:
         fake.server_close()
 
 
+def check_direct_probe() -> None:
+    """POST /api/direct/probe: TEST-without-SAVE for the provider cards.
+
+    Two promises keep the button honest: a typed key is probed but never
+    stored (not in CONFIG, not on disk — otherwise TEST is a save you can't
+    undo), and the provider's own verdict — its 401 message, a refusal, a
+    timeout — is the answer, not a flattened "something failed".
+    """
+    import json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Gatekeeper(BaseHTTPRequestHandler):
+        auths = []
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            Gatekeeper.auths.append(self.headers.get("Authorization"))
+            if self.path != "/v1/models":
+                self.send_error(404)
+                return
+            if self.headers.get("Authorization") == "Bearer sk-bad":
+                body = b'{"error": {"message": "invalid api key"}}'
+                self.send_response(401)
+            else:
+                body = b'{"data": [{"id": "m0"}, {"id": "m1"}, {"id": "m2"}]}'
+                self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    # Slower than any probe is allowed to wait.
+    class Slow(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            time.sleep(3)
+            self.send_error(404)
+
+    gate = ThreadingHTTPServer(("127.0.0.1", 0), Gatekeeper)
+    gate_port = gate.server_address[1]
+    threading.Thread(target=gate.serve_forever, daemon=True).start()
+    slow = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    slow_port = slow.server_address[1]
+    threading.Thread(target=slow.serve_forever, daemon=True).start()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    data_dir = Path(os.environ["VERA_DATA_DIR"])
+    try:
+        # The probe's raw materials: providers with stored keys — one live,
+        # one refused, one asleep — and (after the setups) an active pointer
+        # from the last setup POST, which the probes must not move.
+        _http(port, "POST", "/api/direct",
+              {"provider": "probep", "kind": "openai",
+               "base": f"http://127.0.0.1:{gate_port}/v1", "key": "sk-stored"})
+        _http(port, "POST", "/api/direct",
+              {"provider": "deadp2", "kind": "openai",
+               "base": "http://127.0.0.1:1/v1", "key": "sk-dead"})
+        _http(port, "POST", "/api/direct",
+              {"provider": "slowp", "kind": "openai",
+               "base": f"http://127.0.0.1:{slow_port}/v1", "key": "sk-slow"})
+        keys_before = (data_dir / "keys.json").read_text()
+        state_before = (data_dir / "direct-state.json").read_text()
+
+        # Unknown provider: 404, and no slot minted as a side effect of asking.
+        status, body = _http(port, "POST", "/api/direct/probe", {"provider": "nosuchp2"})
+        assert status == 404 and "error" in body, (status, body)
+        ids = [r["id"] for r in serve.direct_backend.CONFIG.providers_state()]
+        assert "nosuchp2" not in ids, "a probe wrote to CONFIG"
+
+        # Stored key, nothing typed: links, counts models, repeats nothing back.
+        status, body = _http(port, "POST", "/api/direct/probe", {"provider": "probep"})
+        assert status == 200 and body == {"ok": True, "models": 3}, (status, body)
+        assert "sk-stored" not in json.dumps(body), body
+        assert "Bearer sk-stored" in Gatekeeper.auths, Gatekeeper.auths
+
+        # A typed key overrides the stored one for that call only…
+        status, body = _http(port, "POST", "/api/direct/probe",
+                             {"provider": "probep", "key": "sk-typed"})
+        assert status == 200 and body.get("ok") is True, (status, body)
+        assert "Bearer sk-typed" in Gatekeeper.auths, Gatekeeper.auths
+        assert "sk-typed" not in json.dumps(body), body
+
+        # …and the provider's own 401 comes back AS a 401, in its own words —
+        # "bad key" is a different answer from "server is down" and the panel
+        # paints them differently.
+        status, body = _http(port, "POST", "/api/direct/probe",
+                             {"provider": "probep", "key": "sk-bad"})
+        assert status == 401 and body.get("ok") is False, (status, body)
+        assert body["error"] == "invalid api key", body
+        assert "sk-bad" not in json.dumps(body), body
+
+        # Connection refused: 502. A probe that never got an answer: 504. The
+        # bound is the live constant, shrunk here so the suite doesn't pay 8s.
+        status, body = _http(port, "POST", "/api/direct/probe", {"provider": "deadp2"})
+        assert status == 502 and body.get("ok") is False, (status, body)
+        assert "sk-dead" not in json.dumps(body), body
+
+        real_timeout = serve.PROBE_TIMEOUT
+        serve.PROBE_TIMEOUT = 0.3
+        try:
+            status, body = _http(port, "POST", "/api/direct/probe",
+                                 {"provider": "slowp"})
+        finally:
+            serve.PROBE_TIMEOUT = real_timeout
+        assert status == 504 and body.get("ok") is False, (status, body)
+
+        # The endpoint's reason to exist: nothing, anywhere, was saved. (The
+        # active pointer moved only because the *setup POSTs* moved it.)
+        assert serve.direct_backend.CONFIG.active_provider == "slowp"
+        assert serve.direct_backend.CONFIG.slot_snapshot("probep")["key"] == "sk-stored"
+        assert (data_dir / "keys.json").read_text() == keys_before, "probe wrote keys"
+        assert (data_dir / "direct-state.json").read_text() == state_before, \
+            "probe wrote state"
+    finally:
+        server.shutdown()
+        server.server_close()
+        gate.shutdown()
+        gate.server_close()
+        slow.shutdown()
+        slow.server_close()
+
+
 def check_voices() -> None:
     """GET /api/voices: the system sentinel always; engine voices only when
     endpoints.json says so — and a dead speech server is silence, not a 500."""
@@ -528,6 +662,164 @@ def check_voices() -> None:
         kokoro.server_close()
         huge.shutdown()
         huge.server_close()
+        endpoints.unlink(missing_ok=True)
+
+
+def _http_raw(port, method, path, payload=None):
+    """(status, headers, body-bytes): the speech proxy's success answer is
+    audio, not JSON, so the test needs the two things _http eats — the raw
+    bytes and the content-type."""
+    import http.client
+    import json
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    body = json.dumps(payload) if isinstance(payload, dict) else payload
+    conn.request(method, path, body=body)
+    resp = conn.getresponse()
+    result = (resp.status, dict(resp.getheaders()), resp.read())
+    conn.close()
+    return result
+
+
+def check_speech_proxy() -> None:
+    """POST /v1/audio/speech: a passthrough to the speech server endpoints.json
+    names for the engine — doubling as the spoken-reply path for the web UI.
+
+    The failure shapes ARE the contract, because the settings panel shows them
+    verbatim: endpoints.json missing or engine unconfigured → 503 with a JSON
+    error (never the static handler's HTML 404 page); a server that says no →
+    its own status and body back, capped at 64 KiB; a dead or asleep server →
+    502/504 JSON.
+    """
+    import json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    AUDIO = b"FAKERIFF" * 64  # 512 bytes — audio, as far as the proxy cares
+
+    class TTS(BaseHTTPRequestHandler):
+        payloads = []
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            if self.path != "/v1/audio/speech":
+                self.send_error(404)
+                return
+            TTS.payloads.append(payload)
+            if payload.get("voice") == "bad-voice":
+                body = b'{"error": {"message": "unknown voice: bad-voice"}}'
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+            elif payload.get("voice") == "verbose-error":
+                # A chatty server — the proxy caps what it passes through.
+                body = b'{"error": "' + b"x" * 200000 + b'"}'
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+            else:
+                body = AUDIO
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class SlowTTS(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            time.sleep(3)
+            self.send_error(404)
+
+    tts = ThreadingHTTPServer(("127.0.0.1", 0), TTS)
+    tts_port = tts.server_address[1]
+    threading.Thread(target=tts.serve_forever, daemon=True).start()
+    slow_tts = ThreadingHTTPServer(("127.0.0.1", 0), SlowTTS)
+    slow_tts_port = slow_tts.server_address[1]
+    threading.Thread(target=slow_tts.serve_forever, daemon=True).start()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    data_dir = Path(os.environ["VERA_DATA_DIR"])
+    endpoints = data_dir / "endpoints.json"
+    assert not endpoints.exists(), "an earlier check left an endpoints.json"
+    try:
+        # No endpoints.json at all: a JSON 503, not an HTML error page — the
+        # panel's job is hard enough without markup in an alert.
+        status, headers, raw = _http_raw(port, "POST", "/v1/audio/speech",
+                                         {"engine": "kokoro", "input": "hi"})
+        assert status == 503, (status, raw)
+        assert headers.get("Content-Type") == "application/json", headers
+        assert json.loads(raw)["error"], raw
+
+        endpoints.write_text(json.dumps(
+            {"engines": {"kokoro": f"http://127.0.0.1:{tts_port}"}}))
+
+        # Happy path: forwarded OpenAI-shaped (engine doubles as model) and the
+        # audio comes back with the server's own content-type.
+        status, headers, raw = _http_raw(port, "POST", "/v1/audio/speech",
+            {"engine": "kokoro", "input": "This is how I sound.",
+             "voice": "af_bella"})
+        assert status == 200 and raw == AUDIO, (status, len(raw))
+        assert headers.get("Content-Type") == "audio/wav", headers
+        assert TTS.payloads[-1] == {"model": "kokoro",
+                                    "input": "This is how I sound.",
+                                    "voice": "af_bella"}, TTS.payloads
+
+        # The engine picks the server; one with no server configured is a 503.
+        status, body = _http(port, "POST", "/v1/audio/speech",
+                             {"engine": "voicebox", "input": "x"})
+        assert status == 503 and "error" in body, (status, body)
+
+        # A server that says no: its status AND its words pass through…
+        status, headers, raw = _http_raw(port, "POST", "/v1/audio/speech",
+            {"engine": "kokoro", "input": "x", "voice": "bad-voice"})
+        assert status == 400, (status, raw)
+        assert json.loads(raw)["error"]["message"] == "unknown voice: bad-voice", raw
+
+        # …but never more than the cap's worth of them.
+        status, headers, raw = _http_raw(port, "POST", "/v1/audio/speech",
+            {"engine": "kokoro", "input": "x", "voice": "verbose-error"})
+        assert status == 500 and len(raw) <= 65536, (status, len(raw))
+
+        # Nothing to say is refused here, before any upstream call.
+        n_before = len(TTS.payloads)
+        status, body = _http(port, "POST", "/v1/audio/speech",
+                             {"engine": "kokoro", "input": "   "})
+        assert status == 400 and "error" in body, (status, body)
+        assert len(TTS.payloads) == n_before, "empty input reached the server"
+
+        # Dead server: 502. Asleep server (timeout shrunk for the suite): 504.
+        endpoints.write_text(json.dumps(
+            {"engines": {"kokoro": "http://127.0.0.1:1"}}))
+        status, body = _http(port, "POST", "/v1/audio/speech",
+                             {"engine": "kokoro", "input": "x"})
+        assert status == 502 and "error" in body, (status, body)
+
+        endpoints.write_text(json.dumps(
+            {"engines": {"kokoro": f"http://127.0.0.1:{slow_tts_port}"}}))
+        real_timeout = serve.SPEECH_TIMEOUT
+        serve.SPEECH_TIMEOUT = 0.3
+        try:
+            status, body = _http(port, "POST", "/v1/audio/speech",
+                                 {"engine": "kokoro", "input": "x"})
+        finally:
+            serve.SPEECH_TIMEOUT = real_timeout
+        assert status == 504 and "error" in body, (status, body)
+    finally:
+        server.shutdown()
+        server.server_close()
+        tts.shutdown()
+        tts.server_close()
+        slow_tts.shutdown()
+        slow_tts.server_close()
         endpoints.unlink(missing_ok=True)
 
 
