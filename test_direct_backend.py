@@ -347,5 +347,50 @@ class ProviderCatalog(unittest.TestCase):
         test_provider_catalog_copy_isolation()
 
 
+def test_provider_slots():
+    import direct_backend as db
+    c = db.Config()
+    c.update(provider="openrouter", key="k-or", model="deepseek/deepseek-chat-v3.1")
+    c.update(provider="xai", key="k-xai", model="grok-4-fast")
+    assert c.active_provider == "xai"
+    snap = c.snapshot()
+    assert snap["provider"] == "xai" and snap["model"] == "grok-4-fast"
+    assert snap["base"] == "https://api.x.ai/v1"
+    c.update(provider="openrouter")
+    snap = c.snapshot()
+    assert snap["provider"] == "openrouter"
+    assert snap["model"] == "deepseek/deepseek-chat-v3.1"
+    assert snap["hasKey"] is True
+    lst = c.providers_state()
+    orr = next(p for p in lst if p["id"] == "openrouter")
+    assert orr["hasKey"] is True and "key" not in orr
+    xai = next(p for p in lst if p["id"] == "xai")
+    assert xai["active"] is False
+    c.update(provider="openai", base="https://example.com/v1", key="k", model="m")
+    assert c.snapshot()["base"] == "https://example.com/v1"
+
+
+def test_legacy_update_maps_to_generic_slot():
+    import direct_backend as db
+    c = db.Config()
+    c.update(kind="openai", base="https://x/v1", key="k", model="m")   # old call shape
+    assert c.snapshot()["provider"] == "openai" and c.ready
+    assert c.model == "m" and c.base == "https://x/v1"  # attribute access preserved
+    c2 = db.Config()
+    c2.update(kind="ollama")          # old default-base behavior must survive
+    assert c2.ready and c2.base == "http://127.0.0.1:11434/v1"
+    c3 = db.Config()
+    c3.update(kind="anthropic")       # anthropic default base must survive
+    assert c3.base == "https://api.anthropic.com"
+
+
+class ProviderSlots(unittest.TestCase):
+    def test_provider_slots(self):
+        test_provider_slots()
+
+    def test_legacy_update_maps_to_generic_slot(self):
+        test_legacy_update_maps_to_generic_slot()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

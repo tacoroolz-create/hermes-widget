@@ -94,43 +94,163 @@ ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
 ANTHROPIC_VERSION = "2023-06-01"
 
 
+# update() takes an argument named `provider`, which would shadow the catalog
+# lookup above for the whole method body. Aliased here so Config can still
+# reach it without importing the module back into itself.
+_catalog_entry = provider
+
+
 class Config:
-    """The live BYOK settings. Mutable at runtime — the widget's onboarding and
-    settings both POST to /api/direct rather than restarting the proxy."""
+    """The live BYOK settings: one slot per provider id, plus an active pointer.
+
+    A single mutable config meant switching from OpenRouter to Grok and back
+    destroyed the OpenRouter key and model choice, and since the settings pane
+    deliberately never shows the key again it could not even send it back. Each
+    provider id now keeps its own {"kind", "base", "key", "model"}; switching
+    providers only moves `active_provider`, so nothing else is lost.
+
+    Mutable at runtime — the widget's onboarding and settings both POST to
+    /api/direct rather than restarting the proxy.
+
+    The pre-catalog call shape `update(kind="ollama", ...)` still works: a
+    `kind` that names a catalog provider lands in that provider's slot, which
+    is also why the catalog bothers to carry an "openai" id for the generic
+    OpenAI-compatible endpoint the old config implicitly was.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.kind = "openai"
-        self.base = ""
-        self.key = ""
-        self.model = ""
+        self._slots: dict[str, dict] = {}
+        # The old config started as an unconfigured generic endpoint, so the
+        # (lazily seeded, still empty) "openai" slot keeps that start.
+        self.active_provider = "openai"
+
+    def _slot_for(self, pid: str) -> dict:
+        """The slot for a provider id, seeded the first time it is touched.
+
+        Caller holds _lock. A catalog provider starts from the catalog entry —
+        kind and base are facts about the wire, and defaultModel gives the
+        model dropdown something sane before the user picks. An unknown id is
+        a custom provider: it gets the unconfigured generic shape the old
+        single config started with.
+        """
+        slot = self._slots.get(pid)
+        if slot is None:
+            entry = _catalog_entry(pid)
+            slot = {
+                "kind": entry["kind"] if entry else "openai",
+                "base": entry["base"] if entry else "",
+                "key": "",
+                "model": entry["defaultModel"] if entry else "",
+            }
+            self._slots[pid] = slot
+        return slot
+
+    def update(self, provider=None, kind=None, base=None, key=None, model=None) -> dict:
+        with self._lock:
+            # Where the change lands: an explicit provider id wins, unknown ids
+            # kept (custom providers); a legacy `kind` lands in the same-named
+            # catalog slot; nothing at all means the current one.
+            if provider is not None:
+                pid = provider
+            elif kind is not None and _catalog_entry(kind) is not None:
+                pid = kind
+            else:
+                pid = self.active_provider
+            slot = self._slot_for(pid)
+            if kind in KINDS:
+                slot["kind"] = kind
+                # Switching kind re-points a base URL that belonged to the old
+                # one — the legacy behavior, kept for legacy calls. An explicit
+                # `base` in the same call still wins below.
+                if base is None:
+                    entry = _catalog_entry(kind)
+                    if entry is not None:
+                        slot["base"] = entry["base"]
+                    else:
+                        slot["base"] = DEFAULT_BASE.get(kind, "")
+            if base is not None:
+                slot["base"] = base.strip().rstrip("/")
+            if key is not None:
+                slot["key"] = key.strip()
+            if model is not None:
+                slot["model"] = model.strip()
+            self.active_provider = pid
+        return self.snapshot()
 
     def snapshot(self) -> dict:
         with self._lock:
-            return {"kind": self.kind, "base": self.base, "model": self.model,
-                    "hasKey": bool(self.key)}
+            slot = self._slot_for(self.active_provider)
+            return {"kind": slot["kind"], "base": slot["base"],
+                    "model": slot["model"], "hasKey": bool(slot["key"]),
+                    "provider": self.active_provider}
 
-    def update(self, kind=None, base=None, key=None, model=None) -> dict:
+    def providers_state(self) -> list:
+        """One row per catalog provider, plus any custom slot, for the settings
+        page's provider cards.
+
+        `hasKey` and `active` are fair game; the key itself never crosses to
+        the page, same rule as snapshot() and for the same reason.
+        """
         with self._lock:
-            if kind in KINDS:
-                self.kind = kind
-                # Switching kind re-points a base URL that belonged to the old
-                # one. An explicit `base` in the same call still wins below.
-                if base is None and DEFAULT_BASE[kind]:
-                    self.base = DEFAULT_BASE[kind]
-            if base is not None:
-                self.base = base.strip().rstrip("/")
-            if key is not None:
-                self.key = key.strip()
-            if model is not None:
-                self.model = model.strip()
-        return self.snapshot()
+            rows = []
+            for entry in provider_catalog():
+                pid = entry["id"]
+                slot = self._slots.get(pid)
+                rows.append({
+                    "id": pid,
+                    "label": entry["label"],
+                    "base": slot["base"] if slot else entry["base"],
+                    "model": slot["model"] if slot else entry["defaultModel"],
+                    "hasKey": bool(slot and slot["key"]),
+                    "active": pid == self.active_provider,
+                })
+            catalog_ids = {p["id"] for p in PROVIDERS}
+            for pid, slot in self._slots.items():
+                if pid not in catalog_ids:
+                    rows.append({
+                        "id": pid,
+                        "label": pid,  # custom providers have no catalog label
+                        "base": slot["base"],
+                        "model": slot["model"],
+                        "hasKey": bool(slot["key"]),
+                        "active": pid == self.active_provider,
+                    })
+            return rows
+
+    # kind/base/key/model used to be plain attributes on the single config.
+    # They are now read-views of the ACTIVE slot so every pre-slot reader
+    # (target_url, headers_for, the translation layer, serve.py) works
+    # unchanged. All writes still go through update().
+    @property
+    def kind(self) -> str:
+        with self._lock:
+            return self._slot_for(self.active_provider)["kind"]
+
+    @property
+    def base(self) -> str:
+        with self._lock:
+            return self._slot_for(self.active_provider)["base"]
+
+    @property
+    def key(self) -> str:
+        with self._lock:
+            return self._slot_for(self.active_provider)["key"]
+
+    @property
+    def model(self) -> str:
+        with self._lock:
+            return self._slot_for(self.active_provider)["model"]
 
     @property
     def ready(self) -> bool:
         with self._lock:
             # Ollama is the one kind that legitimately has no key.
-            return bool(self.base) and (bool(self.key) or self.kind == "ollama")
+            # Reads the slot directly rather than the properties above:
+            # _lock is not reentrant, so a property calling a property hangs.
+            slot = self._slot_for(self.active_provider)
+            return bool(slot["base"]) and (
+                bool(slot["key"]) or slot["kind"] == "ollama")
 
 
 CONFIG = Config()
