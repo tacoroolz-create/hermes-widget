@@ -63,6 +63,12 @@ class KeyStore:
         with self._lock:
             return pid in self._keys
 
+    def as_dict(self) -> dict:
+        """A copy of {provider id: key}. Seeding serve.py's slots on startup
+        needs the whole map, not one get() per id somebody already knows."""
+        with self._lock:
+            return dict(self._keys)
+
     def _flush(self) -> None:
         # Caller holds the lock. Write-then-replace so a crash mid-write
         # leaves the old file whole instead of a truncated half-JSON one.

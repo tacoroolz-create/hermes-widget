@@ -400,5 +400,60 @@ class ProviderSlots(unittest.TestCase):
         self.assertEqual(c.model, "m2")
 
 
+class RequestSnapshot(unittest.TestCase):
+    def test_request_snapshot_has_exactly_the_request_fields(self):
+        c = d.Config()
+        c.update(provider="xai", key="sk-xai-secret", model="grok-4-fast")
+        snap = c.request_snapshot()
+        # Unlike snapshot() this DOES carry the key — it is the assembly view
+        # for a request about to leave the machine, never sent to the page.
+        self.assertEqual(snap, {"kind": "openai", "base": "https://api.x.ai/v1",
+                                "key": "sk-xai-secret", "model": "grok-4-fast"})
+
+    def test_assembly_helpers_take_the_snapshot_directly(self):
+        # The race this closes: target_url(), headers_for() and
+        # translate_request() each took the lock separately, so a provider
+        # switch landing mid-assembly could send A's URL with B's key. One
+        # snapshot is one provider, end to end.
+        c = d.Config()
+        c.update(provider="openrouter", key="sk-or-secret")
+        c.update(provider="anthropic", key="sk-ant")
+        snap = c.request_snapshot()
+        self.assertEqual(d.headers_for(snap)["x-api-key"], "sk-ant")
+        self.assertEqual(
+            d.target_url(snap, "/v1/chat/completions"),
+            "https://api.anthropic.com/v1/messages",
+        )
+        out = json.loads(d.translate_request(
+            json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode(),
+            snap))
+        self.assertNotIn("sk-or-secret", json.dumps(snap))
+
+    def test_slot_snapshot_reads_a_named_provider(self):
+        c = d.Config()
+        c.update(provider="openrouter", key="sk-or", model="m-or")
+        c.update(provider="xai", key="sk-xai", model="grok-4-fast")
+        snap = c.slot_snapshot("openrouter")   # not the active one
+        self.assertEqual(snap, {"kind": "openai",
+                                "base": "https://openrouter.ai/api/v1",
+                                "key": "sk-or", "model": "m-or"})
+        self.assertEqual(c.active_provider, "xai", "reading a slot moved active")
+
+
+class ProviderNormalization(unittest.TestCase):
+    def test_provider_id_is_stripped(self):
+        c = d.Config()
+        c.update(provider="  xai  ", key="k")
+        self.assertEqual(c.active_provider, "xai")
+        self.assertEqual(c.snapshot()["provider"], "xai")
+
+    def test_blank_provider_id_is_rejected(self):
+        c = d.Config()
+        for blank in ("", "   ", "\t\n"):
+            with self.assertRaises(ValueError):
+                c.update(provider=blank)
+        self.assertEqual(c.active_provider, "openai", "a refused update moved state")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -26,6 +26,7 @@ SSE stream of `message_start`, `content_block_start`,
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -152,7 +153,11 @@ class Config:
             # kept (custom providers); a legacy `kind` lands in the same-named
             # catalog slot; nothing at all means the current one.
             if provider is not None:
-                pid = provider
+                pid = str(provider).strip()
+                if not pid:
+                    # An empty id is a caller bug, not a provider named "" —
+                    # refuse it rather than filing config under nothing.
+                    raise ValueError("provider id is empty")
             elif kind is not None and _catalog_entry(kind) is not None:
                 pid = kind
             else:
@@ -189,6 +194,32 @@ class Config:
             return {"kind": slot["kind"], "base": slot["base"],
                     "model": slot["model"], "hasKey": bool(slot["key"]),
                     "provider": self.active_provider}
+
+    def request_snapshot(self) -> dict:
+        """{"kind","base","key","model"} for the active slot, in one locked read.
+
+        Unlike snapshot() this DOES carry the key — it is the assembly view for
+        a request about to leave the machine, never sent to the page. One lock
+        acquisition is the point: taking kind, base and key in separate locked
+        reads lets a provider switch land mid-assembly and hand one provider's
+        URL another provider's key.
+        """
+        with self._lock:
+            slot = self._slot_for(self.active_provider)
+            return {"kind": slot["kind"], "base": slot["base"],
+                    "key": slot["key"], "model": slot["model"]}
+
+    def slot_snapshot(self, pid: str) -> dict:
+        """request_snapshot() for a named provider, not the active one.
+
+        /api/direct/models?provider=… lists a provider the user has not
+        switched to; its base and key come from its own slot, and reading a
+        slot must not move the active pointer.
+        """
+        with self._lock:
+            slot = self._slot_for(pid.strip())
+            return {"kind": slot["kind"], "base": slot["base"],
+                    "key": slot["key"], "model": slot["model"]}
 
     def providers_state(self) -> list:
         """One row per catalog provider, plus any custom slot, for the settings
@@ -261,14 +292,28 @@ class Config:
 CONFIG = Config()
 
 
-def target_url(cfg: Config, path: str) -> str:
+def _snap_of(cfg) -> dict:
+    """The request fields, however the caller is holding them.
+
+    A Config is read under one lock — request_snapshot() exists because taking
+    kind, base and key in separate locked reads lets a provider switch land
+    mid-assembly. A plain dict (the snapshot serve.py already took for the
+    request) passes straight through.
+    """
+    if isinstance(cfg, Config):
+        return cfg.request_snapshot()
+    return dict(cfg)
+
+
+def target_url(cfg, path: str) -> str:
     """Where a /v1/... request from the page actually goes.
 
     Anthropic does not have a /v1/chat/completions, so the path is rewritten
     rather than appended; everything else keeps the path it arrived with.
     """
-    base = cfg.base.rstrip("/")
-    if cfg.kind == "anthropic":
+    snap = _snap_of(cfg)
+    base = snap["base"].rstrip("/")
+    if snap["kind"] == "anthropic":
         return f"{base}/v1/messages"
     # The base URL is expected to already end in /v1 ("https://api.openai.com/v1"),
     # which is how every provider documents it, so the /v1 the page sends would
@@ -278,36 +323,38 @@ def target_url(cfg: Config, path: str) -> str:
     return f"{base}{path}"
 
 
-def headers_for(cfg: Config, content_type: str = "application/json") -> dict:
+def headers_for(cfg, content_type: str = "application/json") -> dict:
+    snap = _snap_of(cfg)
     h = {"Content-Type": content_type, "Accept": "*/*"}
-    if cfg.kind == "anthropic":
+    if snap["kind"] == "anthropic":
         # Anthropic authenticates with x-api-key, not a bearer token, and
         # refuses any request that does not pin an API version.
-        if cfg.key:
-            h["x-api-key"] = cfg.key
+        if snap["key"]:
+            h["x-api-key"] = snap["key"]
         h["anthropic-version"] = ANTHROPIC_VERSION
-    elif cfg.key:
-        h["Authorization"] = f"Bearer {cfg.key}"
+    elif snap["key"]:
+        h["Authorization"] = f"Bearer {snap['key']}"
     return h
 
 
 # ── OpenAI request → Anthropic request ────────────────────────────────────────
 
 
-def translate_request(body: bytes, cfg: Config) -> bytes:
+def translate_request(body: bytes, cfg) -> bytes:
     """Rewrite the page's OpenAI request body for the configured provider.
 
     For openai/ollama this only pins the model the user chose. For anthropic it
     is a real translation.
     """
+    snap = _snap_of(cfg)
     try:
         payload = json.loads(body or b"{}")
     except ValueError:
         return body
 
-    if cfg.model:
-        payload["model"] = cfg.model
-    if cfg.kind != "anthropic":
+    if snap["model"]:
+        payload["model"] = snap["model"]
+    if snap["kind"] != "anthropic":
         # max_tokens: 0 means "no limit" to the page and is a validation error
         # to most providers. Drop it rather than send it.
         if payload.get("max_tokens") in (0, None):
@@ -490,6 +537,34 @@ def translate_nonstreaming(data: dict) -> dict:
 # ── Discovery ─────────────────────────────────────────────────────────────────
 
 
+class ProviderError(Exception):
+    """A failed call to the provider, with the HTTP status the proxy answers.
+
+    502 when the provider said no or could not be reached, 504 when it never
+    answered. The message is ours or the provider's own error text — never the
+    key, which no message here touches.
+    """
+
+    def __init__(self, message: str, status: int = 502) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _error_message(detail: bytes) -> str:
+    """The provider's own error text, if it sent a JSON-shaped one."""
+    try:
+        data = json.loads(detail or b"{}")
+    except ValueError:
+        return ""
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])
+        if data.get("message"):
+            return str(data["message"])
+    return ""
+
+
 def ollama_running(base: str = "http://127.0.0.1:11434") -> bool:
     """Is there an Ollama on the usual port? Used to offer the zero-config path
     during onboarding, so the check is short — a slow answer is a no."""
@@ -500,27 +575,60 @@ def ollama_running(base: str = "http://127.0.0.1:11434") -> bool:
         return False
 
 
-def list_models(cfg: Config, timeout: float = 6.0) -> list[str]:
-    """Models the configured provider will admit to.
+def fetch_models(cfg, models_path: str | None = None, timeout: float = 6.0) -> list[str]:
+    """Models a provider will admit to, or ProviderError saying why not.
 
-    Anthropic's /v1/models needs the same auth as everything else and is a
-    recent addition; if it is not there the caller falls back to whatever the
-    user typed, which is why a failure here is empty rather than an exception.
+    Unlike list_models() — failure-as-empty, so a flaky provider can't blank
+    the dropdown — this one is for a request whose whole point was the list,
+    so the failure IS the answer: the provider's own message on a 502, a
+    timeout as a 504. The key rides the request headers only, never the error.
     """
-    if not cfg.base:
-        return []
-    url = target_url(cfg, "/v1/models")
-    if cfg.kind == "anthropic":
-        url = f"{cfg.base.rstrip('/')}/v1/models"
+    snap = _snap_of(cfg)
+    base = snap["base"].rstrip("/")
+    if not base:
+        raise ProviderError("provider has no base URL configured", 502)
+    if snap["kind"] == "anthropic":
+        url = f"{base}/v1/models"
+    elif models_path:
+        url = f"{base}{models_path}"
+    else:
+        url = target_url(snap, "/v1/models")
     try:
-        req = urllib.request.Request(url, headers=headers_for(cfg))
+        req = urllib.request.Request(url, headers=headers_for(snap))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read())
-    except Exception:  # noqa: BLE001
-        return []
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read()
+        except Exception:  # noqa: BLE001
+            detail = b""
+        raise ProviderError(
+            _error_message(detail) or f"provider answered {e.code}", 502) from e
+    except urllib.error.URLError as e:
+        reason = getattr(e, "reason", e)
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise ProviderError("provider timed out", 504) from e
+        raise ProviderError(f"cannot reach provider: {reason}", 502) from e
+    except (TimeoutError, socket.timeout) as e:
+        raise ProviderError("provider timed out", 504) from e
+    except ValueError as e:
+        raise ProviderError("provider's model list was not JSON", 502) from e
     rows = body.get("data") if isinstance(body, dict) else None
     if not isinstance(rows, list):
         return []
     return sorted(
         {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")}
     )
+
+
+def list_models(cfg, timeout: float = 6.0) -> list[str]:
+    """Models the configured provider will admit to.
+
+    Anthropic's /v1/models needs the same auth as everything else and is a
+    recent addition; if it is not there the caller falls back to whatever the
+    user typed, which is why a failure here is empty rather than an exception.
+    """
+    try:
+        return fetch_models(cfg, timeout=timeout)
+    except Exception:  # noqa: BLE001
+        return []

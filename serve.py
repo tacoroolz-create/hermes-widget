@@ -29,6 +29,7 @@ from pathlib import Path
 # Imported at module scope, unlike claude_backend: this one holds the live BYOK
 # settings, which /api/direct reads and writes before any request arrives.
 import direct_backend
+import keyring_file
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("HERMES_SKIN_HOST", "127.0.0.1")
@@ -80,6 +81,165 @@ direct_backend.CONFIG.update(
     key=os.environ.get("HERMES_DIRECT_KEY", "").strip() or None,
     model=os.environ.get("HERMES_DIRECT_MODEL", "").strip() or None,
 )
+
+# ── Web-panel persistence (.data/) ───────────────────────────────────────────
+# The widget keeps its keys in the macOS Keychain; a browser has none, so the
+# web panel's keys restart-survive in .data/keys.json via keyring_file, and the
+# non-secret half — which provider is active, per-provider model/base — in
+# .data/direct-state.json. Static serving must never hand this directory out;
+# the dotfile guard in SkinHandler is what stands between it and a GET.
+DATA_DIR = Path(os.environ.get("VERA_DATA_DIR", str(ROOT / ".data")))
+KEY_STORE = keyring_file.KeyStore(str(DATA_DIR / "keys.json"))
+DIRECT_STATE_FILE = DATA_DIR / "direct-state.json"
+
+
+def _load_direct_state() -> dict:
+    try:
+        with open(DIRECT_STATE_FILE) as fh:
+            state = json.load(fh)
+        return state if isinstance(state, dict) else {}
+    except Exception:  # noqa: BLE001
+        # Missing or corrupt state is an onboarding, not a crash.
+        return {}
+
+
+def _save_direct_state() -> None:
+    """Atomically, and without secrets: keys live in keys.json only."""
+    rows = direct_backend.CONFIG.providers_state()
+    payload = {
+        "active": direct_backend.CONFIG.active_provider,
+        "providers": {
+            r["id"]: {"base": r["base"], "model": r["model"]} for r in rows
+        },
+    }
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = str(DIRECT_STATE_FILE) + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(payload, fh)
+    os.replace(tmp, DIRECT_STATE_FILE)
+
+
+def _seed_direct_config() -> None:
+    """Restart survival for the web panel: keys and saved state back into slots.
+
+    Every update() moves the active pointer, so the saved active provider is
+    re-pointed last, once all the slots are already filled.
+    """
+    state = _load_direct_state()
+    saved = state.get("providers")
+    saved = saved if isinstance(saved, dict) else {}
+    keys = KEY_STORE.as_dict()
+    for pid in dict.fromkeys(list(saved) + list(keys)):
+        fields = saved.get(pid) or {}
+        direct_backend.CONFIG.update(
+            provider=pid,
+            key=keys.get(pid) or None,
+            base=str(fields["base"]) if fields.get("base") else None,
+            model=str(fields["model"]) if fields.get("model") else None,
+        )
+    active = str(state.get("active") or "").strip()
+    if active:
+        direct_backend.CONFIG.update(provider=active)
+
+
+_seed_direct_config()
+
+
+# Model lists per provider, 60s: a settings pane re-asks the same question a
+# lot, and the provider charges the same answer in latency each time. Successes
+# only are cached; a failure is re-attempted next request rather than remembered.
+# (Distinct from _models_cache below, which is the Hermes upstream's list.)
+_direct_models_lock = threading.Lock()
+_direct_models_cache: "dict[str, tuple[float, list]]" = {}
+
+
+def _provider_models(pid: str):
+    """(models, None) for /api/direct/models?provider=, or (None, (status, msg)).
+
+    Unlike the active-provider list, where a failure must fail quiet so the
+    dropdown keeps what the user typed, a failure here IS the answer — the
+    caller asked for one provider's models and gets that provider's own error.
+    """
+    now = time.time()
+    with _direct_models_lock:
+        hit = _direct_models_cache.get(pid)
+        if hit and now - hit[0] < 60:
+            return hit[1], None
+    entry = direct_backend.provider(pid)
+    snap = direct_backend.CONFIG.slot_snapshot(pid)
+    try:
+        models = direct_backend.fetch_models(snap, (entry or {}).get("modelsPath") or None)
+    except direct_backend.ProviderError as e:
+        return None, (e.status, str(e))
+    with _direct_models_lock:
+        _direct_models_cache[pid] = (now, models)
+    return models, None
+
+
+def _voice_rows(body):
+    """[(id, label)] from either voices shape, or None to probe the next URL.
+
+    /v1/audio/voices answers {"voices": [...]} (strings or objects) where a
+    speech server has one; /v1/models answers {"data": [{"id": ...}]}, which is
+    the OpenAI-shaped fallback. Any other shape means "wrong endpoint", and an
+    authoritative empty list is a real answer, not a wrong shape.
+    """
+    if isinstance(body, dict) and isinstance(body.get("voices"), list):
+        rows = body["voices"]
+    elif isinstance(body, dict) and isinstance(body.get("data"), list):
+        rows = body["data"]
+    elif isinstance(body, list):
+        rows = body
+    else:
+        return None
+    out = []
+    for row in rows:
+        if isinstance(row, str):
+            out.append((row, row))
+        elif isinstance(row, dict):
+            vid = row.get("voice_id") or row.get("id") or row.get("name")
+            if vid:
+                out.append((str(vid), str(row.get("label") or row.get("name") or vid)))
+    return out
+
+
+def _probe_speech_voices(base: str) -> list:
+    """[(id, label)] from an OpenAI-shaped speech server; [] when it is down.
+
+    A dead server contributes no voices to the list, never an exception —
+    this endpoint must not 500 because a laptop-side kokoro is asleep.
+    """
+    for suffix in ("/v1/audio/voices", "/v1/models"):
+        try:
+            with urllib.request.urlopen(base + suffix, timeout=1.5) as resp:
+                rows = _voice_rows(json.loads(resp.read()))
+        except Exception:  # noqa: BLE001
+            continue
+        if rows is not None:
+            return rows
+    return []
+
+
+def _voices_payload() -> dict:
+    """GET /api/voices. The "system": "client" sentinel answers even with no
+    endpoints.json — the page always has its built-in voices to offer."""
+    try:
+        with open(DATA_DIR / "endpoints.json") as fh:
+            spec = json.load(fh)
+    except Exception:  # noqa: BLE001
+        spec = {}
+    engines = {}
+    if isinstance(spec, dict):
+        engines = spec.get("engines") if isinstance(spec.get("engines"), dict) else spec
+    voices = []
+    if isinstance(engines, dict):
+        for engine, base in engines.items():
+            if not isinstance(base, str) or not base.strip():
+                continue
+            for vid, label in _probe_speech_voices(base.strip().rstrip("/")):
+                voices.append({"id": vid, "label": label, "engine": str(engine)})
+    return {"voices": voices, "system": "client"}
+
 
 # Where the Claude Code process is allowed to work. Pinned rather than inherited:
 # the widget is launched from Finder, so an inherited cwd would be arbitrary,
@@ -889,8 +1049,28 @@ class SkinHandler(SimpleHTTPRequestHandler):
             state["ollamaRunning"] = direct_backend.ollama_running()
             self._send_json(200, state)
             return
+        if path == "/api/providers":
+            # Catalog merged with live state. Both halves carry hasKey flags,
+            # never a key — this is the page the settings cards are drawn from.
+            self._send_json(200, {
+                "providers": direct_backend.provider_catalog(),
+                "state": direct_backend.CONFIG.providers_state(),
+            })
+            return
         if path == "/api/direct/models":
+            query = urllib.parse.parse_qs(self.path.partition("?")[2])
+            pid = (query.get("provider") or [""])[0].strip()
+            if pid:
+                models, err = _provider_models(pid)
+                if err is not None:
+                    self._send_json(err[0], {"error": err[1]})
+                    return
+                self._send_json(200, {"models": models, "provider": pid})
+                return
             self._send_json(200, {"models": direct_backend.list_models(direct_backend.CONFIG)})
+            return
+        if path == "/api/voices":
+            self._send_json(200, _voices_payload())
             return
         if path.startswith("/v1/"):
             # GET /v1/models is harmless, but the same handler serves the
@@ -1033,14 +1213,46 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "detail": f"unknown kind: {kind!r}",
                                       "kinds": list(direct_backend.KINDS)})
                 return
+            pid = None
+            if body.get("provider") is not None:
+                pid = str(body["provider"]).strip()
+                if not pid:
+                    self._send_json(400, {"error": "provider id is empty"})
+                    return
+            if pid is not None and kind is not None:
+                # A provider and a kind that disagree is a caller bug — naming
+                # both in the error beats filing config under a confusion.
+                entry = direct_backend.provider(pid)
+                if entry is not None and entry["kind"] != str(kind):
+                    self._send_json(400, {"error":
+                        f"conflict: provider {pid!r} is kind {entry['kind']!r}, "
+                        f"which does not match kind {str(kind)!r}"})
+                    return
             # None means "leave alone", so a settings pane can save the model
             # without resending the key it never displayed.
-            state = direct_backend.CONFIG.update(
-                kind=str(kind) if kind is not None else None,
-                base=str(body["base"]) if body.get("base") is not None else None,
-                key=str(body["key"]) if body.get("key") is not None else None,
-                model=str(body["model"]) if body.get("model") is not None else None,
-            )
+            try:
+                state = direct_backend.CONFIG.update(
+                    provider=pid,
+                    kind=str(kind) if kind is not None else None,
+                    base=str(body["base"]) if body.get("base") is not None else None,
+                    key=str(body["key"]) if body.get("key") is not None else None,
+                    model=str(body["model"]) if body.get("model") is not None else None,
+                )
+            except ValueError as e:
+                self._send_json(400, {"error": str(e)})
+                return
+            if body.get("key") is not None:
+                # X-Vera-Keychain: the widget already filed the key in the real
+                # Keychain — the slot in memory is the whole story. A web
+                # browser has no Keychain, so its keys also hit disk, or a
+                # restart would strand the panel it configured.
+                if self.headers.get("X-Vera-Keychain", "").strip() != "1":
+                    KEY_STORE.set(state["provider"], str(body["key"]).strip())
+            # A POST can change key/base, and either one changes the answer to
+            # "which models does this provider have" — drop the cached list.
+            with _direct_models_lock:
+                _direct_models_cache.pop(state["provider"], None)
+            _save_direct_state()
             state["ready"] = direct_backend.CONFIG.ready
             self._send_json(200, {"ok": True, **state})
             return
@@ -1206,9 +1418,13 @@ class SkinHandler(SimpleHTTPRequestHandler):
         start), the key and address come from direct_backend.CONFIG rather than
         from a Hermes home, and an Anthropic provider needs both the request and
         the response rewritten.
+
+        The whole request is assembled from ONE snapshot: a provider switch
+        landing between the URL build and the header build would otherwise send
+        one provider's URL another provider's key.
         """
-        cfg = direct_backend.CONFIG
-        if not cfg.ready:
+        snap = direct_backend.CONFIG.request_snapshot()
+        if not (snap["base"] and (snap["key"] or snap["kind"] == "ollama")):
             self._send_json(
                 503,
                 {
@@ -1225,12 +1441,12 @@ class SkinHandler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(length) if length > 0 else None
         if body:
-            body = direct_backend.translate_request(body, cfg)
+            body = direct_backend.translate_request(body, snap)
 
-        anthropic = cfg.kind == "anthropic"
-        url = direct_backend.target_url(cfg, self.path)
+        anthropic = snap["kind"] == "anthropic"
+        url = direct_backend.target_url(snap, self.path)
         req = urllib.request.Request(
-            url, data=body, headers=direct_backend.headers_for(cfg), method=self.command
+            url, data=body, headers=direct_backend.headers_for(snap), method=self.command
         )
         try:
             resp = urllib.request.urlopen(req, timeout=600)
@@ -1253,7 +1469,7 @@ class SkinHandler(SimpleHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             self._send_json(
                 502,
-                {"error": {"message": f"Could not reach {cfg.base}: {e}",
+                {"error": {"message": f"Could not reach {snap['base']}: {e}",
                            "type": "proxy_error"}},
             )
             return
@@ -1277,7 +1493,7 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps(payload).encode("utf-8"))
                 return
 
-            stream = direct_backend.AnthropicStream(cfg.model) if anthropic else None
+            stream = direct_backend.AnthropicStream(snap["model"]) if anthropic else None
             while True:
                 chunk = resp.read(4096)
                 if not chunk:

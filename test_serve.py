@@ -57,6 +57,8 @@ os.environ.pop("API_SERVER_KEY", None)
 os.environ.pop("HERMES_CONTEXT_LENGTH", None)
 os.environ["HERMES_PROFILE"] = "testprofile"  # skips the `ps aux` scan
 os.environ["HERMES_API_URL"] = "http://127.0.0.1:1"  # dead port — keep it hermetic
+# The web panel's persistence dir: a test tempdir, never the repo's real .data/.
+os.environ["VERA_DATA_DIR"] = str(TMP / "veradata")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import serve  # noqa: E402
@@ -90,9 +92,11 @@ def main() -> int:
     check_context_resolution()
     check_push()
     check_gateway_launch()
+    check_direct_api()
+    check_voices()
 
     print(f"ok — key, context_length={ctx}, {len(models)} models, profile switching, "
-          f"push, gateway launch")
+          f"push, gateway launch, direct api, voices")
     return 0
 
 
@@ -264,6 +268,220 @@ def check_gateway_launch() -> None:
     serve.UPSTREAM = "http://127.0.0.1:1"
     assert not serve.ensure_upstream(timeout=1), "started a pinned upstream"
     assert serve._gateway_proc is None, "pinned upstream must never be spawned"
+
+
+def _http(port, method, path, payload=None, headers=None):
+    """(status, parsed-json) against a live SkinHandler. Body defaults to JSON
+    when a dict is given; the handlers under test don't look at Content-Type."""
+    import http.client
+    import json
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    body = json.dumps(payload) if isinstance(payload, dict) else payload
+    conn.request(method, path, body=body, headers=headers or {})
+    resp = conn.getresponse()
+    status, text = resp.status, resp.read().decode("utf-8", "replace")
+    conn.close()
+    try:
+        return status, json.loads(text)
+    except ValueError:
+        return status, {"_raw": text}
+
+
+def check_direct_api() -> None:
+    """/api/providers, provider-aware POST /api/direct, disk persistence, and
+    per-provider model lists.
+
+    A live SkinHandler plus a fake provider, same discipline as check_push.
+    Nothing here touches the repo's real .data/ — VERA_DATA_DIR points into the
+    test tempdir, which is also what makes the restart simulation honest.
+    """
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class FakeProvider(BaseHTTPRequestHandler):
+        authorizations = []
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            FakeProvider.authorizations.append(self.headers.get("Authorization"))
+            if self.path != "/v1/models":
+                self.send_error(404)
+                return
+            body = b'{"data": [{"id": "fakemodel-1"}, {"id": "fakemodel-0"}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider)
+    fake_port = fake.server_address[1]
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    data_dir = Path(os.environ["VERA_DATA_DIR"])
+    try:
+        # A provider-aware POST lands in the right slot and answers without
+        # ever repeating the key back.
+        status, body = _http(port, "POST", "/api/direct",
+                             {"provider": "xai", "key": "sk-live-test",
+                              "model": "grok-4-fast"})
+        assert status == 200 and body.get("ok"), (status, body)
+        assert body["provider"] == "xai" and body["hasKey"] is True, body
+        assert "sk-live-test" not in json.dumps(body), body
+
+        # A: the catalog merged with live state — and no key material anywhere.
+        status, body = _http(port, "GET", "/api/providers")
+        assert status == 200, (status, body)
+        raw = json.dumps(body)
+        assert "sk-" not in raw, f"key material in /api/providers: {raw}"
+        assert [p["id"] for p in body["providers"]] == [
+            p["id"] for p in serve.direct_backend.provider_catalog()]
+        xai_row = next(r for r in body["state"] if r["id"] == "xai")
+        assert xai_row["hasKey"] is True and xai_row["active"] is True, body["state"]
+
+        # GET /api/direct shows the same, minus the secret.
+        status, body = _http(port, "GET", "/api/direct")
+        assert status == 200 and body["provider"] == "xai", (status, body)
+        assert body["hasKey"] is True and "sk-live-test" not in json.dumps(body), body
+
+        # B: what the POST wrote — keys in keys.json, no secrets in state.
+        keys_on_disk = json.loads((data_dir / "keys.json").read_text())
+        assert keys_on_disk.get("xai") == "sk-live-test", keys_on_disk
+        state_on_disk = json.loads((data_dir / "direct-state.json").read_text())
+        assert state_on_disk["active"] == "xai", state_on_disk
+        assert "sk-" not in json.dumps(state_on_disk), state_on_disk
+
+        # F/B: whitespace around the id is noise; an all-noise id is refused.
+        status, body = _http(port, "POST", "/api/direct",
+                             {"provider": "  xai ", "model": "grok-4-fast"})
+        assert status == 200 and body["provider"] == "xai", (status, body)
+        status, body = _http(port, "POST", "/api/direct", {"provider": "   "})
+        assert status == 400 and "error" in body, (status, body)
+
+        # B: a provider and a kind that disagree are a caller bug, named so.
+        status, body = _http(port, "POST", "/api/direct",
+                             {"provider": "xai", "kind": "anthropic"})
+        assert status == 400 and "error" in body, (status, body)
+        assert "xai" in body["error"] and "anthropic" in body["error"], body
+
+        # B: the widget's Keychain owns its keys — memory only, disk untouched.
+        status, body = _http(port, "POST", "/api/direct",
+                             {"provider": "openrouter", "key": "sk-mem-only"},
+                             headers={"X-Vera-Keychain": "1"})
+        assert status == 200, (status, body)
+        keys_on_disk = json.loads((data_dir / "keys.json").read_text())
+        assert "sk-mem-only" not in json.dumps(keys_on_disk), keys_on_disk
+        assert serve.direct_backend.CONFIG.ready, "the key is still held in memory"
+
+        # C: models from a named, NON-active provider, using its stored key.
+        _http(port, "POST", "/api/direct",
+              {"provider": "fakep", "kind": "openai",
+               "base": f"http://127.0.0.1:{fake_port}/v1", "key": "sk-fake"})
+        _http(port, "POST", "/api/direct", {"provider": "xai"})  # reactivate
+        status, body = _http(port, "GET", "/api/direct/models?provider=fakep")
+        assert status == 200 and body["models"] == ["fakemodel-0", "fakemodel-1"], \
+            (status, body)
+        assert "Bearer sk-fake" in FakeProvider.authorizations, \
+            FakeProvider.authorizations
+        assert "sk-fake" not in json.dumps(body), body
+        # 60s cache: the provider can die and the answer still comes back.
+        fake.shutdown()
+        status, body = _http(port, "GET", "/api/direct/models?provider=fakep")
+        assert status == 200 and body["models"] == ["fakemodel-0", "fakemodel-1"], \
+            (status, body)
+
+        # The restart proof: a brand-new Config, reseeded from disk alone.
+        module = serve.direct_backend
+        real_config = module.CONFIG
+        module.CONFIG = module.Config()
+        try:
+            serve._seed_direct_config()
+            snap = module.CONFIG.snapshot()
+            assert snap["provider"] == "xai" and snap["hasKey"] is True, snap
+            assert snap["model"] == "grok-4-fast", snap
+        finally:
+            module.CONFIG = real_config
+
+        # C: a dead provider is its own error, 502/504, key never in it. And
+        # no-arg /api/direct/models keeps behaving (failure-as-empty).
+        _http(port, "POST", "/api/direct",
+              {"provider": "deadp", "kind": "openai",
+               "base": "http://127.0.0.1:1/v1", "key": "sk-dead"})
+        status, body = _http(port, "GET", "/api/direct/models?provider=deadp")
+        assert status in (502, 504), (status, body)
+        assert "error" in body and "sk-dead" not in json.dumps(body), body
+        status, body = _http(port, "GET", "/api/direct/models")
+        assert status == 200 and "models" in body, (status, body)
+    finally:
+        server.shutdown()
+        server.server_close()
+        fake.server_close()
+
+
+def check_voices() -> None:
+    """GET /api/voices: the system sentinel always; engine voices only when
+    endpoints.json says so — and a dead speech server is silence, not a 500."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Kokoro(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            if self.path != "/v1/audio/voices":
+                self.send_error(404)
+                return
+            body = json.dumps({"voices": [
+                "af_bella", {"voice_id": "bm_george", "name": "George"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    kokoro = ThreadingHTTPServer(("127.0.0.1", 0), Kokoro)
+    kokoro_port = kokoro.server_address[1]
+    threading.Thread(target=kokoro.serve_forever, daemon=True).start()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    data_dir = Path(os.environ["VERA_DATA_DIR"])
+    endpoints = data_dir / "endpoints.json"
+    assert not endpoints.exists(), "an earlier check left an endpoints.json"
+    try:
+        # Absent file: the endpoint still answers, engines just have no voices.
+        status, body = _http(port, "GET", "/api/voices")
+        assert status == 200 and body == {"voices": [], "system": "client"}, \
+            (status, body)
+
+        endpoints.write_text(json.dumps({"engines": {
+            "kokoro": f"http://127.0.0.1:{kokoro_port}",
+            "voicebox": "http://127.0.0.1:1",  # dead on purpose
+        }}))
+        status, body = _http(port, "GET", "/api/voices")
+        assert status == 200 and body["system"] == "client", (status, body)
+        heard = {(v["id"], v["engine"]) for v in body["voices"]}
+        assert ("af_bella", "kokoro") in heard, body
+        assert ("bm_george", "kokoro") in heard, body
+        assert all(v["engine"] != "voicebox" for v in body["voices"]), body
+    finally:
+        server.shutdown()
+        server.server_close()
+        kokoro.shutdown()
+        kokoro.server_close()
+        endpoints.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
