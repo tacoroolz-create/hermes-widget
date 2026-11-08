@@ -210,6 +210,9 @@ def _speech_engines() -> dict:
     writes) and a bare {engine: url} (the file predates the wrapper and hand
     edits happen). Non-string values are skipped rather than raised over — a
     typo in this file must not take down voice listing or speech.
+
+    The file is re-read on every voice/speech call — hand edits to
+    endpoints.json go live without a restart.
     """
     try:
         with open(DATA_DIR / "endpoints.json") as fh:
@@ -1315,8 +1318,14 @@ class SkinHandler(SimpleHTTPRequestHandler):
             self._send_json(200, {"ok": True, **state})
             return
         if path == "/api/direct/probe":
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_json(400, {"error": "Content-Length must be an integer"})
+                return
+            # A provider id plus maybe a key — the speech proxy's budget is
+            # generous here too; more is a misdirected upload, not a probe.
+            raw = self.rfile.read(min(length, 65536)).decode("utf-8", "replace") if length else ""
             try:
                 body = json.loads(raw or "{}")
             except json.JSONDecodeError:

@@ -21,6 +21,11 @@ let providerState = [];               // /api/providers state half: hasKey, mode
 // Clicking a card only previews — pendingProvider commits to the server on
 // SAVE, so Esc can always mean "nothing changed".
 let pendingProvider = '';
+// #cfg-endpoint as the panel found it, snapshotted before the active card's
+// auto-select mirrors a base over it: how selectProvider tells a custom
+// endpoint saved in a previous session (leave it alone) apart from anything
+// typed this session (the card's base wins).
+let endpointOnOpen = '';
 
 // Single source of truth for the agent's shown name — cfg override, else the
 // character on screen, else the profile detected by serve.py, else the
@@ -1002,6 +1007,9 @@ function openSettings() {
   setSettingsStatus('');
   $('settings-panel').classList.remove('hidden');
   $('overlay').classList.remove('hidden');
+  // Taken before loadProviders auto-selects the active card and the mirror
+  // writes over the field — see endpointOnOpen's declaration.
+  endpointOnOpen = $('cfg-endpoint').value.trim();
   if (direct) {
     // Renders the cards, selects the server's active provider, hydrates the
     // model dropdown and syncs the advanced endpoint mirror. The default
@@ -1080,9 +1088,12 @@ async function applySettings() {
     const row = providerState.find(r => r.id === pid);
     const base = ((row && row.base) || (entry && entry.base) || '').trim().replace(/\/+$/, '');
     // The advanced endpoint field only *mirrors* the selected provider's
-    // base, so a value equal to it (or the proxy path) is not a user edit —
-    // chat stays on /v1. Anything else typed there keeps the pre-panel
-    // escape hatch of pointing the browser straight at an endpoint.
+    // base over values nobody claimed — blank, the proxy path, another
+    // card's base, anything typed this session — so a value equal to it (or
+    // the proxy path) is not a user edit: chat stays on /v1. A custom
+    // endpoint carried in from a previous session is left untouched by the
+    // cards and survives here the same way: the escape hatch of pointing
+    // the browser straight at an endpoint.
     if (base && form.endpoint === base) form.endpoint = DEFAULTS.endpoint;
     const body = { model: form.model };
     if (pid) body.provider = pid;
@@ -1224,6 +1235,7 @@ async function loadProviders() {
 function selectProvider(pid) {
   const entry = providersCatalog.find(p => p.id === pid);
   if (!entry) return;
+  const prevPid = pendingProvider;
   pendingProvider = pid;
   const row = providerState.find(r => r.id === pid) || {};
   const needsKey = !!entry.needsKey;
@@ -1234,10 +1246,23 @@ function selectProvider(pid) {
   }
 
   // The advanced endpoint field mirrors what the server would call — the
-  // selected card and the form can't disagree. A provider with no catalog
-  // base (the custom slot) leaves whatever the user typed there.
+  // selected card and the form can't disagree — but only over a value nobody
+  // claimed: empty, the default '/v1', the previous card's own base, or
+  // anything typed since the panel opened (≠ the snapshot). A custom
+  // endpoint carried in from a previous session is the advanced escape
+  // hatch: left alone. A provider with no catalog base (the custom slot)
+  // leaves whatever the user typed there too.
   const base = (row.base || entry.base || '').trim();
-  if (base && $('cfg-endpoint')) $('cfg-endpoint').value = base;
+  const epField = $('cfg-endpoint');
+  if (base && epField) {
+    const prevRow = providerState.find(r => r.id === prevPid) || {};
+    const prevEntry = providersCatalog.find(p => p.id === prevPid) || {};
+    const prevBase = (prevRow.base || prevEntry.base || '').trim();
+    const cur = epField.value.trim();
+    if (!cur || cur === DEFAULTS.endpoint || cur === prevBase || cur !== endpointOnOpen) {
+      epField.value = base;
+    }
+  }
 
   const keyRow = $('provider-key-row');
   const keyInput = $('cfg-provider-key');
@@ -1275,6 +1300,9 @@ async function hydrateModels(pid) {
     const res = await fetch(`/api/direct/models?provider=${encodeURIComponent(pid)}`,
                             { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
+    // A click on another card won the race: an out-of-date hydrate writes
+    // nothing at all — not the dropdown, and never the status line.
+    if (pid !== pendingProvider) return;
     if (!res.ok) {
       // The server's own words — "cannot reach provider", "invalid api key" —
       // land on the provider status line, not the global one: the failure
@@ -1284,10 +1312,10 @@ async function hydrateModels(pid) {
     }
     models = data.models || [];
   } catch {
+    if (pid !== pendingProvider) return;   // same race, on a failed fetch
     setProviderStatus('NO PROXY, RUN: python3 serve.py', false);
     return;
   }
-  if (pid !== pendingProvider) return;   // a click on another card won the race
   const all = [...new Set([remembered, ...models].filter(Boolean))];
   sel.innerHTML = '';
   if (!all.length) {
@@ -1322,12 +1350,16 @@ async function testProviderKey() {
       body: JSON.stringify({ provider: pid, key: typed }),
     });
     const data = await res.json().catch(() => ({}));
+    // The probe answered about a card the user has since left: its verdict
+    // belongs to that card — no status write, no class touch, nothing.
+    if (pid !== pendingProvider) return;
     if (res.ok && data.ok) {
       setProviderStatus(`LINK OK · ${data.models} MODEL${data.models === 1 ? '' : 'S'}`, true);
     } else {
       setProviderStatus(`FAILED · ${data.error || `HTTP ${res.status}`}`, false);
     }
   } catch (e) {
+    if (pid !== pendingProvider) return;   // same race, on a failed fetch
     setProviderStatus(`FAILED · ${e.message}`, false);
   }
 }
@@ -1421,8 +1453,15 @@ async function previewVoice() {
     }
     const url = URL.createObjectURL(await res.blob());
     const audio = new Audio(url);
-    audio.onended = () => URL.revokeObjectURL(url);
-    await audio.play();
+    const revoke = () => URL.revokeObjectURL(url);
+    audio.onended = revoke;
+    audio.onerror = revoke;   // a decode failure never reaches onended
+    try {
+      await audio.play();
+    } catch (e) {
+      revoke();               // a rejected play() never reaches onended either
+      throw e;                // the outer catch words the status line
+    }
     setSettingsStatus('');
   } catch (e) {
     setSettingsStatus(`PREVIEW FAILED · ${e.message}`, false);
