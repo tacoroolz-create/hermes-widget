@@ -998,6 +998,292 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
   letter-spacing: 1px;
 }
 
+/* ── Provider cards + config subsections ──────────────────────────
+   The direct backend's half of the panel: app.js renders .provider-card
+   children into #provider-cards and flips ok/err on #provider-status.
+   Cards are menu rows — the same raised bevel as .ff-btn, the same
+   hover — and the chosen card borrows the toggle's checked idiom
+   (cyan border over a cyan wash) since this file has no other
+   "this item is selected" treatment to reuse. */
+
+.settings-body h3 {
+  font-size: 8px;
+  font-weight: normal;
+  color: var(--text-cyan);
+  letter-spacing: 2px;
+  text-shadow: 1px 1px 0 var(--text-shadow);
+  border-bottom: 1px solid var(--frame-lo);
+  padding-bottom: 6px;
+}
+
+#cfg-providers,
+#cfg-model-row,
+#cfg-voice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;   /* same in-group rhythm as .setting-group */
+}
+
+#cfg-model-row label,
+#cfg-voice label {
+  font-size: 7px;
+  color: var(--text-dim);
+  letter-spacing: 1px;      /* same as .setting-group label:first-child */
+}
+
+/* minmax(0, 1fr), not 1fr: long model ids must wrap in place, never
+   force a track wider than the widget. */
+#provider-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.provider-card {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  background: linear-gradient(180deg, var(--inset-top), var(--inset-bot));
+  border: 2px solid var(--frame-edge);
+  border-radius: 4px;
+  box-shadow:
+    inset 0 0 0 1px var(--frame-mid),
+    inset 0 0 0 2px var(--frame-lo),
+    2px 2px 0 0 rgba(0,0,0,0.45);
+  padding: 8px 10px;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 var(--text-shadow);
+  transition: filter 0.08s;
+  min-width: 0;
+}
+.provider-card:hover { filter: brightness(1.18); color: var(--text-cyan); }
+
+/* Keyboard focus takes the same cyan ring the inputs get. */
+.provider-card:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--text-cyan),
+    inset 0 0 0 2px var(--frame-lo),
+    2px 2px 0 0 rgba(0,0,0,0.45),
+    0 0 0 1px rgba(112,224,255,0.25);
+}
+
+/* is-selected = the panel's pending pick (a click); is-active = what the
+   server is actually answering with. Both are "the chosen row". */
+.provider-card.is-selected,
+.provider-card.is-active {
+  border-color: var(--text-cyan);
+  background: linear-gradient(180deg, rgba(112,224,255,0.16), rgba(112,224,255,0.06));
+  box-shadow:
+    inset 0 0 0 1px var(--frame-mid),
+    inset 0 0 0 2px var(--frame-lo),
+    2px 2px 0 0 rgba(0,0,0,0.45),
+    0 0 6px rgba(112,224,255,0.3);
+}
+.provider-card.is-selected .provider-name,
+.provider-card.is-active .provider-name { color: var(--text-cyan); }
+
+/* Pixel-sharp key state: sharper corners than the header orbs because it
+   is a status lamp, not a jewel. is-ok glows the way the focus halo does. */
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 0;
+  background: var(--text-mute);
+  flex-shrink: 0;
+  margin-top: 3px;   /* rides the first text line, not the flex centre */
+}
+.status-dot.is-ok {
+  background: var(--text-green);
+  box-shadow: 0 0 4px rgba(104,224,128,0.6);
+}
+.status-dot.is-off { background: var(--text-mute); }
+
+.provider-name {
+  font-size: 8px;
+  letter-spacing: 1px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;   /* "OpenAI-compatible (custom)" wraps, not overflows */
+}
+.provider-model {
+  flex-basis: 100%;
+  margin-left: 16px;         /* 8px dot + 8px gap — indents under the name */
+  font-size: 7px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+/* #provider-status carries no base class of its own — app.js sets ok/err
+   or nothing — so the .settings-status treatment is restated here. */
+#provider-status {
+  font-size: 7px;
+  line-height: 1.8;
+  letter-spacing: 1px;
+  color: var(--text-dim);
+  word-break: break-word;
+  min-height: 12px;
+}
+#provider-status:empty { display: none; }
+#provider-status.ok  { color: var(--text-cyan); }
+#provider-status.err { color: #ff8080; }
+
+/* One inline field row — label, key input, GET KEY link, TEST button —
+   that wraps under the widget. The hidden attribute must beat the flex
+   display below, which is why the explicit [hidden] rule exists. */
+#provider-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#provider-key-row[hidden] { display: none; }
+
+#provider-key-row label {
+  font-size: 7px;
+  color: var(--text-dim);
+  letter-spacing: 1px;
+  flex-shrink: 0;
+}
+
+/* #cfg-model and the key input sit outside .setting-group but share the
+   inset-well idiom verbatim. */
+#provider-key-row input,
+#cfg-model {
+  background: linear-gradient(180deg, rgba(8,16,48,0.65), rgba(4,8,28,0.8));
+  border: 2px solid var(--frame-edge);
+  border-radius: 4px;
+  box-shadow:
+    inset 0 0 0 1px var(--frame-mid),
+    inset 0 0 0 2px var(--frame-lo);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 8px;
+  padding: 8px 10px;
+  outline: none;
+  line-height: 1.7;
+  text-shadow: 1px 1px 0 var(--text-shadow);
+  min-width: 0;
+}
+#provider-key-row input { flex: 1; min-width: 120px; }
+#provider-key-row input:focus,
+#cfg-model:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--text-cyan),
+    inset 0 0 0 2px var(--frame-lo);
+}
+#provider-key-row input::placeholder { color: var(--text-mute); }
+
+/* Panel links: msg-body's gold→cyan hover reads as navigation there;
+   cyan→brighter says the same here without the gold competing with the
+   section headers. "change key" is deliberately quieter than GET KEY. */
+#provider-key-url,
+#provider-key-change {
+  font-size: 7px;
+  letter-spacing: 1px;
+  text-decoration: underline;
+  flex-shrink: 0;
+}
+#provider-key-url    { color: var(--text-cyan); }
+#provider-key-change { color: var(--text-mute); }
+#provider-key-url:hover,
+#provider-key-change:hover { filter: brightness(1.25); color: var(--text); }
+
+/* TEST and PREVIEW arrive naked (no .ff-btn in the markup) — same bevel,
+   restated. */
+#provider-test,
+#cfg-voice-test {
+  font-family: var(--font);
+  font-size: 8px;
+  letter-spacing: 1px;
+  color: var(--text);
+  background: linear-gradient(180deg, var(--inset-top), var(--inset-bot));
+  border: 2px solid var(--frame-edge);
+  border-radius: 4px;
+  box-shadow:
+    inset 0 0 0 1px var(--frame-mid),
+    inset 0 0 0 2px var(--frame-lo),
+    2px 2px 0 0 rgba(0,0,0,0.45);
+  padding: 7px 10px;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 var(--text-shadow);
+  transition: filter 0.08s, transform 0.05s;
+  flex-shrink: 0;
+}
+#provider-test:hover,
+#cfg-voice-test:hover { filter: brightness(1.18); color: var(--text-cyan); }
+#provider-test:active,
+#cfg-voice-test:active {
+  transform: translate(1px, 1px);
+  box-shadow:
+    inset 0 0 0 1px var(--frame-lo),
+    inset 0 0 0 2px var(--frame-edge),
+    1px 1px 0 0 rgba(0,0,0,0.45);
+}
+#cfg-voice-test { align-self: flex-start; margin-top: 4px; }
+
+#cfg-voice select {
+  background: linear-gradient(180deg, rgba(8,16,48,0.65), rgba(4,8,28,0.8));
+  border: 2px solid var(--frame-edge);
+  border-radius: 4px;
+  box-shadow:
+    inset 0 0 0 1px var(--frame-mid),
+    inset 0 0 0 2px var(--frame-lo);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 8px;
+  padding: 8px 10px;
+  outline: none;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 var(--text-shadow);
+}
+#cfg-voice select option { background: var(--panel-deep); color: var(--text); }
+
+/* ADVANCED fold: the summary is a quieter header than the section h3s —
+   dim text, one-pixel-letter cursor triangle that nods open when the
+   group unfolds. */
+#cfg-advanced summary {
+  font-size: 8px;
+  color: var(--text-dim);
+  letter-spacing: 1px;
+  text-shadow: 1px 1px 0 var(--text-shadow);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+#cfg-advanced summary::-webkit-details-marker { display: none; }
+#cfg-advanced summary::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 8px solid var(--text-dim);
+  filter: drop-shadow(1px 1px 0 var(--text-shadow));
+  flex-shrink: 0;
+}
+#cfg-advanced[open] > summary::before { transform: rotate(90deg); }
+#cfg-advanced summary:hover { color: var(--text-cyan); }
+#cfg-advanced summary:hover::before { border-left-color: var(--text-cyan); }
+#cfg-advanced summary:focus {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--text-cyan);
+}
+
+/* The .settings-body gap only reaches the details itself; inside, the
+   groups keep the same 14px rhythm once the fold is open. */
+#cfg-advanced .setting-group { margin-top: 14px; }
+
+/* Widget narrow mode: one tall column of cards, same hook the file uses
+   for every other widget-narrow override. */
+body.widget #provider-cards { grid-template-columns: 1fr; }
+body.widget .provider-name  { overflow-wrap: anywhere; }
+
 /* ── Full-body sprite (inside message area, right side) ─── */
 #body-sprite-frame {
   position: absolute;
@@ -1052,6 +1338,11 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 
 @media (prefers-reduced-motion: reduce) {
   #body-glow { animation: none; opacity: 0.6; }
+  /* The provider cards' hover/button transitions are micro, but the pick
+     is the same either way with them off. */
+  .provider-card,
+  #provider-test,
+  #cfg-voice-test { transition: none; }
 }
 
 /* Emotion backgrounds.
