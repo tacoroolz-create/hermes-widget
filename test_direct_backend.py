@@ -269,8 +269,7 @@ class NonStreaming(unittest.TestCase):
 
 
 def test_provider_catalog():
-    import direct_backend as db
-    cat = db.provider_catalog()
+    cat = d.provider_catalog()
     ids = [p["id"] for p in cat]
     assert ids == ["openrouter", "ollama-cloud", "xai",
                    "ollama", "openai", "anthropic"], ids
@@ -290,9 +289,62 @@ def test_provider_catalog():
         assert "key" not in p and "Authorization" not in str(p)
 
 
+def test_provider_catalog_full():
+    by_id = {p["id"]: p for p in d.provider_catalog()}
+    assert by_id["anthropic"]["base"] == "https://api.anthropic.com"
+    assert by_id["anthropic"]["needsKey"] is True
+    assert by_id["anthropic"]["modelsPath"] == ""
+    assert by_id["anthropic"]["contextDefault"] == 200000
+    assert by_id["ollama"]["base"] == "http://127.0.0.1:11434/v1"
+    assert by_id["xai"]["contextDefault"] == 131072
+    assert by_id["openrouter"]["contextDefault"] == 131072
+
+
+def test_provider_lookup():
+    p = d.provider("openrouter")
+    assert p is not None and p["id"] == "openrouter"
+    assert p["base"] == "https://openrouter.ai/api/v1"
+    assert d.provider("no-such-id") is None
+
+
+def test_provider_result_is_a_copy():
+    p = d.provider("openrouter")
+    assert p is not None
+    p["base"] = "X"
+    assert d.provider("openrouter")["base"] == "https://openrouter.ai/api/v1"
+    assert all(q.get("base") != "X" for q in d.PROVIDERS)
+    cat = d.provider_catalog()
+    assert {q["id"]: q for q in cat}["openrouter"]["base"] == \
+        "https://openrouter.ai/api/v1"
+
+
+def test_provider_catalog_copy_isolation():
+    cat = d.provider_catalog()
+    n = len(cat)
+    first_base = cat[0]["base"]
+    cat[0]["base"] = "corrupted"
+    cat.append({"id": "bogus"})
+    fresh = d.provider_catalog()
+    assert len(fresh) == n
+    assert fresh[0]["base"] == first_base
+    assert all(p["id"] != "bogus" for p in fresh)
+
+
 class ProviderCatalog(unittest.TestCase):
     def test_provider_catalog(self):
         test_provider_catalog()
+
+    def test_provider_catalog_full(self):
+        test_provider_catalog_full()
+
+    def test_provider_lookup(self):
+        test_provider_lookup()
+
+    def test_provider_result_is_a_copy(self):
+        test_provider_result_is_a_copy()
+
+    def test_provider_catalog_copy_isolation(self):
+        test_provider_catalog_copy_isolation()
 
 
 if __name__ == "__main__":

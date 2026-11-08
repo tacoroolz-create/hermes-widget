@@ -80,12 +80,13 @@ def provider_catalog() -> list:
     return [dict(p) for p in PROVIDERS]
 
 
-def provider(pid: str):
+def provider(pid: str) -> dict | None:
     """One catalog entry by id, copied — or None when the id isn't known."""
     for p in PROVIDERS:
         if p["id"] == pid:
             return dict(p)
     return None
+
 
 # Anthropic's Messages API requires max_tokens. The page sends 0 for "no limit",
 # which is not a thing Anthropic accepts, so a number has to come from somewhere.
