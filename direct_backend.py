@@ -161,14 +161,19 @@ class Config:
             if kind in KINDS:
                 slot["kind"] = kind
                 # Switching kind re-points a base URL that belonged to the old
-                # one — the legacy behavior, kept for legacy calls. An explicit
-                # `base` in the same call still wins below.
+                # one — the legacy behavior, kept for legacy calls — but only
+                # when the new kind has a non-empty default: the generic
+                # "openai" entry has none, and resetting to "" would wipe a
+                # custom base the user already set. An explicit `base` in the
+                # same call still wins below.
                 if base is None:
                     entry = _catalog_entry(kind)
                     if entry is not None:
-                        slot["base"] = entry["base"]
+                        default_base = entry["base"]
                     else:
-                        slot["base"] = DEFAULT_BASE.get(kind, "")
+                        default_base = DEFAULT_BASE.get(kind, "")
+                    if default_base:
+                        slot["base"] = default_base
             if base is not None:
                 slot["base"] = base.strip().rstrip("/")
             if key is not None:

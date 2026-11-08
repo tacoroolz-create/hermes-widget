@@ -391,6 +391,14 @@ class ProviderSlots(unittest.TestCase):
     def test_legacy_update_maps_to_generic_slot(self):
         test_legacy_update_maps_to_generic_slot()
 
+    def test_legacy_partial_update_keeps_custom_base(self):
+        c = d.Config()
+        c.update(kind="openai", base="https://x/v1", key="k", model="m")
+        c.update(kind="openai", model="m2")          # no base: must NOT wipe it
+        self.assertEqual(c.base, "https://x/v1")
+        self.assertTrue(c.ready)
+        self.assertEqual(c.model, "m2")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
