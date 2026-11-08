@@ -40,6 +40,53 @@ DEFAULT_BASE = {
     "anthropic": "https://api.anthropic.com",
 }
 
+# Named providers, so the settings page can show cards instead of a bare
+# kind/base/key form. `kind` is still the wire format — the only thing the
+# proxy below understands. Ollama Cloud rides the "openai" kind because its
+# /v1 speaks OpenAI's dialect and, unlike Ollama on this Mac, it wants a key.
+# The extra fields are display and default hints for the UI; keyURL is where
+# a user gets a key, not an endpoint we ever call.
+PROVIDERS = [
+    {"id": "openrouter", "label": "OpenRouter", "kind": "openai",
+     "base": "https://openrouter.ai/api/v1", "needsKey": True,
+     "keyURL": "https://openrouter.ai/keys", "modelsPath": "/models",
+     "defaultModel": "deepseek/deepseek-chat-v3.1", "contextDefault": 131072},
+    {"id": "ollama-cloud", "label": "Ollama Cloud", "kind": "openai",
+     "base": "https://ollama.com/v1", "needsKey": True,
+     "keyURL": "https://ollama.com/settings/keys", "modelsPath": "/models",
+     "defaultModel": "gpt-oss:120b-cloud", "contextDefault": 131072},
+    {"id": "xai", "label": "xAI (Grok)", "kind": "openai",
+     "base": "https://api.x.ai/v1", "needsKey": True,
+     "keyURL": "https://console.x.ai/", "modelsPath": "/models",
+     "defaultModel": "grok-4-fast", "contextDefault": 131072},
+    {"id": "ollama", "label": "Ollama (on this Mac)", "kind": "ollama",
+     "base": "http://127.0.0.1:11434/v1", "needsKey": False,
+     "keyURL": "", "modelsPath": "/models",
+     "defaultModel": "", "contextDefault": 131072},
+    {"id": "openai", "label": "OpenAI-compatible (custom)", "kind": "openai",
+     "base": "", "needsKey": True,
+     "keyURL": "https://platform.openai.com/api-keys", "modelsPath": "/models",
+     "defaultModel": "", "contextDefault": 131072},
+    {"id": "anthropic", "label": "Anthropic (Claude)", "kind": "anthropic",
+     "base": "https://api.anthropic.com", "needsKey": True,
+     "keyURL": "https://console.anthropic.com/settings/keys", "modelsPath": "",
+     "defaultModel": "", "contextDefault": 200000},
+]
+
+
+def provider_catalog() -> list:
+    """The whole catalog, copied. Callers get their own dicts so a tweak in
+    a settings handler can't poison the module-level list for the next one."""
+    return [dict(p) for p in PROVIDERS]
+
+
+def provider(pid: str):
+    """One catalog entry by id, copied — or None when the id isn't known."""
+    for p in PROVIDERS:
+        if p["id"] == pid:
+            return dict(p)
+    return None
+
 # Anthropic's Messages API requires max_tokens. The page sends 0 for "no limit",
 # which is not a thing Anthropic accepts, so a number has to come from somewhere.
 ANTHROPIC_DEFAULT_MAX_TOKENS = 8192

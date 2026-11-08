@@ -268,5 +268,32 @@ class NonStreaming(unittest.TestCase):
         self.assertEqual(out["usage"]["total_tokens"], 7)
 
 
+def test_provider_catalog():
+    import direct_backend as db
+    cat = db.provider_catalog()
+    ids = [p["id"] for p in cat]
+    assert ids == ["openrouter", "ollama-cloud", "xai",
+                   "ollama", "openai", "anthropic"], ids
+    by_id = {p["id"]: p for p in cat}
+    assert by_id["openrouter"]["kind"] == "openai"
+    assert by_id["openrouter"]["base"] == "https://openrouter.ai/api/v1"
+    assert by_id["openrouter"]["needsKey"] is True
+    assert "openrouter.ai/keys" in by_id["openrouter"]["keyURL"]
+    assert by_id["ollama-cloud"]["kind"] == "openai"
+    assert by_id["ollama-cloud"]["base"] == "https://ollama.com/v1"
+    assert by_id["ollama-cloud"]["needsKey"] is True
+    assert by_id["xai"]["base"] == "https://api.x.ai/v1"
+    assert by_id["xai"]["modelsPath"] == "/models"
+    assert by_id["ollama"]["needsKey"] is False
+    assert by_id["openai"]["base"] == ""
+    for p in cat:
+        assert "key" not in p and "Authorization" not in str(p)
+
+
+class ProviderCatalog(unittest.TestCase):
+    def test_provider_catalog(self):
+        test_provider_catalog()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
