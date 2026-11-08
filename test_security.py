@@ -15,6 +15,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -31,10 +32,11 @@ def free_port() -> int:
 class Server:
     """serve.py on a spare port, with the claude backend never actually used."""
 
-    def __init__(self) -> None:
+    def __init__(self, extra_env=None) -> None:
         self.port = free_port()
         env = dict(os.environ, HERMES_SKIN_PORT=str(self.port),
                    HERMES_SKIN_HOST="127.0.0.1", HERMES_BACKEND="hermes")
+        env.update(extra_env or {})
         self.proc = subprocess.Popen(
             [sys.executable, os.path.join(HERE, "serve.py")],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=HERE)
@@ -244,6 +246,41 @@ def test_head_takes_the_same_guard():
     # And a real file still answers HEAD — the guard is a filter, not a wall.
     status, _ = SRV.request("HEAD", "/style.css")
     assert status == 200, f"HEAD /style.css returned {status}"
+
+
+def test_boots_through_shape_corrupt_state():
+    """State that parses but is the wrong shape used to kill the boot itself.
+
+    A keys.json whose provider id is blank, a direct-state.json holding a
+    bare 42, and a providers row that is a string where a dict belongs all
+    raised inside the seeding path at import time — the server simply never
+    came up. It must boot through each and answer /api/health.
+    """
+    shapes = [
+        ('{"": "sk-x"}', "42"),                      # blank key id, numeric state
+        (None, '{"providers": {"openai": "junk"}}'),  # state row is not a dict
+    ]
+    for keys_doc, state_doc in shapes:
+        data = tempfile.mkdtemp()
+        if keys_doc is not None:
+            with open(os.path.join(data, "keys.json"), "w") as fh:
+                fh.write(keys_doc)
+        with open(os.path.join(data, "direct-state.json"), "w") as fh:
+            fh.write(state_doc)
+        # A provider pinned by the environment makes health independent of
+        # whatever is or is not running on the default upstream port.
+        srv = Server(extra_env={
+            "VERA_DATA_DIR": data,
+            "HERMES_BACKEND": "direct",
+            "HERMES_DIRECT_URL": "http://127.0.0.1:1/v1",
+            "HERMES_DIRECT_KEY": "sk-shape-demo",
+        })
+        try:
+            status, body = srv.request("GET", "/api/health")
+            assert status == 200, \
+                f"corrupt state {state_doc!r}: /api/health {status} {body[:200]}"
+        finally:
+            srv.stop()
 
 
 def test_the_working_folder_can_only_be_a_folder():

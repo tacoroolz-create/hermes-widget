@@ -104,7 +104,12 @@ def _load_direct_state() -> dict:
 
 
 def _save_direct_state() -> None:
-    """Atomically, and without secrets: keys live in keys.json only."""
+    """Atomically, and without secrets: keys live in keys.json only.
+
+    No secrets, but the file sits right next to the keys, so it takes the
+    key file's 0600 discipline rather than inviting the next state that DOES
+    matter to land here at 0644.
+    """
     rows = direct_backend.CONFIG.providers_state()
     payload = {
         "active": direct_backend.CONFIG.active_provider,
@@ -114,9 +119,13 @@ def _save_direct_state() -> None:
     }
     DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = str(DIRECT_STATE_FILE) + ".tmp"
-    with open(tmp, "w") as fh:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
         json.dump(payload, fh)
     os.replace(tmp, DIRECT_STATE_FILE)
+    # os.replace keeps the source's modes — already 0o600 — so this is belt
+    # and braces for the day someone edits the tempfile call. Same as keys.
+    os.chmod(DIRECT_STATE_FILE, 0o600)
 
 
 def _seed_direct_config() -> None:
@@ -124,21 +133,31 @@ def _seed_direct_config() -> None:
 
     Every update() moves the active pointer, so the saved active provider is
     re-pointed last, once all the slots are already filled.
+
+    Shape-corrupt input is skipped here, not raised over: keys.json is
+    pass-through storage and keeps whatever pid a hand edit left in it, and a
+    state file that parses can still be the wrong shape. A bad row is noise
+    to boot past, never a reason the server does not come up.
     """
     state = _load_direct_state()
     saved = state.get("providers")
     saved = saved if isinstance(saved, dict) else {}
     keys = KEY_STORE.as_dict()
     for pid in dict.fromkeys(list(saved) + list(keys)):
-        fields = saved.get(pid) or {}
+        if not isinstance(pid, str) or not pid.strip():
+            continue  # a blank id is not a provider, it is a corrupt row
+        fields = saved.get(pid)
+        # The row for a provider is its {base, model} dict — anything else
+        # (a string, a list) is a corrupt row and seeds nothing.
+        fields = fields if isinstance(fields, dict) else {}
         direct_backend.CONFIG.update(
             provider=pid,
             key=keys.get(pid) or None,
             base=str(fields["base"]) if fields.get("base") else None,
             model=str(fields["model"]) if fields.get("model") else None,
         )
-    active = str(state.get("active") or "").strip()
-    if active:
+    active = state.get("active")
+    if isinstance(active, str) and active.strip():
         direct_backend.CONFIG.update(provider=active)
 
 
@@ -212,7 +231,12 @@ def _probe_speech_voices(base: str) -> list:
     for suffix in ("/v1/audio/voices", "/v1/models"):
         try:
             with urllib.request.urlopen(base + suffix, timeout=1.5) as resp:
-                rows = _voice_rows(json.loads(resp.read()))
+                # A voice list is a page of data, so 64 KiB is generous — and
+                # a cap is the difference between a chatty "speech server" and
+                # this thread spooling whatever it is handed. Truncated JSON
+                # fails to parse and the next URL is tried, same as any other
+                # wrong answer.
+                rows = _voice_rows(json.loads(resp.read(65536)))
         except Exception:  # noqa: BLE001
             continue
         if rows is not None:
@@ -1061,6 +1085,14 @@ class SkinHandler(SimpleHTTPRequestHandler):
             query = urllib.parse.parse_qs(self.path.partition("?")[2])
             pid = (query.get("provider") or [""])[0].strip()
             if pid:
+                # A read must not write: asking about a provider that is
+                # neither in the catalog nor already configured used to mint
+                # a persistent custom slot as a side effect of the lookup.
+                known = {p["id"] for p in direct_backend.provider_catalog()}
+                known |= {r["id"] for r in direct_backend.CONFIG.providers_state()}
+                if pid not in known:
+                    self._send_json(404, {"error": "unknown provider"})
+                    return
                 models, err = _provider_models(pid)
                 if err is not None:
                     self._send_json(err[0], {"error": err[1]})

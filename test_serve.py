@@ -94,9 +94,10 @@ def main() -> int:
     check_gateway_launch()
     check_direct_api()
     check_voices()
+    check_corrupt_seeded_state()
 
     print(f"ok — key, context_length={ctx}, {len(models)} models, profile switching, "
-          f"push, gateway launch, direct api, voices")
+          f"push, gateway launch, direct api, voices, corrupt seeded state")
     return 0
 
 
@@ -358,6 +359,10 @@ def check_direct_api() -> None:
         state_on_disk = json.loads((data_dir / "direct-state.json").read_text())
         assert state_on_disk["active"] == "xai", state_on_disk
         assert "sk-" not in json.dumps(state_on_disk), state_on_disk
+        # The state file holds no keys, but it sits next to them: same 0600.
+        import stat
+        mode = stat.S_IMODE(os.stat(data_dir / "direct-state.json").st_mode)
+        assert mode == 0o600, oct(mode)
 
         # F/B: whitespace around the id is noise; an all-noise id is refused.
         status, body = _http(port, "POST", "/api/direct",
@@ -420,6 +425,18 @@ def check_direct_api() -> None:
         assert "error" in body and "sk-dead" not in json.dumps(body), body
         status, body = _http(port, "GET", "/api/direct/models")
         assert status == 200 and "models" in body, (status, body)
+
+        # E: a read must not write. A GET naming an unknown provider used to
+        # mint a persistent custom slot as a side effect of looking; now it
+        # is a 404 and nothing is filed. A catalog id still reaches its own
+        # provider (unconfigured: its own error, not a 404 and not a crash).
+        status, body = _http(port, "GET", "/api/direct/models?provider=nosuchp")
+        assert status == 404 and body.get("error") == "unknown provider", (status, body)
+        ids = [r["id"] for r in serve.direct_backend.CONFIG.providers_state()]
+        assert "nosuchp" not in ids, ids
+        assert "nosuchp" not in serve._direct_models_cache, "a 404 got cached"
+        status, body = _http(port, "GET", "/api/direct/models?provider=openai")
+        assert status == 502 and "no base URL" in body.get("error", ""), (status, body)
     finally:
         server.shutdown()
         server.server_close()
@@ -449,9 +466,34 @@ def check_voices() -> None:
             self.end_headers()
             self.wfile.write(body)
 
+    # A "speech server" that answers with far more than a voice list ever is.
+    # The probe caps its read at 64 KiB rather than spooling whatever it is
+    # handed; with the cap the answer no longer parses and the engine chips
+    # in nothing, same as any other wrong answer.
+    class Huge(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            if self.path != "/v1/audio/voices":
+                self.send_error(404)
+                return
+            body = json.dumps({"voices": [f"hugevoice-{i}" for i in range(12000)]}
+                              ).encode()
+            assert len(body) > 65536, "fixture is supposed to exceed the read cap"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
     kokoro = ThreadingHTTPServer(("127.0.0.1", 0), Kokoro)
     kokoro_port = kokoro.server_address[1]
     threading.Thread(target=kokoro.serve_forever, daemon=True).start()
+
+    huge = ThreadingHTTPServer(("127.0.0.1", 0), Huge)
+    huge_port = huge.server_address[1]
+    threading.Thread(target=huge.serve_forever, daemon=True).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
     port = server.server_address[1]
@@ -469,6 +511,7 @@ def check_voices() -> None:
         endpoints.write_text(json.dumps({"engines": {
             "kokoro": f"http://127.0.0.1:{kokoro_port}",
             "voicebox": "http://127.0.0.1:1",  # dead on purpose
+            "huge": f"http://127.0.0.1:{huge_port}",
         }}))
         status, body = _http(port, "GET", "/api/voices")
         assert status == 200 and body["system"] == "client", (status, body)
@@ -476,12 +519,57 @@ def check_voices() -> None:
         assert ("af_bella", "kokoro") in heard, body
         assert ("bm_george", "kokoro") in heard, body
         assert all(v["engine"] != "voicebox" for v in body["voices"]), body
+        # Over the read cap: nothing parsed, nothing offered.
+        assert all(v["engine"] != "huge" for v in body["voices"]), body
     finally:
         server.shutdown()
         server.server_close()
         kokoro.shutdown()
         kokoro.server_close()
+        huge.shutdown()
+        huge.server_close()
         endpoints.unlink(missing_ok=True)
+
+
+def check_corrupt_seeded_state() -> None:
+    """Valid JSON, wrong shape: startup must survive it, not just bad syntax.
+
+    A keys.json with a blank provider id, a direct-state.json holding a bare
+    number, and a providers row that is a string where a dict belongs all
+    parse fine — and each one raised inside _seed_direct_config, so the
+    server never booted. The KeyStore keeps its pass-through contract (any
+    pid round-trips); the skip lives in the seeding path.
+    """
+    import keyring_file
+
+    module = serve.direct_backend
+    real_config = module.CONFIG
+    real_store, real_file = serve.KEY_STORE, serve.DIRECT_STATE_FILE
+    try:
+        for keys_doc, state_doc in (
+            ('{"": "sk-x"}', None),                       # blank provider id
+            (None, "42"),                                 # state is a bare number
+            (None, '{"providers": {"openai": "junk"}}'),  # a row that is not a dict
+            ('{"": "sk-x", "   ": "sk-y", "openrouter": "sk-or"}',
+             '{"providers": {"xai": ["junk"]}, "active": {"nope": 1}}'),
+        ):
+            corner = Path(tempfile.mkdtemp(dir=TMP))
+            if keys_doc is not None:
+                (corner / "keys.json").write_text(keys_doc)
+            if state_doc is not None:
+                (corner / "direct-state.json").write_text(state_doc)
+            module.CONFIG = module.Config()
+            serve.KEY_STORE = keyring_file.KeyStore(str(corner / "keys.json"))
+            serve.DIRECT_STATE_FILE = corner / "direct-state.json"
+            serve._seed_direct_config()  # the boot died here before the guards
+            ids = [r["id"] for r in module.CONFIG.providers_state()]
+            assert "" not in ids and "   " not in ids, ids
+            assert module.CONFIG.active_provider.strip(), "active provider is blank"
+        # …and the one real key in the last corner survived the junk around it.
+        assert module.CONFIG.slot_snapshot("openrouter")["key"] == "sk-or"
+    finally:
+        module.CONFIG = real_config
+        serve.KEY_STORE, serve.DIRECT_STATE_FILE = real_store, real_file
 
 
 if __name__ == "__main__":
