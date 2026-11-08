@@ -1,20 +1,22 @@
 {
   "_comment": "Selectable characters. `dir` holds the 8 emotion sprites plus idle_strip.png; `portrait` is the 4x2 head sheet. The built-in character keeps its original paths rather than being moved, so nothing else in the repo has to be rewritten.",
 
-  "default": "hermes",
+  "default": "mia",
 
   "_bind": "Optional. Maps a detected context to a character, checked in this order: backend:<name>, then profile:<name>. An explicit /character choice always wins over both.",
   "bind": {},
+
+  "_settings": "Optional, per character, and all four are what the widget's Character Settings window edits: `label` is the name shown everywhere, `backend` is which agent answers as her (hermes, claude or direct) and `model` which model it answers with, and `prompt` is the system message sent ahead of every conversation with her. Empty or absent means no opinion \u2014 whatever is already selected keeps answering. An edit made in that window is not written back here: this file is inside the app bundle and every build replaces it, so edits land in character-settings.json in the support directory and are laid over this roster by both readers.",
 
   "_voice": "Optional, per character. The AVSpeechSynthesisVoice identifier she speaks with, `voicebox:<profile>` for a Voicebox voice, or `kokoro:<voice>` for one on an OpenAI-shaped speech server (Endpoints\u2026 is where that server's address and launch command live). It is a starting point, not a lock — picking a voice under the menu bar icon ▸ Voice overrides it and is remembered per character. Only voices macOS installs by default are named here; an identifier that is not installed falls back to the system voice rather than failing.",
 
 
   "characters": {
-    "hermes": {
-      "label": "Hermes",
+    "mia": {
+      "label": "Mia",
       "dir": "body_sprites",
       "portrait": "portrait.png",
-      "idle": { "cells": 40, "anim": "hermesFramesIdle", "fps": 6, "seconds": 180 }
+      "idle": { "cells": 40, "anim": "miaFramesIdle", "fps": 6, "seconds": 180 }
     },
     "vera": {
       "label": "Vera",
@@ -22,9 +24,21 @@
       "dir": "characters/vera",
       "portrait": "characters/vera/portrait.png",
       "_idle": "Optional. `cells` is how many cells idle_strip.png holds (4 if omitted), `cols` how many of them a row holds when the strip is a grid (all of them if omitted), `anim` the @keyframes in style.css that sequences them, `seconds` how long one cycle runs (8 if omitted) and `fps` the rate the cells were sampled at, which is the rate they play back at. Only needed for a strip whose cells are whole frames rather than one body with the eyes swapped — tools_build_char.py --sheet off a pose sheet, or tools_build_video_idle.py off a clip. Both print the block to paste.",
-      "_play": "Optional, and only with the four above. Turns the one-pass idle into a ping-pong, for a clip that ends somewhere other than it began: `play` is the first and last cell of the gesture, walked forwards and then backwards; `blink` a second short range walked the same way, `blinks` times, `hold` seconds apart, at the far end of the gesture; and whatever is left of `seconds` is her standing still at the opening pose. Cells are 0-based into the strip, and vera's strip starts at frame_0003, so cell 50 is frame_0053 and cells 51-57 are frames 54-60. Print the @keyframes for whatever these say with `python3 tools_build_video_idle.py --css vera`.",
-      "idle": { "cells": 58, "cols": 10, "anim": "veraFramesIdle", "fps": 12, "seconds": 240,
-                "play": [0, 50], "blink": [51, 57], "blinks": 3, "hold": 60 }
+      "_play": "Optional, and only with the four above. Turns the one-pass idle into a ping-pong, for a clip that ends somewhere other than it began: `play` is the first and last cell of the gesture, walked forwards and then backwards; `blink` a second short range walked the same way, `blinks` times, `hold` seconds apart, at the far end of the gesture \u2014 given in the order it is walked, so [57, 51] leaves the held pose at 57, runs down to 51 and comes back, which is how a range that *opens* her eyes is played as one that closes them; and whatever is left of `seconds` is her standing still at the opening pose. Cells are 0-based into the strip, and vera's strip starts at frame_0003, so cell 50 is frame_0053 and cells 51-57 are frames 54-60. Print the @keyframes for whatever these say with `python3 tools_build_video_idle.py --css vera`.",
+      "_fps": "Her playback rate, deliberately not the 12 her frames were sampled at, and the one knob that touches her moonwalk. The clip keeps both her soles on the floor while she widens her stance, so her boots glide rather than one of them lifting and landing \u2014 and nothing here can correct that: it is her own foot travelling, not the whole figure, and `--plant` only knows how to translate a frame. What is left is how long the glide is on screen, and higher is shorter. 12 is where the moonwalk lives; 40 puts the whole shift, eye-open and all, inside a second and a half. Reprint the @keyframes after moving it.",
+      "idle": { "cells": 58, "cols": 10, "anim": "veraFramesIdle", "fps": 40, "seconds": 240,
+                "play": [0, 57], "blink": [57, 51], "blinks": 3, "hold": 60 }
+    },
+    "mia-ps1": {
+      "label": "Mia PS1",
+      "dir": "characters/mia-ps1",
+      "_portrait": "Deliberately the hand-drawn sheet, not a render of the model. Games of this era put a low-poly character in the world and a 2D drawn portrait in the dialogue box; rendering her head into the portrait too would be the one thing here that no PS1 game did.",
+      "portrait": "portrait.png",
+      "_model": "Not drawn \u2014 rendered. tools_ps1_char.py is the model, the poses and the eight faces; re-run it to rebuild every asset in this directory, and `--views` for a turntable. The idle is generated too, so unlike a strip cut from a clip it loops exactly and needs no `play`/`blink` range.",
+      "idle": { "cells": 24, "cols": 8, "anim": "miaPS1FramesIdle", "fps": 6, "seconds": 4 },
+      "_react": "Optional, and only for a character with a react_strip.png beside the idle one: which cells of that strip each expression's move occupies, keyed by artwork name rather than by the expression app.js emits. Without it an expression is a single still and the only motion is the bounce/recoil transform both front ends already apply. Printed by tools_ps1_char.py.",
+      "react": { "cells": 84, "cols": 8, "fps": 24,
+                 "states": { "happy": [0, 11], "sad": [12, 23], "surprised": [24, 35], "angry": [36, 47], "thinking": [48, 59], "excited": [60, 71], "flustered": [72, 83] } }
     },
     "pip": {
       "label": "Pip",

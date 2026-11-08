@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hermes Skin local server — static files + authenticated API proxy.
+"""Vera Agent local server — static files + authenticated API proxy.
 
 Serves the PS1 chat UI and proxies /v1/* to the Hermes API server so the
 browser never needs CORS headers or a pasted API key.
@@ -50,6 +50,16 @@ USER_DATA = Path(
     )
 )
 USER_CHARACTERS = USER_DATA / "characters"
+# What the user changed about a character in the widget's Characters window:
+# her name, the backend and model she answers with, and her prompt. Kept out of
+# both manifests because neither is writable — the bundled one is inside the app
+# bundle, an imported one is the pack as it arrived — so it is laid over the
+# roster here instead. Written by the widget, same as commands.json below.
+USER_CHARACTER_SETTINGS = USER_DATA / "character-settings.json"
+# Commands the user wired up in the Features window: name, spoken phrase, URL.
+# Written by the widget, read here so the chat window's slash commands and the
+# spoken ones are one list rather than two that drift.
+USER_COMMANDS = USER_DATA / "commands.json"
 
 # ── Backend selection ─────────────────────────────────────────────────────────
 #
@@ -643,6 +653,72 @@ def _provider_error(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")[:400]
 
 
+def user_commands() -> list:
+    """The custom commands, or an empty list if there are none yet."""
+    try:
+        loaded = json.loads(USER_COMMANDS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [c for c in loaded if isinstance(c, dict) and c.get("name") and c.get("url")]
+
+
+def run_user_command(name: str, arg: str) -> tuple[bool, str]:
+    """Call the command named `name` with `arg`, and find the answer in the reply.
+
+    The URL is looked up by name and never taken from the caller: this endpoint
+    is reachable from the page, and one that fetched any URL handed to it would
+    be an open proxy onto everything the machine can reach.
+    """
+    for cmd in user_commands():
+        if cmd["name"] == name:
+            break
+    else:
+        return False, f"No command named /{name}."
+
+    url = cmd["url"].replace("{}", urllib.parse.quote(arg.strip(), safe=""))
+    if not url.startswith(("http://", "https://")):
+        return False, "That command's URL isn't http."
+    req = urllib.request.Request(url, headers={"User-Agent": "VeraAgent/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read(200_000).decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return False, f"/{name} didn't answer ({exc.__class__.__name__})."
+    return True, _readable(body)
+
+
+def _readable(body: str) -> str:
+    """The speakable part of a reply.
+
+    JSON gets walked for the longest string in it, which is the summary, the
+    definition or the joke in every keyless API worth wiring up. Anything else
+    is handed back as it arrived, trimmed — a plain-text API needs no help.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body.strip()[:1200]
+
+    best = ""
+
+    def walk(node) -> None:
+        nonlocal best
+        if isinstance(node, str):
+            if len(node) > len(best):
+                best = node
+        elif isinstance(node, dict):
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(data)
+    # Nothing but numbers in there: the raw JSON is more use than an empty
+    # string, and it is short enough to read when it looks like that.
+    return (best.strip() or body.strip())[:1200]
+
+
 def merged_characters() -> dict:
     """The bundled roster plus every character the user added.
 
@@ -653,27 +729,50 @@ def merged_characters() -> dict:
     try:
         manifest = json.loads((ROOT / "characters.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        manifest = {"default": "hermes", "characters": {}}
+        manifest = {"default": "mia", "characters": {}}
     roster = manifest.setdefault("characters", {})
 
-    if not USER_CHARACTERS.is_dir():
-        return manifest
-    for folder in sorted(USER_CHARACTERS.iterdir()):
-        name = folder.name
-        # A bundled character of the same name wins: the artwork in the app is
-        # what its manifest entry describes.
-        if not folder.is_dir() or name.startswith(".") or name in roster:
-            continue
-        if not (folder / "idle_strip.png").is_file():
-            continue
-        try:
-            entry = json.loads((folder / "character.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            entry = {}
-        entry.setdefault("label", name.capitalize())
-        entry["dir"] = f"user-characters/{name}"
-        entry["portrait"] = f"user-characters/{name}/portrait.png"
-        roster[name] = entry
+    if USER_CHARACTERS.is_dir():
+        for folder in sorted(USER_CHARACTERS.iterdir()):
+            name = folder.name
+            # A bundled character of the same name wins: the artwork in the app
+            # is what its manifest entry describes.
+            if not folder.is_dir() or name.startswith(".") or name in roster:
+                continue
+            if not (folder / "idle_strip.png").is_file():
+                continue
+            try:
+                entry = json.loads((folder / "character.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                entry = {}
+            entry.setdefault("label", name.capitalize())
+            entry["dir"] = f"user-characters/{name}"
+            entry["portrait"] = f"user-characters/{name}/portrait.png"
+            roster[name] = entry
+
+    # The user's own edits, last, over whichever manifest the character came
+    # from — the same order Character.load() applies them in on the widget side.
+    try:
+        overlay = json.loads(USER_CHARACTER_SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        overlay = {}
+    if isinstance(overlay, dict):
+        for name, fields in overlay.items():
+            entry = roster.get(name)
+            if not isinstance(entry, dict) or not isinstance(fields, dict):
+                continue
+            # Only the four the window edits: everything else in an entry is
+            # where the artwork is, and a stray `dir` in here would point a
+            # character at a folder that does not exist. Empty is "no opinion"
+            # — clearing a name back to the manifest's is exactly that — so it
+            # must not overwrite the value it is falling back to.
+            entry.update({
+                k: v
+                for k, v in fields.items()
+                if k in ("label", "backend", "model", "prompt")
+                and isinstance(v, str)
+                and v
+            })
     return manifest
 
 
@@ -799,6 +898,16 @@ class SkinHandler(SimpleHTTPRequestHandler):
             if self._reject_cross_site():
                 return
             self._proxy()
+            return
+        if path == "/api/commands":
+            self._send_json(200, {"commands": user_commands()})
+            return
+        if path == "/api/command-run":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            ok, text = run_user_command(
+                query.get("name", [""])[0], query.get("q", [""])[0]
+            )
+            self._send_json(200 if ok else 400, {"ok": ok, "text": text})
             return
         if path == "/characters.json":
             # Served rather than read off disk so the page sees the characters
@@ -1081,7 +1190,7 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 {
                     "error": {
                         "message": "No provider is configured. Open the menu bar "
-                        "icon ▸ Set Up Model… to paste a key, or point Hermes at "
+                        "icon ▸ Set Up Model… to paste a key, or point it at "
                         "a local Ollama.",
                         "type": "not_configured",
                     }
@@ -1427,7 +1536,7 @@ def main() -> int:
         print(f"Failed to bind {HOST}:{PORT}: {e}", file=sys.stderr)
         return 1
 
-    print(f"Hermes Skin → http://{HOST}:{PORT}/")
+    print(f"Vera Agent → http://{HOST}:{PORT}/")
     print("Ctrl+C to stop")
     try:
         httpd.serve_forever()

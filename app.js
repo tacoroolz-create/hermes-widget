@@ -15,10 +15,16 @@ let availableModels = [];             // detected from serve.py
 let activeBackend = 'hermes';         // detected from serve.py; hermes is the default
 
 // Single source of truth for the agent's shown name — cfg override, else the
-// profile detected by serve.py, else the fallback.
-// 'default' is the profile *fallback*, not a name anyone wants on screen.
+// character on screen, else the profile detected by serve.py, else the
+// fallback. The character is who you are talking to; the profile is which
+// backend home answers, which is a different question and was never a name
+// anyone wanted on screen. 'default' is the profile *fallback*, so it is
+// skipped for the same reason.
 const displayName = () =>
-  cfg.name || (activeProfile === 'default' ? '' : activeProfile) || 'HERMES';
+  cfg.name
+  || characterManifest?.characters?.[activeCharacter]?.label
+  || (activeProfile === 'default' ? '' : activeProfile)
+  || 'MIA';
 
 // /v1/models reports the agent ids the API serves; /api/skin-config also digs
 // the LLM ids out of config.yaml. Union them — neither list is a superset.
@@ -48,6 +54,13 @@ const TOOL_LABELS = {
 // expressions go — over the WKWebView bridge instead of a CSS class swap.
 const WIDGET = new URLSearchParams(location.search).has('widget');
 const spriteBridge = window.webkit?.messageHandlers?.sprite ?? null;
+
+// "Open in Browser" hands the browser the same ?widget=1 URL the chat window
+// loads, so the browser tab hides the portrait too. `spriteBridge` is what tells
+// the two apart — it exists only inside the widget's own WebView — and a browser
+// tab is the one with room to offer the portrait back. The body sprite stays off
+// in both: the sprite is already on the desktop.
+const PORTRAIT_TOGGLE = WIDGET && !spriteBridge;
 
 function toSprite(payload) {
   try { spriteBridge?.postMessage(payload); } catch { /* not hosted — ignore */ }
@@ -109,6 +122,11 @@ const BODY_SPRITE_FILES = {
   thinking: 'thinking', excited: 'excited', flustered: 'flustered',
 };
 
+/// Expression name → artwork name, for looking up a `react` range. The same two
+/// mismatches the sprite files have: `blush` is drawn by flustered, `annoyed` by
+/// angry.
+const REACT_ARTWORK = { ...BODY_SPRITE_FILES, blush: 'flustered' };
+
 let characterManifest = null;
 let activeCharacter = '';
 
@@ -120,6 +138,10 @@ function applyCharacter(name) {
     root.setProperty(`--sprite-${slot}`, `url('${c.dir}/${file}.png')`);
   }
   root.setProperty('--sprite-idle', `url('${c.dir}/idle_strip.png')`);
+  // A rendered character shows a mood with her body, so style.css drops the
+  // per-expression colour filters for her: tinting a flat-shaded model reads as
+  // her plastic changing colour rather than as light on it.
+  document.body.classList.toggle('rendered-character', !!c.react);
   root.setProperty('--sprite-portrait', `url('${c.portrait}')`);
   // Same clear-then-set as the glow below: a wider strip left set behind would
   // slice the next character's 4 cells into eighths.
@@ -145,6 +167,7 @@ function applyCharacter(name) {
     root.setProperty('--glow-color', c.glow.color);
   }
   activeCharacter = name;
+  syncNameChrome();   // the shown name is the character's, so it moves with her
   return true;
 }
 
@@ -158,7 +181,27 @@ function resolveCharacter() {
   return bind[`backend:${activeBackend}`]
       || bind[`profile:${activeProfile}`]
       || characterManifest?.default
-      || 'hermes';
+      || 'mia';
+}
+
+// Picking a character is picking everything she is bound to, not just her
+// artwork: the agent that answers as her and the model it answers with. Kept
+// out of applyCharacter deliberately — cmdBackend calls that one, so a backend
+// switch inside it would be a loop.
+async function switchCharacter(name) {
+  if (!applyCharacter(name)) return false;
+  localStorage.setItem('hermes-character', name);
+  const c = characterManifest.characters[name];
+  if (c.backend && c.backend !== activeBackend) await cmdBackend(c.backend);
+  // After the backend switch and not before: cmdBackend restores whichever
+  // model that backend last used, which would otherwise overwrite hers.
+  if (c.model && c.model !== cfg.model) {
+    const previous = cfg.model;
+    cfg.model = c.model;
+    await applyModelContext(cfg.model);
+    appendSystemMsg(`◆ Model: ${previous} → ${cfg.model}`);
+  }
+  return true;
 }
 
 async function loadCharacters() {
@@ -176,6 +219,86 @@ async function loadCharacters() {
 
 let currentExpression = '';
 let reactTimeout = null;
+let reactStep = null;
+
+/// Show or put away the portrait, and remember which. localStorage rather than
+/// the proxy's settings: this is one viewer's preference for one browser, and
+/// the widget's own chat window never asks.
+function setPortraitOpen(open) {
+  document.body.classList.toggle('portrait-open', open);
+  const btn = document.getElementById('portrait-toggle');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+  const frame = document.getElementById('portrait-frame');
+  if (frame) frame.title = open ? 'Hide portrait' : '';
+  try { localStorage.setItem('portraitOpen', open ? '1' : '0'); } catch { /* private mode */ }
+}
+
+/// How much faster she leaves a pose than she takes one up — see EXIT_RATE in
+/// Sprite.swift, which does the same thing for the desktop sprite.
+const EXIT_RATE = 1.6;
+
+/// Play the body sprite out of one pose and into another, for a character whose
+/// manifest declares a `react` strip — otherwise the class swap's single still
+/// is what there is, which is every hand-drawn character.
+///
+/// Every move in the strip is rendered *from neutral*, so playing one straight
+/// while she is already in a pose teleports her limbs on the first frame.
+/// Rendering every pair instead is 56 transitions and a quarter of a gigabyte,
+/// so she leaves the pose she is in the way she entered it: the old range
+/// backwards, then the new one forwards, as one sequence.
+///
+/// A timer rather than more generated `@keyframes`: the idle runs forever and
+/// belongs on the compositor, but a move is over in well under a second, and one
+/// range per expression per character is a lot of CSS to keep in step with the
+/// manifest for something a setTimeout does in a few lines. Clearing the inline
+/// styles is what hands the element back to its class, which is how the end of
+/// an exit becomes the idle again.
+function playBodyReaction(body, mapped, previous) {
+  if (reactStep) { clearTimeout(reactStep); reactStep = null; }
+  const clear = () => {
+    for (const k of ['background-image', 'background-size', 'background-position']) {
+      body.style.removeProperty(k);
+    }
+  };
+  const c = characterManifest?.characters?.[activeCharacter];
+  const react = c?.react;
+  if (!react || matchMedia('(prefers-reduced-motion: reduce)').matches) return clear();
+
+  const into = react.states[REACT_ARTWORK[mapped]];
+  const out = previous === mapped ? null : react.states[REACT_ARTWORK[previous]];
+  if (!into && !out) return clear();
+
+  const cols = react.cols || react.cells;
+  const rows = Math.ceil(react.cells / cols);
+  const ms = 1000 / (react.fps || 12);
+  // (cell, ms) — leaving quicker than arriving, the same split Sprite.swift makes.
+  const steps = [];
+  if (out) for (let i = out[1]; i >= out[0]; i--) steps.push([i, ms / EXIT_RATE]);
+  if (into) for (let i = into[0]; i <= into[1]; i++) steps.push([i, ms]);
+
+  body.style.backgroundImage = `url('${c.dir}/react_strip.png')`;
+  body.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+  // Exact pixel offsets, never percentages — style.css's note above the idle
+  // keyframes is why: a fractional offset re-rounds hundreds of body pixels
+  // under image-rendering:pixelated and she shudders on that frame.
+  let n = 0;
+  const tick = () => {
+    const [cell, hold] = steps[n++];
+    body.style.backgroundPosition =
+      `${-(cell % cols) * 256}px ${-Math.floor(cell / cols) * 384}px`;
+    if (n >= steps.length) {
+      // An exit ends one frame short of neutral; dropping the inline styles
+      // there hands her back to `.body-neutral` and the idle picks up. After
+      // `hold`, not immediately — clearing in the same tick that set the last
+      // cell means the last cell is never actually on screen, and Sprite.swift
+      // schedules its hand-over off the full duration.
+      reactStep = into ? null : setTimeout(() => { reactStep = null; clear(); }, hold);
+      return;
+    }
+    reactStep = setTimeout(tick, hold);
+  };
+  tick();
+}
 
 function setPortraitExpression(expr, toNative = true) {
   // Map unknown expressions to neutral
@@ -218,6 +341,7 @@ function setPortraitExpression(expr, toNative = true) {
     body.classList.remove(...ALL_BODY_CLASSES);
     void body.offsetWidth;  // force reflow so one-shot animation restarts
     body.classList.add(EMOTION_TO_BODY[mapped] || 'body-neutral');
+    playBodyReaction(body, mapped, prevExpression);
   }
 }
 
@@ -662,7 +786,13 @@ async function checkEndpoint(endpoint = apiBase(), key = cfg.key) {
 
 function buildMessages(userText) {
   const msgs = [];
-  if (cfg.system) msgs.push({ role: 'system', content: cfg.system });
+  // Two prompts, one message. The character's is who she is; cfg.system is the
+  // user's standing instruction to whoever is answering, so it goes after and
+  // survives a change of character. Joined rather than sent as two system
+  // turns — several providers keep only the first.
+  const persona = characterManifest?.characters?.[activeCharacter]?.prompt || '';
+  const system = [persona, cfg.system].filter(Boolean).join('\n\n');
+  if (system) msgs.push({ role: 'system', content: system });
   msgs.push(...history);
   msgs.push({ role: 'user', content: userText });
   return msgs;
@@ -1005,6 +1135,13 @@ const COMMANDS = [
     run: cmdCharacter,
   },
   {
+    name: 'dance',
+    aliases: ['emotes'],
+    usage: '/dance',
+    desc: 'Cycle her through every expression — for checking the artwork',
+    run: cmdDance,
+  },
+  {
     name: 'cwd',
     aliases: ['folder'],
     usage: '/cwd [path]',
@@ -1030,10 +1167,58 @@ const COMMANDS = [
   },
 ];
 
-// name/alias → definition. Built once; every command resolves through it.
+// name/alias → definition. Built from the table, then again whenever the
+// user's own commands arrive — they are added to the same list, so /help and
+// the footer hint list them without knowing where they came from.
 const COMMAND_NAMES = new Map();
-for (const cmd of COMMANDS) {
-  for (const n of [cmd.name, ...cmd.aliases]) COMMAND_NAMES.set(n, cmd);
+function indexCommands() {
+  COMMAND_NAMES.clear();
+  for (const cmd of COMMANDS) {
+    for (const n of [cmd.name, ...cmd.aliases]) COMMAND_NAMES.set(n, cmd);
+  }
+}
+indexCommands();
+
+// The commands added in the widget's Features window. The proxy holds the
+// list and does the calling — the page only needs to know the names.
+async function loadCustomCommands() {
+  let list = [];
+  try {
+    const res = await fetch('/api/commands', { cache: 'no-store' });
+    if (!res.ok) return;
+    ({ commands: list = [] } = await res.json());
+  } catch { return; }   // no proxy (file:// or widget) — no custom commands
+
+  // Replace rather than append: this runs again after a reload, and a second
+  // copy of /wiki would shadow the edited one.
+  for (let i = COMMANDS.length - 1; i >= 0; i--) {
+    if (COMMANDS[i].custom) COMMANDS.splice(i, 1);
+  }
+  for (const entry of list) {
+    if (COMMAND_NAMES.has(entry.name)) continue;  // a built-in wins its own name
+    COMMANDS.push({
+      name: entry.name,
+      aliases: [],
+      custom: true,
+      usage: `/${entry.name}${entry.url.includes('{}') ? ' <text>' : ''}`,
+      desc: entry.phrase ? `Your command — also “${entry.phrase} …”` : 'Your command',
+      run: (args) => runCustomCommand(entry.name, args),
+    });
+  }
+  indexCommands();
+  syncCommandHint();
+}
+
+async function runCustomCommand(name, args) {
+  appendSystemMsg(`◆ /${name}…`);
+  try {
+    const res = await fetch(`/api/command-run?name=${encodeURIComponent(name)}`
+                            + `&q=${encodeURIComponent(args || '')}`, { cache: 'no-store' });
+    const data = await res.json();
+    appendSystemMsg(`◆ ${data.text || 'No answer.'}`);
+  } catch {
+    appendSystemMsg(`◆ /${name} didn't answer.`);
+  }
 }
 
 function commandAvailable(cmd) {
@@ -1148,7 +1333,51 @@ function cmdHelp() {
   appendSystemMsg(msg);
 }
 
-function cmdCharacter(args) {
+// Every expression in turn, far enough apart to watch each one arrive and
+// settle. A rendered character has eight faces and eight reactions in it and no
+// way to see them but saying the right thing to her and hoping; this is the
+// route that does not involve talking her into a mood.
+//
+// It drives `setPortraitExpression`, which is the same path the emoji sniffer
+// uses, so it exercises the real thing on both surfaces at once — the portrait
+// and, over the bridge, the widget's own sprite on the desktop.
+const DANCE = ['happy', 'excited', 'surprised', 'sad', 'annoyed', 'thinking', 'blush'];
+// A full swap is now an exit plus an entrance — 12 frames out at 1.6x and 12
+// back in at 24fps, about 810ms — so this has to clear that to leave any beat
+// at all on the pose she lands in.
+const DANCE_MS = 1200;
+let danceStep = null;
+
+function stopDance() {
+  if (danceStep) clearTimeout(danceStep);
+  danceStep = null;
+}
+
+async function cmdDance() {
+  // Re-running restarts rather than overlapping: two of these interleaved would
+  // set expressions faster than either could finish.
+  const running = danceStep !== null;
+  stopDance();
+  if (running) {
+    setPortraitExpression('neutral');
+    appendSystemMsg('◆ Stopped.');
+    return;
+  }
+  appendSystemMsg(`◆ ${DANCE.join(' · ')} · neutral`);
+  let i = 0;
+  const next = () => {
+    if (i >= DANCE.length) {
+      danceStep = null;
+      setPortraitExpression('neutral');
+      return;
+    }
+    setPortraitExpression(DANCE[i++]);
+    danceStep = setTimeout(next, DANCE_MS);
+  };
+  next();
+}
+
+async function cmdCharacter(args) {
   const want = (args || '').trim().toLowerCase();
   const all = characterManifest?.characters;
 
@@ -1172,9 +1401,8 @@ function cmdCharacter(args) {
   }
 
   const previous = activeCharacter;
-  applyCharacter(want);
-  localStorage.setItem('hermes-character', want);
   appendSystemMsg(`◆ Character: ${previous} → ${want}`);
+  await switchCharacter(want);
 }
 
 // Where the agent is allowed to work — the single most consequential setting on
@@ -1374,9 +1602,6 @@ function syncNameChrome() {
   if ($('portrait-label')) $('portrait-label').textContent = name;
   const welcomeName = document.querySelector('#welcome .welcome-name');
   if (welcomeName) welcomeName.textContent = name;
-  // Update settings version text
-  const ver = $('settings-version');
-  if (ver) ver.textContent = `${name.toUpperCase()} FRONTEND · PS1 SKIN`;
 }
 
 async function hydrateFromProxy() {
@@ -1463,12 +1688,24 @@ function subscribePush() {
 document.addEventListener('DOMContentLoaded', async () => {
   if (WIDGET) document.body.classList.add('widget');
 
+  if (PORTRAIT_TOGGLE) {
+    document.body.classList.add('portrait-toggle');
+    let open = false;
+    try { open = localStorage.getItem('portraitOpen') === '1'; } catch { /* private mode */ }
+    setPortraitOpen(open);
+    document.getElementById('portrait-toggle')
+      ?.addEventListener('click', () => setPortraitOpen(true));
+    document.getElementById('portrait-frame')
+      ?.addEventListener('click', () => setPortraitOpen(false));
+  }
+
   syncNameChrome();
   updateContextUI();
   setPortraitExpression('neutral');
   if (!WIDGET) subscribePush();
 
   await hydrateFromProxy();
+  await loadCustomCommands();
   syncNameChrome();
   updateContextUI();
   // After hydrate: the transcript is stored per backend and the manifest can

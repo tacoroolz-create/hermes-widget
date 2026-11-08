@@ -1,4 +1,4 @@
-# Hermes Skin
+# Vera Agent
 
 A PS1/Final-Fantasy-styled chat front-end, and a desktop pet that wears it, on
 macOS and Linux. Static HTML/CSS/JS plus a small Python proxy — no build step, no
@@ -32,7 +32,7 @@ Ubuntu-based distributions (target: Voyager 26.04 LTS). Clone and run — one li
 and it leaves the checkout behind for fixing and updating:
 
 ```bash
-sudo apt update && sudo apt install -y git && git clone https://github.com/tacoroolz-create/hermes-widget.git ~/hermes && bash ~/hermes/linux/install.sh
+sudo apt update && sudo apt install -y git && git clone https://github.com/tacoroolz-create/hermes-widget.git ~/vera && bash ~/vera/linux/install.sh
 ```
 
 Written for someone who has never opened a terminal:
@@ -75,7 +75,7 @@ opens automatically and tells you exactly what failed.
 Hermes upstream: http://127.0.0.1:8642  (OK — models=['hermes-agent'])
 Context length default: 131072
 Active profile: default
-Hermes Skin → http://127.0.0.1:8766/
+Vera Agent → http://127.0.0.1:8766/
 ```
 
 ### Why the proxy?
@@ -95,7 +95,7 @@ and never written back to disk.
 
 | Field | Meaning | Leave blank / default |
 |---|---|---|
-| **DISPLAY NAME** | Overrides the name on the portrait, header and replies | Blank → the profile name detected by `serve.py`, else `HERMES` |
+| **DISPLAY NAME** | Overrides the name on the portrait, header and replies | Blank → the name of the character on screen, else the profile detected by `serve.py`, else `MIA` |
 | **API ENDPOINT** | Where chat requests go. Relative path or full URL | `/v1` — routed through the `serve.py` proxy |
 | **API KEY** | Sent as `Authorization: Bearer …` | Blank → the proxy injects `API_SERVER_KEY` for you |
 | **MODEL** | Model id sent in the request body | `hermes-agent`. The dropdown is a convenience — **the text box below it is what gets saved** |
@@ -216,7 +216,7 @@ wins over the dropdown.
 | `HTTP 404: File not found` on TEST | Endpoint path is wrong. It should end in `/v1` |
 | `Failed to fetch — UNREACHABLE OR CORS BLOCKED` | Endpoint points at a host that's down, or directly at Hermes without CORS. Use `/v1` and let the proxy handle it |
 | `Proxy failed reaching …: Connection refused` | `serve.py` is up but Hermes isn't. Start the Hermes API server, or fix `HERMES_API_URL` |
-| Header shows `HERMES` instead of the profile | No profile detected. Set `HERMES_PROFILE`, or type a DISPLAY NAME |
+| Header shows the wrong name | It follows the character on screen. Pick another under the menu bar icon ▸ **Appearance ▸ Character**, or type a DISPLAY NAME to override it |
 | LVL meter looks wrong | The provider didn't report a window (`source: default` from `/api/context-length`). Type the real number into CONTEXT WINDOW — it is remembered for that model |
 
 ---
@@ -252,7 +252,7 @@ cell 0 holds for the rest, so it happens about once every three minutes rather
 than never stopping. Rebuild it from a directory of frames:
 
 ```bash
-python3 tools_build_video_idle.py ~/Desktop/hermes_animation_frames body_sprites \
+python3 tools_build_video_idle.py ~/Desktop/mia_animation_frames body_sprites \
     --seconds 180 --fps 6
 ```
 

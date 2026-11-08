@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>HERMES</title>
+  <title>Vera Agent</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
@@ -15,8 +15,14 @@
 
     <!-- TOP: portrait + status strip beside it -->
     <div id="top-row">
+      <!-- Stands in for the portrait when it is collapsed. Only ever visible on
+           the page opened in a browser — see style.css `body.portrait-toggle`. -->
+      <button id="portrait-toggle" class="ff-btn" type="button"
+              title="Show portrait" aria-label="Show portrait"
+              aria-expanded="false" aria-controls="portrait-frame">&#9635;</button>
+
       <div id="portrait-frame" class="ff-window">
-        <div class="portrait-label" id="portrait-label">HERMES</div>
+        <div class="portrait-label" id="portrait-label">MIA</div>
         <div class="portrait-inset">
           <div id="portrait-sprite" class="expr-neutral"></div>
         </div>
@@ -26,7 +32,7 @@
         <div class="header-main">
           <div class="header-left">
             <span class="cursor-hand" aria-hidden="true"></span>
-            <span id="display-name" class="title-name">HERMES</span>
+            <span id="display-name" class="title-name">MIA</span>
           </div>
           <div class="header-stats">
             <span class="stat-label">LVL</span>
@@ -54,7 +60,7 @@
     <div id="msg-area">
       <main id="messages" class="ff-window">
         <div id="welcome">
-          <p class="welcome-name">HERMES</p>
+          <p class="welcome-name">MIA</p>
           <p class="ready-text">System ready.<br>Awaiting your command<span class="blink">…</span></p>
           <p class="endpoint-hint" id="endpoint-hint"></p>
         </div>
@@ -161,7 +167,7 @@
       <button type="button" id="reset-settings" class="ff-btn">RESET</button>
     </div>
 
-    <p class="settings-version" id="settings-version">HERMES FRONTEND · PS1 SKIN</p>
+    <p class="settings-version" id="settings-version">VERA AGENT · PS1 SKIN</p>
   </div>
 </aside>
 
