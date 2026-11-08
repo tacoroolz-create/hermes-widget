@@ -8,11 +8,19 @@ const DEFAULTS = {
   contextLength: 131072,
   activity:   true,
   timestamps: false,
+  provider:   '',        // direct backend: this browser's last provider pick (the server is the truth)
+  voiceEngine: 'system',
+  voiceId:    '',
 };
 
 let activeProfile = 'default';       // detected from serve.py
 let availableModels = [];             // detected from serve.py
 let activeBackend = 'hermes';         // detected from serve.py; hermes is the default
+let providersCatalog = [];            // /api/providers catalog half: label, base, needsKey, keyURL
+let providerState = [];               // /api/providers state half: hasKey, model, active
+// Clicking a card only previews — pendingProvider commits to the server on
+// SAVE, so Esc can always mean "nothing changed".
+let pendingProvider = '';
 
 // Single source of truth for the agent's shown name — cfg override, else the
 // character on screen, else the profile detected by serve.py, else the
@@ -986,11 +994,39 @@ function openSettings() {
   $('cfg-context').value      = cfg.contextLength || DEFAULTS.contextLength;
   $('cfg-activity').checked   = cfg.activity;
   $('cfg-timestamps').checked = cfg.timestamps;
-  populateModelSelect();
+  // The provider cards are the direct backend's settings UI; hermes and
+  // claude keep the advanced-only panel exactly as it was. The voice section
+  // shows either way.
+  const direct = activeBackend === 'direct';
+  $('cfg-providers')?.classList.toggle('hidden', !direct);
   setSettingsStatus('');
   $('settings-panel').classList.remove('hidden');
   $('overlay').classList.remove('hidden');
-  $('cfg-name').focus();
+  if (direct) {
+    // Renders the cards, selects the server's active provider, hydrates the
+    // model dropdown and syncs the advanced endpoint mirror. The default
+    // model list below is for the generic form, not this.
+    loadProviders().then(() => afterProvidersShown(direct));
+  } else {
+    populateModelSelect();
+    afterProvidersShown(direct);
+  }
+}
+
+// The second half of openSettings, after the async provider render: voices
+// and focus. Voice picks load from hermes-cfg like every other field.
+async function afterProvidersShown(direct) {
+  if ($('cfg-voice-engine')) $('cfg-voice-engine').value = cfg.voiceEngine || 'system';
+  await fillVoiceIds($('cfg-voice-engine') ? $('cfg-voice-engine').value : 'system');
+  // The one thing worth stealing focus for: the provider in use can't answer
+  // until it has a key. keys.json remembers it once given, so this fires
+  // until then and never again — ask once, remember; never nag.
+  const activeRow = providerState.find(r => r.active);
+  const askKey = direct && activeRow && pendingProvider === activeRow.id &&
+    !activeRow.hasKey &&
+    providersCatalog.some(p => p.id === activeRow.id && p.needsKey) &&
+    $('provider-key-row') && !$('provider-key-row').hidden;
+  (askKey && $('cfg-provider-key') ? $('cfg-provider-key') : $('cfg-name')).focus();
 }
 
 function closeSettings() {
@@ -1011,6 +1047,12 @@ function readSettingsForm() {
     contextLength: Math.max(1024, parseInt($('cfg-context').value) || DEFAULTS.contextLength),
     activity:      $('cfg-activity').checked,
     timestamps:    $('cfg-timestamps').checked,
+    // No cfg-provider input exists — the pick comes from the selected card.
+    // Off the direct backend the block never renders, so pendingProvider is
+    // '' and the merge below is a no-op on these three.
+    provider:      pendingProvider || cfg.provider || '',
+    voiceEngine:   $('cfg-voice-engine') ? $('cfg-voice-engine').value : 'system',
+    voiceId:       $('cfg-voice-id') ? $('cfg-voice-id').value : '',
   };
 }
 
@@ -1026,8 +1068,51 @@ async function testSettings() {
   }
 }
 
-function applySettings() {
-  cfg = { ...cfg, ...readSettingsForm() };
+async function applySettings() {
+  const form = readSettingsForm();
+  // The direct backend is configured on the SERVER, not in localStorage:
+  // provider/key/model go to /api/direct, and chat keeps riding /v1 where
+  // serve.py attaches them. A failure keeps the panel open and changes
+  // nothing — a silent save the server never saw is the worst outcome here.
+  if (activeBackend === 'direct') {
+    const pid = form.provider || '';
+    const entry = providersCatalog.find(p => p.id === pid);
+    const row = providerState.find(r => r.id === pid);
+    const base = ((row && row.base) || (entry && entry.base) || '').trim().replace(/\/+$/, '');
+    // The advanced endpoint field only *mirrors* the selected provider's
+    // base, so a value equal to it (or the proxy path) is not a user edit —
+    // chat stays on /v1. Anything else typed there keeps the pre-panel
+    // escape hatch of pointing the browser straight at an endpoint.
+    if (base && form.endpoint === base) form.endpoint = DEFAULTS.endpoint;
+    const body = { model: form.model };
+    if (pid) body.provider = pid;
+    const typedKey = $('cfg-provider-key') ? $('cfg-provider-key').value.trim() : '';
+    if (typedKey) body.key = typedKey;
+    // The one provider without a catalog base (the generic OpenAI-compatible
+    // slot) takes its endpoint from the advanced field — what it's for here.
+    if (entry && !entry.base && form.endpoint !== DEFAULTS.endpoint) {
+      body.base = form.endpoint;
+    }
+    const res = await fetch('/api/direct', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(e => ({ ok: false, _err: e.message }));
+    if (res._err || !res.ok) {
+      const d = res._err ? {} : await res.json().catch(() => ({}));
+      setSettingsStatus(`FAILED · ${d.error || d.detail || res._err || `HTTP ${res.status}`}`, false);
+      return;
+    }
+    const d = await res.json().catch(() => ({}));
+    if (d.ok === false) {
+      setSettingsStatus(`FAILED · ${d.error || d.detail || 'not saved'}`, false);
+      return;
+    }
+    if (d.provider) form.provider = d.provider;
+    // The server holds it now; the field's placeholder is a promise.
+    if ($('cfg-provider-key')) $('cfg-provider-key').value = '';
+  }
+  cfg = { ...cfg, ...form };
   // Reflect normalization back into the form so what you see is what was saved.
   $('cfg-endpoint').value  = cfg.endpoint;
   $('cfg-model').value     = cfg.model;
@@ -1043,8 +1128,317 @@ function applySettings() {
   if (!override) rememberContext(cfg.model, 0);
   applyModelContext(cfg.model, override);
   closeSettings();
-  appendSystemMsg(`\u25c6 Settings saved \u2014 ${cfg.model} @ ${cfg.endpoint}`);
+  appendSystemMsg(`◆ Settings saved — ${cfg.model} @ ${cfg.endpoint}`);
   probeLink();
+  // The dots and the active card just changed meaning — refresh them for the
+  // next open. Fire-and-forget; the panel is closed.
+  if (activeBackend === 'direct') loadProviders();
+}
+
+// ── Provider cards + voice ────────────────────────────────────────────────────
+// The direct backend's half of the panel. The server holds the catalog and
+// the keys (keys.json / Keychain); this block is a view on /api/providers
+// plus a pending selection that becomes real only on SAVE. Every function
+// guards its elements so a pre-Task-5 index.html degrades to the old panel
+// instead of throwing.
+
+function setProviderStatus(text, ok) {
+  const el = $('provider-status');
+  if (!el) return;
+  el.textContent = text || '';
+  // No shared base class on #provider-status — ok/err are all there is to say.
+  el.className = ok === true ? 'ok' : ok === false ? 'err' : '';
+}
+
+// A saved key's row stays hidden — a "change key" link reveals it on demand,
+// so the common case (key on file, just picking a model) has no password
+// field shouting at you.
+function ensureChangeKeyLink() {
+  let link = $('provider-key-change');
+  if (link || !$('provider-key-row')) return link;
+  link = document.createElement('a');
+  link.href = '#';
+  link.id = 'provider-key-change';
+  link.className = 'hidden';
+  link.textContent = 'change key';
+  link.addEventListener('click', e => {
+    e.preventDefault();
+    $('provider-key-row').hidden = false;
+    $('cfg-provider-key')?.focus();
+  });
+  $('provider-key-row').parentNode.insertBefore(link, $('provider-key-row'));
+  return link;
+}
+
+async function loadProviders() {
+  const wrap = $('provider-cards');
+  if (!wrap) return;
+  let data;
+  try {
+    const res = await fetch('/api/providers', { cache: 'no-store' });
+    if (!res.ok) return;
+    data = await res.json();
+  } catch { return; }   // static page, no proxy — the cards stay empty
+  providersCatalog = data.providers || [];
+  providerState = data.state || [];
+  wrap.innerHTML = '';
+  for (const entry of providersCatalog) {
+    const row = providerState.find(r => r.id === entry.id) || {};
+    const linked = !!row.hasKey || !entry.needsKey;
+    const card = document.createElement('div');
+    // Dots: is-ok = has a key (or needs none), is-off = needs a key — those
+    // are the only states the server knows; is-warn is reserved for a
+    // verified-link state the probe deliberately doesn't persist.
+    card.className = 'provider-card' + (row.active ? ' is-active' : '');
+    card.dataset.pid = entry.id;
+    card.setAttribute('role', 'option');
+    card.tabIndex = 0;
+    const dot = document.createElement('span');
+    dot.className = `status-dot ${linked ? 'is-ok' : 'is-off'}`;
+    dot.title = linked ? 'key on file (or none needed)' : 'needs a key';
+    const name = document.createElement('span');
+    name.className = 'provider-name';
+    name.textContent = entry.label || entry.id;
+    card.append(dot, name);
+    if (row.model) {
+      const model = document.createElement('span');
+      model.className = 'provider-model';
+      model.textContent = row.model;
+      card.appendChild(model);
+    }
+    card.addEventListener('click', () => selectProvider(entry.id));
+    card.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectProvider(entry.id); }
+    });
+    wrap.appendChild(card);
+  }
+  // Selection on open: the provider the server is actually answering with
+  // (its truth), else this browser's last saved pick, else the first card.
+  const activeRow = providerState.find(r => r.active);
+  const fallback = providersCatalog.some(p => p.id === cfg.provider)
+    ? cfg.provider : providersCatalog[0]?.id;
+  const want = activeRow?.id || fallback;
+  if (want) selectProvider(want);
+}
+
+function selectProvider(pid) {
+  const entry = providersCatalog.find(p => p.id === pid);
+  if (!entry) return;
+  pendingProvider = pid;
+  const row = providerState.find(r => r.id === pid) || {};
+  const needsKey = !!entry.needsKey;
+  const hasKey = !!row.hasKey;
+
+  for (const card of $('provider-cards').children) {
+    card.classList.toggle('is-selected', card.dataset.pid === pid);
+  }
+
+  // The advanced endpoint field mirrors what the server would call — the
+  // selected card and the form can't disagree. A provider with no catalog
+  // base (the custom slot) leaves whatever the user typed there.
+  const base = (row.base || entry.base || '').trim();
+  if (base && $('cfg-endpoint')) $('cfg-endpoint').value = base;
+
+  const keyRow = $('provider-key-row');
+  const keyInput = $('cfg-provider-key');
+  const changeLink = ensureChangeKeyLink();
+  // Never carried across selections — a typed key is probed or saved,
+  // never re-shown.
+  if (keyInput) keyInput.value = '';
+  const keyUrl = $('provider-key-url');
+  if (keyUrl) {
+    keyUrl.href = entry.keyURL || '#';
+    keyUrl.classList.toggle('hidden', !entry.keyURL);
+  }
+  // Ask only when there's something to ask for: needsKey && !hasKey shows
+  // the row; needsKey && hasKey hides it behind "change key"; keyless
+  // providers show neither.
+  if (keyRow) keyRow.hidden = !(needsKey && !hasKey);
+  if (changeLink) changeLink.classList.toggle('hidden', !(needsKey && hasKey));
+  setProviderStatus('');
+
+  // The provider's remembered (or catalog-default) model is what the pending
+  // selection would run. The text field is what SAVE reads, so it leads.
+  const remembered = (row.model || entry.defaultModel || '').trim();
+  if ($('cfg-model')) $('cfg-model').value = remembered;
+  hydrateModels(pid);
+}
+
+async function hydrateModels(pid) {
+  const sel = $('cfg-model-select');
+  if (!sel) return;
+  const entry = providersCatalog.find(p => p.id === pid) || {};
+  const row = providerState.find(r => r.id === pid) || {};
+  const remembered = (row.model || entry.defaultModel || '').trim();
+  let models = [];
+  try {
+    const res = await fetch(`/api/direct/models?provider=${encodeURIComponent(pid)}`,
+                            { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // The server's own words — "cannot reach provider", "invalid api key" —
+      // land on the provider status line, not the global one: the failure
+      // belongs to the card, not to the whole form.
+      setProviderStatus(data.error || `HTTP ${res.status}`, false);
+      return;
+    }
+    models = data.models || [];
+  } catch {
+    setProviderStatus('NO PROXY, RUN: python3 serve.py', false);
+    return;
+  }
+  if (pid !== pendingProvider) return;   // a click on another card won the race
+  const all = [...new Set([remembered, ...models].filter(Boolean))];
+  sel.innerHTML = '';
+  if (!all.length) {
+    sel.innerHTML = '<option value="">— Select Model —</option>';
+    return;
+  }
+  for (const m of all) {
+    const opt = document.createElement('option');
+    opt.value = m;
+    opt.textContent = m;
+    sel.appendChild(opt);
+  }
+  // Remembered/default rides first (and selected); the rest of the provider's
+  // list follows. The text field already holds the same value, so the
+  // text-wins SAVE rule lands here either way.
+  sel.value = remembered || all[0];
+}
+
+// The TEST button on the key row: probe exactly what's typed (or the stored
+// key when nothing is), without saving anything. /api/direct/probe keeps the
+// provider's own verdict — 401 and its words come back as themselves.
+async function testProviderKey() {
+  const pid = pendingProvider;
+  if (!pid) return;
+  const entry = providersCatalog.find(p => p.id === pid);
+  const typed = $('cfg-provider-key') ? $('cfg-provider-key').value.trim() : '';
+  setProviderStatus(`TESTING ${(entry?.label || pid).toUpperCase()} …`, null);
+  try {
+    const res = await fetch('/api/direct/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: pid, key: typed }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      setProviderStatus(`LINK OK · ${data.models} MODEL${data.models === 1 ? '' : 'S'}`, true);
+    } else {
+      setProviderStatus(`FAILED · ${data.error || `HTTP ${res.status}`}`, false);
+    }
+  } catch (e) {
+    setProviderStatus(`FAILED · ${e.message}`, false);
+  }
+}
+
+// Voice preview. Two sources: the browser's own speechSynthesis (free, always
+// there) and the speech servers serve.py knows from .data/endpoints.json.
+// The pick persists in hermes-cfg like every other setting.
+
+// A voice demo, not a greeting — a preview line names no names.
+const PREVIEW_LINE = 'This is how I sound.';
+
+function systemVoices() {
+  if (!('speechSynthesis' in window)) return [];
+  return speechSynthesis.getVoices()
+    .map(v => ({ id: v.voiceURI || v.name, label: `${v.name} · ${v.lang}` }));
+}
+
+async function fillVoiceIds(engine) {
+  const sel = $('cfg-voice-id');
+  if (!sel) return;
+  const wanted = sel.value || cfg.voiceId || '';
+  let voices = [];
+  if (engine === 'system') {
+    // Chrome fills the list lazily; wireProviderPanel refills on
+    // voiceschanged, which is also why a stale wanted id may not exist yet.
+    voices = systemVoices();
+  } else {
+    try {
+      const res = await fetch('/api/voices', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        voices = (data.voices || []).filter(v => v.engine === engine)
+          .map(v => ({ id: String(v.id), label: String(v.label || v.id) }));
+      }
+    } catch { /* static page — the server half of the catalog is absent */ }
+  }
+  sel.innerHTML = '';
+  if (!voices.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = engine === 'system'
+      ? '— default voice —'
+      : `— no ${engine} voices (is its server up? see .data/endpoints.json) —`;
+    sel.appendChild(opt);
+    return;
+  }
+  for (const v of voices) {
+    const opt = document.createElement('option');
+    opt.value = v.id;
+    opt.textContent = v.label;
+    sel.appendChild(opt);
+  }
+  if (wanted && voices.some(v => v.id === wanted)) sel.value = wanted;
+}
+
+async function previewVoice() {
+  const engine = $('cfg-voice-engine') ? $('cfg-voice-engine').value : 'system';
+  const vid = $('cfg-voice-id') ? $('cfg-voice-id').value : '';
+  if (engine === 'system') {
+    // The widget's webview has no separate speech bridge — spriteBridge
+    // carries faces, not audio — so both shells speak through the page.
+    if (!('speechSynthesis' in window)) {
+      setSettingsStatus('PREVIEW FAILED · NO SYSTEM VOICES HERE', false);
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(PREVIEW_LINE);
+    const voice = speechSynthesis.getVoices().find(v => (v.voiceURI || v.name) === vid);
+    if (voice) utter.voice = voice;
+    speechSynthesis.cancel();   // a second PREVIEW restarts instead of queueing
+    speechSynthesis.speak(utter);
+    return;
+  }
+  // kokoro / voicebox: serve.py forwards to the configured speech server.
+  // The reply is the audio itself, or JSON saying why not — surfaced on the
+  // global status line because it's a panel-level action, not a card's.
+  setSettingsStatus('SYNTHESIZING …', null);
+  try {
+    const res = await fetch('/v1/audio/speech', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: PREVIEW_LINE, engine, ...(vid ? { voice: vid } : {}) }),
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      if ((res.headers.get('content-type') || '').includes('json')) {
+        const d = await res.json().catch(() => null);
+        msg = (d && (d.error?.message || (typeof d.error === 'string' && d.error) || d.message)) || msg;
+      }
+      setSettingsStatus(`PREVIEW FAILED · ${msg}`, false);
+      return;
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const audio = new Audio(url);
+    audio.onended = () => URL.revokeObjectURL(url);
+    await audio.play();
+    setSettingsStatus('');
+  } catch (e) {
+    setSettingsStatus(`PREVIEW FAILED · ${e.message}`, false);
+  }
+}
+
+function wireProviderPanel() {
+  if (!$('provider-cards')) return;
+  $('provider-test')?.addEventListener('click', testProviderKey);
+  $('cfg-voice-engine')?.addEventListener('change', e => fillVoiceIds(e.target.value));
+  $('cfg-voice-test')?.addEventListener('click', previewVoice);
+  if ('speechSynthesis' in window) {
+    speechSynthesis.onvoiceschanged = () => {
+      if (($('cfg-voice-engine')?.value || 'system') === 'system') fillVoiceIds('system');
+    };
+  }
 }
 
 // ── Input auto-resize ─────────────────────────────────────────────────────────
@@ -1734,6 +2128,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('overlay').addEventListener('click', closeSettings);
   $('save-settings').addEventListener('click', applySettings);
   $('test-settings').addEventListener('click', testSettings);
+  // Provider cards, key probe, voice PREVIEW — all no-ops without the Task 5
+  // markup, so an older cached index.html still gets a working old panel.
+  wireProviderPanel();
   $('reset-settings').addEventListener('click', () => {
     if (confirm('Reset all configuration to defaults?')) {
       cfg = { ...DEFAULTS };
