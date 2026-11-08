@@ -1183,15 +1183,9 @@ function ensureChangeKeyLink() {
 
 async function loadProviders() {
   const wrap = $('provider-cards');
-  if (!wrap) return;
-  let data;
-  try {
-    const res = await fetch('/api/providers', { cache: 'no-store' });
-    if (!res.ok) return;
-    data = await res.json();
-  } catch { return; }   // static page, no proxy — the cards stay empty
-  providersCatalog = data.providers || [];
-  providerState = data.state || [];
+  const data = await fetchProviders();
+  if (!data) return;          // static page, no proxy — the cards stay empty
+  if (!wrap) { updateQuickSwitch(); return; }   // pre-Task-5 panel: the switcher still wants the state
   wrap.innerHTML = '';
   for (const entry of providersCatalog) {
     const row = providerState.find(r => r.id === entry.id) || {};
@@ -1230,6 +1224,22 @@ async function loadProviders() {
     ? cfg.provider : providersCatalog[0]?.id;
   const want = activeRow?.id || fallback;
   if (want) selectProvider(want);
+  updateQuickSwitch();
+}
+
+// Both the panel and the header quick switcher read /api/providers; the fetch
+// lives here once. providersCatalog/providerState are the page's only copy —
+// hasKey flags cross, keys never do.
+async function fetchProviders() {
+  let data;
+  try {
+    const res = await fetch('/api/providers', { cache: 'no-store' });
+    if (!res.ok) return null;
+    data = await res.json();
+  } catch { return null; }   // static page, no proxy
+  providersCatalog = data.providers || [];
+  providerState = data.state || [];
+  return data;
 }
 
 function selectProvider(pid) {
@@ -1362,6 +1372,314 @@ async function testProviderKey() {
     if (pid !== pendingProvider) return;   // same race, on a failed fetch
     setProviderStatus(`FAILED · ${e.message}`, false);
   }
+}
+
+// ── Header quick switcher ─────────────────────────────────────────────────────
+// One-click provider/model switching without opening CONFIGURATION. Direct
+// backend only — hermes and claude keep /backend and /model, so the button is
+// hidden off direct, and every path that can change the backend (the /backend
+// handler, the skin-config hydrate, every providers reload) re-runs
+// updateQuickSwitch().
+//
+// The switcher is a second view on the panel's /api/providers state, not a
+// second truth: the menu repaints from providersCatalog/providerState, a pick
+// POSTs /api/direct, and only on the server's ok does the label move — a
+// failed switch changes nothing on screen except an err system line quoting
+// the server.
+
+const QS_LABEL_MAX = 24;
+let qsBootstrapped = false;   // the first-paint providers fetch happens once per load
+let qsSeq = 0;                // menu render generation — late async work checks this
+let qsLastSig = '';           // last rendered state signature (no-flicker guard)
+
+function quickSwitchIsOpen() {
+  const m = $('quick-switch-menu');
+  return !!m && !m.hidden;
+}
+
+// "Provider Label · model", hard-truncated so the header row never reflows;
+// CSS text-overflow is only the backstop for fonts that meter differently.
+function quickSwitchLabel() {
+  const activeRow = providerState.find(r => r.active)
+    || providerState.find(r => r.id === cfg.provider);
+  const entry = activeRow ? providersCatalog.find(p => p.id === activeRow.id) : null;
+  const label = (entry && entry.label) || (activeRow && activeRow.label) || '';
+  // cfg.model only leads while the server hasn't spoken yet — an active row's
+  // empty model is the truth ("provider not configured yet"), not a gap to fill.
+  const model = activeRow ? (activeRow.model || '').trim() : (cfg.model || '');
+  const text = label && model ? `${label} · ${model}` : (label || model || 'DIRECT');
+  return text.length > QS_LABEL_MAX ? text.slice(0, QS_LABEL_MAX - 1) + '…' : text;
+}
+
+function updateQuickSwitch() {
+  const btn = $('quick-switch');
+  if (!btn) return;                        // pre-Task-8 index.html
+  if (activeBackend !== 'direct') {
+    btn.hidden = true;
+    quickSwitchClose();
+    return;
+  }
+  btn.hidden = false;
+  if (!providerState.length) {
+    // The panel may never get opened, so the button fetches its own truth —
+    // once per load; later opens and saves re-read the server anyway.
+    if (!qsBootstrapped) {
+      qsBootstrapped = true;
+      fetchProviders().then(d => {
+        if (!(d && (d.state || []).length)) qsBootstrapped = false;  // retry on the next call
+        if (activeBackend === 'direct') updateQuickSwitch();
+      });
+    }
+  }
+  btn.textContent = quickSwitchLabel();
+}
+
+function quickSwitchClose() {
+  const menu = $('quick-switch-menu');
+  if (!menu || menu.hidden) return;
+  qsSeq++;   // anything still awaiting a fetch now answers into a closed menu — drop it
+  menu.hidden = true;
+  menu.innerHTML = '';
+  qsLastSig = '';   // closed menus don't carry a signature into the next open
+  $('quick-switch')?.setAttribute('aria-expanded', 'false');
+}
+
+async function quickSwitchToggle() {
+  if (quickSwitchIsOpen()) { quickSwitchClose(); return; }
+  const menu = $('quick-switch-menu');
+  const btn = $('quick-switch');
+  if (!menu || !btn || activeBackend !== 'direct') return;
+  const seq = ++qsSeq;
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  // Re-read the server's truth on every open, then repaint only if it moved —
+  // a steady-state open shows the existing rows untouched, no flicker.
+  await fetchProviders();
+  if (seq !== qsSeq || menu.hidden) return;   // closed (or re-opened) mid-flight
+  const repainted = renderQuickSwitchMenu();
+  if (!repainted) {
+    // Rows stand, but the active provider's model list still gets a fresh read.
+    const sub = menu.querySelector('.qs-models');
+    const activeRow = providerState.find(r => r.active);
+    if (sub && activeRow) hydrateQuickSwitchModels(activeRow.id, sub, seq);
+  }
+}
+
+// One row per catalog provider. Linked rows (key on file, or no key needed)
+// switch on click; keyless rows are greyed pointers at the panel. Under the
+// active provider's row rides the indented model list, fetched the same way
+// the panel does. Returns whether the menu was actually rebuilt.
+function renderQuickSwitchMenu() {
+  const menu = $('quick-switch-menu');
+  if (!menu) return false;
+  const sig = JSON.stringify([
+    providersCatalog.map(p => [p.id, p.label, !!p.needsKey, p.defaultModel || '']),
+    providerState.map(r => [r.id, !!r.hasKey, r.model || '', !!r.active]),
+  ]);
+  if (sig === qsLastSig && menu.childElementCount) return false;   // unchanged — no flicker
+  qsLastSig = sig;
+  const seq = qsSeq;
+  menu.innerHTML = '';
+  if (!providersCatalog.length) {
+    const note = document.createElement('div');
+    note.className = 'qs-note';
+    note.textContent = 'NO PROVIDER DATA — RUN: python3 serve.py';
+    menu.appendChild(note);
+  }
+  for (const entry of providersCatalog) {
+    const row = providerState.find(r => r.id === entry.id) || {};
+    const linked = !!row.hasKey || !entry.needsKey;
+    const el = document.createElement('div');
+    el.className = 'qs-row qs-provider' + (row.active ? ' is-active' : '');
+    el.dataset.pid = entry.id;
+    el.setAttribute('role', 'option');
+    el.setAttribute('aria-selected', row.active ? 'true' : 'false');
+    const dot = document.createElement('span');
+    dot.className = `status-dot ${linked ? 'is-ok' : 'is-off'}`;
+    dot.title = linked ? 'key on file (or none needed)' : 'needs a key';
+    const name = document.createElement('span');
+    name.className = 'provider-name';
+    name.textContent = entry.label || entry.id;
+    el.append(dot, name);
+    if (row.model) {
+      const model = document.createElement('span');
+      model.className = 'provider-model';
+      model.textContent = row.model;
+      el.appendChild(model);
+    }
+    if (linked) {
+      el.tabIndex = 0;
+      el.addEventListener('click', () => quickSwitchPickProvider(entry.id));
+      el.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); quickSwitchPickProvider(entry.id); }
+      });
+    } else {
+      // A keyless provider is a pointer at the panel, not a switch target.
+      el.classList.add('is-disabled');
+      el.setAttribute('aria-disabled', 'true');
+      el.title = 'needs a key — open CFG';
+    }
+    menu.appendChild(el);
+    if (row.active) {
+      const sub = document.createElement('div');
+      sub.className = 'qs-models';
+      menu.appendChild(sub);
+      hydrateQuickSwitchModels(entry.id, sub, seq);
+    }
+  }
+  const footer = document.createElement('div');
+  footer.className = 'qs-row qs-settings';
+  footer.tabIndex = 0;
+  footer.setAttribute('role', 'option');
+  footer.textContent = '⚙ Settings…';
+  const toSettings = () => { quickSwitchClose(); openSettings(); };
+  footer.addEventListener('click', toSettings);
+  footer.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toSettings(); }
+  });
+  menu.appendChild(footer);
+  return true;
+}
+
+// The indented model list under the active provider's row. Same discipline as
+// the panel's hydrateModels: a no-store read (the server holds the real
+// cache), the remembered/default model first, and a late answer writes
+// nothing — the menu may have closed or re-rendered underneath it.
+async function hydrateQuickSwitchModels(pid, sub, seq) {
+  const entry = providersCatalog.find(p => p.id === pid) || {};
+  const row = providerState.find(r => r.id === pid) || {};
+  const current = (row.model || entry.defaultModel || '').trim();
+  let models = [];
+  let note = '';
+  try {
+    const res = await fetch(`/api/direct/models?provider=${encodeURIComponent(pid)}`,
+                            { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) note = data.error || `HTTP ${res.status}`;   // the server's own words
+    else models = data.models || [];
+  } catch { note = 'NO PROXY, RUN: python3 serve.py'; }
+  if (seq !== qsSeq || !quickSwitchIsOpen() || !sub.isConnected) return;   // stale
+  sub.innerHTML = '';
+  if (note) {
+    const el = document.createElement('div');
+    el.className = 'qs-note';
+    el.textContent = note;
+    sub.appendChild(el);
+  }
+  for (const m of [...new Set([current, ...models].filter(Boolean))]) {
+    const el = document.createElement('div');
+    el.className = 'qs-row qs-model' + (m === current ? ' is-current' : '');
+    el.setAttribute('role', 'option');
+    el.tabIndex = 0;
+    el.textContent = m;
+    el.addEventListener('click', () => quickSwitchPickModel(pid, m));
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); quickSwitchPickModel(pid, m); }
+    });
+    sub.appendChild(el);
+  }
+}
+
+// The one POST both row kinds make. Label and local state move only on the
+// server's ok — a failure is an err system line quoting the server, and the
+// menu stays open for a second try. The button disables while the server
+// answers so a double-click can't fire overlapping saves.
+async function quickSwitchSave(body) {
+  const btn = $('quick-switch');
+  if (btn) btn.disabled = true;
+  let res;
+  try {
+    res = await fetch('/api/direct', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) { res = { _err: e.message }; }
+  if (btn) btn.disabled = false;
+  const d = res._err ? {} : await res.json().catch(() => ({}));
+  if (res._err || !res.ok || d.ok === false) {
+    appendSystemErr(`◆ ${d.error || d.detail || res._err || `HTTP ${res.status}`}`);
+    return null;
+  }
+  // d is the server's post-save snapshot ({ok, provider, model, …}) — fold it
+  // back into the local view rather than trusting what was clicked.
+  const pid = d.provider || body.provider;
+  cfg.provider = pid;
+  for (const r of providerState) r.active = r.id === pid;
+  if (d.model) {
+    cfg.model = d.model;
+    const row = providerState.find(r => r.id === pid);
+    if (row) row.model = d.model;
+  }
+  saveConfig();
+  if (d.model) applyModelContext(d.model);   // the LVL meter prices the new model
+  updateQuickSwitch();
+  // The menu may re-open immediately — resync from the server so it draws the
+  // truth, and let the signature guard decide whether to repaint.
+  fetchProviders().then(() => { if (activeBackend === 'direct') updateQuickSwitch(); });
+  return d;
+}
+
+async function quickSwitchPickProvider(pid) {
+  const entry = providersCatalog.find(p => p.id === pid);
+  if (!entry) return;
+  const row = providerState.find(r => r.id === pid) || {};
+  if (row.active) { quickSwitchClose(); return; }   // already answering; its models are right below
+  const prevRow = providerState.find(r => r.active);
+  const prevEntry = prevRow ? providersCatalog.find(p => p.id === prevRow.id) : null;
+  const prevLabel = (prevEntry && prevEntry.label) || (prevRow && prevRow.label) || '';
+  const model = (row.model || entry.defaultModel || '').trim();
+  const d = await quickSwitchSave({ provider: pid, ...(model ? { model } : {}) });
+  if (!d) return;
+  quickSwitchClose();
+  const label = entry.label || pid;
+  const nowModel = d.model || model;   // '' when the provider has none (e.g. fresh ollama)
+  appendSystemMsg(prevLabel && prevLabel !== label
+    ? `◆ Provider: ${prevLabel} → ${label}${nowModel ? ` · ${nowModel}` : ''}`
+    : `◆ Provider: ${label}${nowModel ? ` · ${nowModel}` : ''}`);
+}
+
+async function quickSwitchPickModel(pid, model) {
+  const row = providerState.find(r => r.id === pid) || {};
+  const previous = (row.model || cfg.model || '').trim();
+  if (model === previous) { quickSwitchClose(); return; }
+  const d = await quickSwitchSave({ provider: pid, model });
+  if (!d) return;
+  quickSwitchClose();
+  appendSystemMsg(`◆ Model: ${previous} → ${d.model || model}`);
+}
+
+function wireQuickSwitch() {
+  const btn = $('quick-switch');
+  const menu = $('quick-switch-menu');
+  if (!btn || !menu) return;   // pre-Task-8 index.html
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-controls', 'quick-switch-menu');
+  btn.setAttribute('aria-expanded', 'false');
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', 'Provider and model');
+  btn.addEventListener('click', e => {
+    e.stopPropagation();       // this click is the opener, never click-outside
+    quickSwitchToggle();
+  });
+  // Arrows walk the enabled options; Enter/Space ride each row's own handler —
+  // the same idiom the provider cards use, extended with arrow movement.
+  menu.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = [...menu.querySelectorAll('[role="option"]:not(.is-disabled)')];
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    const next = e.key === 'ArrowDown'
+      ? items[(i + 1) % items.length]
+      : items[(i - 1 + items.length) % items.length];
+    next.focus();
+  });
+  document.addEventListener('click', e => {
+    if (menu.hidden) return;
+    if (menu.contains(e.target) || btn.contains(e.target)) return;
+    quickSwitchClose();
+  });
 }
 
 // Voice preview. Two sources: the browser's own speechSynthesis (free, always
@@ -1925,6 +2243,9 @@ async function cmdBackend(args) {
     updateContextUI();
     showTranscript();
     syncCommandHint();  // which commands exist just changed
+    // The header quick switcher is direct-only — arriving on direct shows it,
+    // leaving direct hides it (and closes its menu if one was open).
+    updateQuickSwitch();
     // A backend may be bound to its own character. resolveCharacter keeps an
     // explicit /character pick, so this only moves when nothing was pinned.
     if (characterManifest) applyCharacter(resolveCharacter());
@@ -2002,6 +2323,19 @@ function appendSystemMsg(text) {
   scrollBottom();
 }
 
+// The failure half of a system line — same ◆ voice, but the err class turns
+// the cyan border red. The quick switcher's refused saves word themselves
+// this way; no inline color here, or it would beat the class.
+function appendSystemErr(text) {
+  const div = document.createElement('div');
+  div.className = 'msg system err';
+  div.innerHTML = `
+    <div class="msg-body" style="white-space: pre-line;">${escHtml(text)}</div>
+  `;
+  $('messages').appendChild(div);
+  scrollBottom();
+}
+
 async function handleSlashCommand(input) {
   const trimmed = input.trim();
   const parts = trimmed.split(/\s+/);
@@ -2069,6 +2403,9 @@ async function hydrateFromProxy() {
     // Resolved per model, so data.contextLength is only the last-resort answer
     // this call already folds in.
     await applyModelContext(cfg.model);
+    // The skin-config path is also where backend changes land at load/refresh
+    // time — the quick switcher's visibility follows it.
+    updateQuickSwitch();
   } catch {
     // static file server without proxy — user may set key/endpoint manually
   }
@@ -2170,6 +2507,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Provider cards, key probe, voice PREVIEW — all no-ops without the Task 5
   // markup, so an older cached index.html still gets a working old panel.
   wireProviderPanel();
+  // Header quick switcher — same guard: no Task 8 markup, nothing to wire.
+  wireQuickSwitch();
   $('reset-settings').addEventListener('click', () => {
     if (confirm('Reset all configuration to defaults?')) {
       cfg = { ...DEFAULTS };
@@ -2184,7 +2523,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if (!$('settings-panel').classList.contains('hidden')) closeSettings();
+    if (quickSwitchIsOpen()) quickSwitchClose();
+    else if (!$('settings-panel').classList.contains('hidden')) closeSettings();
     else if (streaming) abortStream();   // the keyboard half of the STOP button
   });
 

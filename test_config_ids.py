@@ -25,12 +25,14 @@ DOCUMENTED = [
 ]
 
 # Phase 1 Task 5 additions: provider cards, key row, status, voice, advanced.
+# Phase 1 Task 8 additions: the header quick switcher and its dropdown menu.
 NEW = [
     "cfg-providers", "provider-cards", "provider-key-row", "cfg-provider-key",
     "provider-key-url", "provider-test", "provider-status",
     "cfg-model-row",
     "cfg-voice", "cfg-voice-engine", "cfg-voice-id", "cfg-voice-test",
     "cfg-advanced",
+    "quick-switch", "quick-switch-menu",
 ]
 
 REQUIRED_ONCE = DOCUMENTED + NEW

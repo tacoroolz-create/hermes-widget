@@ -1284,6 +1284,143 @@ body:not([data-link="error"]) #orb-link  { opacity: 0.45; }
 body.widget #provider-cards { grid-template-columns: 1fr; }
 body.widget .provider-name  { overflow-wrap: anywhere; }
 
+/* ── Header quick switcher ──────────────────────────────────────────
+   The button is a stock .ff-btn riding between CLR and CFG; the menu is
+   the settings panel's ff-window bevel restated at dropdown size,
+   anchored to .header-actions. Rows reuse the cards' status-dot/name/
+   model spans and their hover/focus idiom, so the menu reads as the
+   cards' single-column cousin rather than a third control family. */
+
+.header-actions { position: relative; }   /* anchor for the dropdown */
+
+#quick-switch {
+  font-size: 7px;                 /* longer text rides a size down from CLR/CFG */
+  letter-spacing: 0.5px;
+  max-width: 192px;               /* app.js truncates to 24 chars; this is the backstop */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#quick-switch[hidden] { display: none; }
+
+#quick-switch-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 90;                    /* over the header windows (z 3), under the modal (z 100) */
+  width: 260px;
+  max-width: calc(100vw - 32px);
+  max-height: 320px;
+  overflow-y: auto;
+  background: linear-gradient(180deg,
+    var(--panel-top) 0%, var(--panel-mid) 42%,
+    var(--panel-bot) 78%, var(--panel-deep) 100%);
+  border: 1px solid #000;
+  border-radius: var(--ff-radius);
+  box-shadow:
+    0 0 0 1px var(--frame-edge),
+    3px 3px 0 0 rgba(0,0,0,0.5),
+    inset 0 0 0 2px var(--frame-mid),
+    inset 1px 1px 0 2px var(--frame-hi),
+    inset -1px -1px 0 2px var(--frame-lo),
+    inset 0 0 0 4px var(--frame-gap),
+    inset 0 0 0 6px var(--frame-mid);
+  padding: 10px;                  /* keeps the rows clear of the inset frame */
+  text-shadow: 1px 1px 0 var(--text-shadow);
+}
+#quick-switch-menu[hidden] { display: none; }
+
+.qs-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 7px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  min-width: 0;
+  transition: filter 0.08s;
+}
+.qs-row:hover { filter: brightness(1.18); color: var(--text-cyan); }
+/* Keyboard focus takes the same cyan ring the cards (and inputs) get. */
+.qs-row:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--text-cyan),
+    0 0 0 1px rgba(112,224,255,0.25);
+}
+
+/* The provider answering right now borrows the cards' chosen idiom,
+   flattened from bevel to wash for a row. */
+.qs-row.qs-provider.is-active {
+  background: linear-gradient(180deg, rgba(112,224,255,0.16), rgba(112,224,255,0.06));
+  box-shadow: inset 0 0 0 1px rgba(112,224,255,0.35);
+}
+.qs-row.qs-provider.is-active .provider-name { color: var(--text-cyan); }
+
+/* Same words as .ff-btn:disabled — greyed out, not a target. */
+.qs-row.is-disabled {
+  opacity: 0.45;
+  filter: grayscale(0.4);
+  cursor: not-allowed;
+}
+.qs-row.is-disabled:hover { filter: grayscale(0.4); color: inherit; }
+
+/* The active provider's model list, indented under its name and railed
+   like the ADVANCED fold's open state. */
+.qs-models {
+  margin-left: 16px;              /* 8px dot + 8px gap — under the name text */
+  padding-left: 8px;
+  border-left: 2px solid var(--frame-lo);
+}
+.qs-row.qs-model {
+  font-size: 7px;
+  letter-spacing: 1px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.qs-row.qs-model.is-current { color: var(--text-cyan); }
+.qs-row.qs-model.is-current::after { content: ' ←'; }
+
+/* A server's refusal lands inside the menu, in the panel's err voice. */
+.qs-note {
+  font-size: 7px;
+  letter-spacing: 1px;
+  line-height: 1.8;
+  color: var(--text-red);
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
+/* The way back to the full panel — a footer separated like .header-sub. */
+.qs-row.qs-settings {
+  justify-content: center;
+  border-top: 1px solid rgba(120,120,160,0.35);
+  border-radius: 0;
+  margin-top: 6px;
+  padding: 9px 8px 5px;
+  color: var(--text-cyan);
+  font-size: 7px;
+  letter-spacing: 1px;
+}
+
+/* The err half of appendSystemErr — system-line shape, failure color. */
+.msg.system.err .msg-body {
+  color: var(--text-red);
+  border-left-color: var(--text-red);
+}
+
+/* Widget narrow mode: the menu stays inside the widget window and scrolls
+   internally rather than overflowing the frame. */
+body.widget #quick-switch-menu {
+  width: min(230px, calc(100vw - 16px));
+  max-height: 50vh;
+}
+body.widget #quick-switch {
+  font-size: 6px;
+  max-width: 150px;
+}
+
 /* ── Full-body sprite (inside message area, right side) ─── */
 #body-sprite-frame {
   position: absolute;
@@ -1338,11 +1475,12 @@ body.widget .provider-name  { overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   #body-glow { animation: none; opacity: 0.6; }
-  /* The provider cards' hover/button transitions are micro, but the pick
-     is the same either way with them off. */
+  /* The provider cards' and menu rows' hover/button transitions are micro,
+     but the pick is the same either way with them off. */
   .provider-card,
   #provider-test,
-  #cfg-voice-test { transition: none; }
+  #cfg-voice-test,
+  .qs-row { transition: none; }
 }
 
 /* Emotion backgrounds.

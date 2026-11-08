@@ -46,6 +46,10 @@
           </div>
           <div class="header-actions">
             <button type="button" class="ff-btn icon-btn" id="clear-btn" title="Clear session" aria-label="Clear session">CLR</button>
+            <!-- Hidden until app.js knows the backend is direct — hermes and
+                 claude keep /backend and /model instead. -->
+            <button type="button" class="ff-btn" id="quick-switch" title="Switch provider or model" aria-label="Switch provider or model" hidden></button>
+            <div id="quick-switch-menu" hidden></div>
             <button type="button" class="ff-btn icon-btn" id="settings-btn" title="Configuration" aria-label="Open configuration">CFG</button>
           </div>
         </div>
