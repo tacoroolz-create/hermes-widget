@@ -93,6 +93,7 @@ def main() -> int:
     check_push()
     check_gateway_launch()
     check_direct_api()
+    check_widget_push_contract()
     check_direct_probe()
     check_voices()
     check_speech_proxy()
@@ -100,8 +101,8 @@ def main() -> int:
     check_legacy_state_migration()
 
     print(f"ok — key, context_length={ctx}, {len(models)} models, profile switching, "
-          f"push, gateway launch, direct api, probe, voices, speech proxy, "
-          f"corrupt seeded state, legacy state migration")
+          f"push, gateway launch, direct api, widget push contract, probe, voices, "
+          f"speech proxy, corrupt seeded state, legacy state migration")
     return 0
 
 
@@ -445,6 +446,79 @@ def check_direct_api() -> None:
         server.shutdown()
         server.server_close()
         fake.server_close()
+
+
+def check_widget_push_contract() -> None:
+    """The widget's own push, replayed byte-for-byte, must land.
+
+    DirectProvider.swift names the chosen provider by CATALOG ID — its push
+    is `POST /api/direct {"kind": "openrouter", "key": …, "model": …}` with
+    an `X-Vera-Keychain: 1` header and no `provider` field. The /api/direct
+    gate used to accept only the three wire kinds (openai/ollama/anthropic),
+    so on OpenRouter, Ollama Cloud and xAI the widget's onboarding save was
+    a 400 and the key never arrived, while `Config.update(kind=…)` resolved
+    the same id into its catalog slot with no complaint. The HTTP gate now
+    stands where the backend already did: a catalog id selects that provider
+    and the wire kind and base come from the catalog entry.
+
+    Also the reverse-direction half of the Keychain contract: the widget
+    already filed the key in the real Keychain, so the proxy keeps it in
+    memory and `.data/keys.json` must stay byte-identical.
+    """
+    import json
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    data_dir = Path(os.environ["VERA_DATA_DIR"])
+    keys_file = data_dir / "keys.json"
+    keys_before = keys_file.read_text() if keys_file.exists() else ""
+    try:
+        for pid, key, model in (
+            ("openrouter", "sk-widget", "deepseek/deepseek-chat-v3.1"),
+            ("ollama-cloud", "sk-widget-cloud", "gpt-oss:120b-cloud"),
+            ("xai", "sk-widget-xai", "grok-4-fast"),
+        ):
+            # The exact body and header DirectProvider.push() puts on the wire
+            # (base omitted: empty means "the catalog's", and push() drops it).
+            status, body = _http(port, "POST", "/api/direct",
+                                 {"kind": pid, "key": key, "model": model},
+                                 headers={"X-Vera-Keychain": "1"})
+            assert status == 200 and body.get("ok") is True, (status, body)
+            entry = serve.direct_backend.provider(pid)
+            assert entry is not None, f"{pid} is not in the catalog"
+            assert body["provider"] == pid, body
+            assert body["kind"] == entry["kind"] and body["kind"] == "openai", body
+            assert body["base"] == entry["base"], body
+            assert body["hasKey"] is True and key not in json.dumps(body), body
+
+            # GET shows the same active slot: catalog provider, wire kind, key
+            # present — still never the key itself.
+            status, body = _http(port, "GET", "/api/direct")
+            assert status == 200 and body["provider"] == pid, (status, body)
+            assert body["kind"] == "openai" and body["hasKey"] is True, body
+            assert key not in json.dumps(body), body
+
+            # Keychain semantics: memory only — keys.json must not move.
+            keys_now = keys_file.read_text() if keys_file.exists() else ""
+            assert keys_now == keys_before, f"push for {pid} wrote keys.json"
+            assert serve.direct_backend.CONFIG.slot_snapshot(pid)["key"] == key
+
+        # …but a kind that is neither a wire kind nor a catalog id is the
+        # typo it always was, refused with the same message as before.
+        status, body = _http(port, "POST", "/api/direct",
+                             {"kind": "bogus", "key": "sk-widget"},
+                             headers={"X-Vera-Keychain": "1"})
+        assert status == 400 and "unknown kind" in body.get("detail", ""), \
+            (status, body)
+        assert serve.direct_backend.CONFIG.active_provider == "xai", \
+            "a refused kind must not move the active pointer"
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def check_direct_probe() -> None:

@@ -1270,7 +1270,12 @@ class SkinHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "detail": "body must be an object"})
                 return
             kind = body.get("kind")
-            if kind is not None and str(kind) not in direct_backend.KINDS:
+            # The widget names its provider by catalog id ("openrouter"), not
+            # wire kind ("openai"): a kind matching a catalog id selects that
+            # provider, and update() below files it in the catalog slot — the
+            # backend has always resolved ids this way; the gate just hadn't.
+            if kind is not None and str(kind) not in direct_backend.KINDS \
+                    and direct_backend.provider(str(kind)) is None:
                 self._send_json(400, {"ok": False, "detail": f"unknown kind: {kind!r}",
                                       "kinds": list(direct_backend.KINDS)})
                 return
