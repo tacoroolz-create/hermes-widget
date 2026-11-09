@@ -97,10 +97,11 @@ def main() -> int:
     check_voices()
     check_speech_proxy()
     check_corrupt_seeded_state()
+    check_legacy_state_migration()
 
     print(f"ok — key, context_length={ctx}, {len(models)} models, profile switching, "
           f"push, gateway launch, direct api, probe, voices, speech proxy, "
-          f"corrupt seeded state")
+          f"corrupt seeded state, legacy state migration")
     return 0
 
 
@@ -860,6 +861,86 @@ def check_corrupt_seeded_state() -> None:
         # …and the one real key in the last corner survived the junk around it.
         assert module.CONFIG.slot_snapshot("openrouter")["key"] == "sk-or"
     finally:
+        module.CONFIG = real_config
+        serve.KEY_STORE, serve.DIRECT_STATE_FILE = real_store, real_file
+
+
+def check_legacy_state_migration() -> None:
+    """A pre-Phase-1 world boots into the openai slot with nothing lost.
+
+    Pre-slots persistence was kind-shaped, never provider-shaped:
+    a keys.json keyed "openai" (the generic kind the old single config
+    implicitly was — the catalog carries an "openai" id for exactly this),
+    a direct-state.json with no "providers" map at all, and the widget's
+    launch environment (HERMES_DIRECT_KIND/URL/MODEL) carrying the base and
+    model the user picked. The seed loader is pass-through on key ids, so
+    the old files just land — the key in the same-named slot, the env in
+    serve.py's module-level update() whose kind names that same slot, and
+    the flat state file tolerated rather than read (its "providers" shape
+    did not exist yet, so there is nothing in it the loader owns).
+
+    This drives the whole path the way a boot does: a fresh Config, the
+    env-shaped update, the disk seed, then a live SkinHandler answering
+    /api/direct and /api/providers.
+    """
+    import json
+    import keyring_file
+
+    corner = Path(tempfile.mkdtemp(dir=TMP))
+    # The web panel's half — keyed by the legacy kind name.
+    (corner / "keys.json").write_text(json.dumps({"openai": "sk-legacy-web"}))
+    # A state file from before "providers" existed. The seeder must boot
+    # past it, and must NOT pick its fields up: they are decoys proving the
+    # loader only owns the "providers" shape. The model that survives is
+    # the one the env carried.
+    (corner / "direct-state.json").write_text(json.dumps({
+        "kind": "openai",
+        "base": "https://flat-file-decoy.example/v1",
+        "model": "flat-file-decoy-model",
+    }))
+
+    module = serve.direct_backend
+    real_config = module.CONFIG
+    real_store, real_file = serve.KEY_STORE, serve.DIRECT_STATE_FILE
+    server = None
+    try:
+        module.CONFIG = module.Config()
+        serve.KEY_STORE = keyring_file.KeyStore(str(corner / "keys.json"))
+        serve.DIRECT_STATE_FILE = corner / "direct-state.json"
+        # serve.py's module-level env seed, in the pre-catalog call shape the
+        # widget still launches with: a kind naming a catalog provider lands
+        # in that provider's slot.
+        module.CONFIG.update(kind="openai", base="https://legacy.example/v1",
+                             model="legacy-model-1")
+        serve._seed_direct_config()  # the boot: disk state back into slots
+
+        import threading
+        from http.server import ThreadingHTTPServer
+        server = ThreadingHTTPServer(("127.0.0.1", 0), serve.SkinHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        status, body = _http(port, "GET", "/api/direct")
+        assert status == 200, (status, body)
+        assert body["provider"] == "openai", body
+        assert body["hasKey"] is True, body                # the keys.json half
+        assert body["model"] == "legacy-model-1", body     # model preserved
+        assert body["base"] == "https://legacy.example/v1", body
+        assert "sk-legacy-web" not in json.dumps(body), body
+
+        status, body = _http(port, "GET", "/api/providers")
+        assert status == 200, (status, body)
+        assert "sk-legacy-web" not in json.dumps(body), body
+        row = next(r for r in body["state"] if r["id"] == "openai")
+        assert row["hasKey"] is True and row["active"] is True, row
+        assert row["model"] == "legacy-model-1", row
+        assert row["base"] == "https://legacy.example/v1", row
+        # The flat state file was tolerated, not read: none of its decoys.
+        assert "flat-file-decoy" not in json.dumps(body), body
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
         module.CONFIG = real_config
         serve.KEY_STORE, serve.DIRECT_STATE_FILE = real_store, real_file
 

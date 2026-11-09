@@ -40,7 +40,7 @@ enum DirectProvider {
         Kind(id: "anthropic", label: "Anthropic (Claude)",
              placeholder: "https://api.anthropic.com", needsKey: true,
              keyURL: "https://console.anthropic.com/settings/keys"),
-        Kind(id: "openai", label: "OpenAI-compatible",
+        Kind(id: "openai", label: "OpenAI-compatible (custom)",
              placeholder: "https://api.openai.com/v1", needsKey: true,
              keyURL: "https://platform.openai.com/api-keys"),
     ]
