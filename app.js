@@ -1427,8 +1427,13 @@ function updateQuickSwitch() {
     if (!qsBootstrapped) {
       qsBootstrapped = true;
       fetchProviders().then(d => {
-        if (!(d && (d.state || []).length)) qsBootstrapped = false;  // retry on the next call
-        if (activeBackend === 'direct') updateQuickSwitch();
+        // A failed/empty first fetch must NOT re-call updateQuickSwitch() from
+        // here — that's an unbounded hammer loop while /api/providers is down.
+        // The external triggers (the /backend handler, hydrateFromProxy's
+        // refresh, panel opens) already re-attempt, so leave qsBootstrapped
+        // false and let the next genuine state change retry.
+        if (!(d && (d.state || []).length)) qsBootstrapped = false;
+        else if (activeBackend === 'direct') updateQuickSwitch();
       });
     }
   }
@@ -1567,7 +1572,17 @@ async function hydrateQuickSwitchModels(pid, sub, seq) {
     el.textContent = note;
     sub.appendChild(el);
   }
-  for (const m of [...new Set([current, ...models].filter(Boolean))]) {
+  const all = [...new Set([current, ...models].filter(Boolean))];
+  if (!all.length && !note) {
+    // A healthy answer with no models isn't an error (no qs-note red) — one
+    // dim, inert row so the rail doesn't render as an unexplained gap.
+    const el = document.createElement('div');
+    el.className = 'qs-row qs-model is-disabled';
+    el.setAttribute('aria-disabled', 'true');
+    el.textContent = 'NO MODELS LISTED — SET ONE IN CFG';
+    sub.appendChild(el);
+  }
+  for (const m of all) {
     const el = document.createElement('div');
     el.className = 'qs-row qs-model' + (m === current ? ' is-current' : '');
     el.setAttribute('role', 'option');
@@ -1604,7 +1619,9 @@ async function quickSwitchSave(body) {
     } catch (e) { res = { _err: e.message }; }
     const d = res._err ? {} : await res.json().catch(() => ({}));
     if (res._err || !res.ok || d.ok === false) {
-      appendSystemErr(`◆ ${d.error || d.detail || res._err || `HTTP ${res.status}`}`);
+      // An ok:false with no message is a refusal, not an HTTP failure — don't
+      // dress it up as "HTTP 200".
+      appendSystemErr(`◆ ${d.error || d.detail || res._err || (res.ok ? 'SWITCH REFUSED' : `HTTP ${res.status}`)}`);
       return null;
     }
     // d is the server's post-save snapshot ({ok, provider, model, …}) — fold it
