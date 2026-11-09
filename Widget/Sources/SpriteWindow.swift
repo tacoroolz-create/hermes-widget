@@ -273,9 +273,12 @@ private final class SpriteView: NSView {
         window.performDrag(with: event)
 
         let moved = hypot(window.frame.origin.x - before.x, window.frame.origin.y - before.y)
-        if moved < 3 {
+        if moved < 3, event.clickCount == 2 {
+            // One click is a grab, two is a knock: a single click lands every
+            // time you reach for her to move her, and the chat popping open
+            // for that was the most-misheard gesture she had.
             onClick?()
-        } else {
+        } else if moved >= 3 {
             (window.windowController as? SpriteWindowController)?.savePosition()
         }
     }

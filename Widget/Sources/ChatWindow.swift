@@ -123,6 +123,30 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
         """)
     }
 
+    /// Fold a character's model and system prompt into the page's own config —
+    /// the same hermes-cfg keys the CFG panel writes — and poke the live cfg
+    /// object too, so the NEXT message already answers as her without a reload
+    /// costing the transcript. Empty values are "no opinion": nothing is
+    /// touched, whatever the user set by hand keeps answering.
+    func applyCharacterSettings(model: String, prompt: String) {
+        guard let data = try? JSONEncoder().encode(["model": model, "system": prompt]),
+              let literal = String(data: data, encoding: .utf8) else { return }
+        web.evaluateJavaScript("""
+          (function (s) {
+            try {
+              const stored = JSON.parse(localStorage.getItem('hermes-cfg') || '{}');
+              if (s.model) stored.model = s.model;
+              if (s.system) stored.system = s.system;
+              localStorage.setItem('hermes-cfg', JSON.stringify(stored));
+              if (typeof cfg === 'object' && cfg) {
+                if (s.model) cfg.model = s.model;
+                if (s.system) cfg.system = s.system;
+              }
+            } catch (e) {}
+          })(\(literal))
+        """)
+    }
+
     /// Put text in the message box without sending it — a dropped file's path,
     /// which is the start of a sentence, not the whole of one.
     func insert(_ text: String) {

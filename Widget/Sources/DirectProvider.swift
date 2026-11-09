@@ -93,19 +93,44 @@ enum DirectProvider {
         set { UserDefaults.standard.set(newValue, forKey: "direct.kind") }
     }
 
+    /// Named settings slots, so more than one model can be kept set up at once.
+    /// The unnamed slot ("") is the original one — it stays, so settings made
+    /// before presets existed keep working.
+    static var presets: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "direct.presets") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "direct.presets") }
+    }
+
+    static var savedPreset: String {
+        get { UserDefaults.standard.string(forKey: "direct.preset") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "direct.preset") }
+    }
+
+    /// What the per-kind settings below hang off. Still per kind, now also per
+    /// preset — the key stays per kind, since two presets on one provider are
+    /// the same account.
+    private static var slot: String { slot(savedKind, savedPreset) }
+
+    /// The unnamed preset's slot is the bare kind, which is where settings made
+    /// before presets existed already live — so they are the Default preset
+    /// without anything being migrated.
+    private static func slot(_ kind: String, _ preset: String) -> String {
+        preset.isEmpty ? kind : "\(kind).\(preset)"
+    }
+
     /// Empty means "whatever the kind's default is" — serve.py fills it in, so
     /// storing the placeholder here would freeze a URL the user never chose.
     static var savedBase: String {
-        get { UserDefaults.standard.string(forKey: "direct.base.\(savedKind)") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "direct.base.\(savedKind)") }
+        get { UserDefaults.standard.string(forKey: "direct.base.\(slot)") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "direct.base.\(slot)") }
     }
 
     /// Per kind, like the base URL and the key: the model names have nothing in
     /// common between providers, so one shared slot would always be wrong after
     /// a switch.
     static var savedModel: String {
-        get { UserDefaults.standard.string(forKey: "direct.model.\(savedKind)") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "direct.model.\(savedKind)") }
+        get { UserDefaults.standard.string(forKey: "direct.model.\(slot)") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "direct.model.\(slot)") }
     }
 
     static var key: String {
@@ -119,8 +144,59 @@ enum DirectProvider {
     ///
     /// Empty is the normal case: a hosted provider needs nothing launched.
     static var savedCommand: String {
-        get { UserDefaults.standard.string(forKey: "direct.command.\(savedKind)") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "direct.command.\(savedKind)") }
+        get { UserDefaults.standard.string(forKey: "direct.command.\(slot)") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "direct.command.\(slot)") }
+    }
+
+    // MARK: - Presets
+
+    /// A new named slot holding whatever the current one holds — the common
+    /// case is "same provider, different model", so cloning beats blank.
+    @discardableResult
+    static func addPreset(named name: String) -> Bool {
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard !clean.isEmpty, !presets.contains(clean) else { return false }
+        copySlot(from: slot, to: slot(savedKind, clean))
+        presets.append(clean)
+        savedPreset = clean
+        return true
+    }
+
+    static func duplicatePreset(_ name: String, as other: String) -> Bool {
+        let clean = other.trimmingCharacters(in: .whitespaces)
+        guard !clean.isEmpty, !presets.contains(clean), presets.contains(name)
+        else { return false }
+        copySlot(from: slot(savedKind, name), to: slot(savedKind, clean))
+        presets.append(clean)
+        return true
+    }
+
+    static func renamePreset(_ name: String, to other: String) -> Bool {
+        guard duplicatePreset(name, as: other) else { return false }
+        deletePreset(name)
+        if savedPreset == name { savedPreset = other }
+        return true
+    }
+
+    static func deletePreset(_ name: String) {
+        presets.removeAll { $0 == name }
+        for key in ["base", "model", "command"] {
+            UserDefaults.standard.removeObject(forKey: "direct.\(key).\(slot(savedKind, name))")
+        }
+        if savedPreset == name { savedPreset = "" }
+    }
+
+    /// Key stays where it is: presets are the same account, so only the three
+    /// per-slot fields move.
+    private static func copySlot(from: String, to: String) {
+        for key in ["base", "model", "command"] {
+            let src = "direct.\(key).\(from)", dst = "direct.\(key).\(to)"
+            if let v = UserDefaults.standard.string(forKey: src) {
+                UserDefaults.standard.set(v, forKey: dst)
+            } else {
+                UserDefaults.standard.removeObject(forKey: dst)
+            }
+        }
     }
 
     /// Enough to answer with. Ollama is the one kind that needs no key.

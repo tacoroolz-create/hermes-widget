@@ -9,6 +9,7 @@ private enum Tag {
     static let backends = 7, characters = 8, inputs = 9, outputs = 10, folder = 11
     static let wake = 12, profiles = 13, background = 14
     static let reading = 15, readingList = 16, hush = 17
+    static let presets = 18, stations = 19, spotify = 20
 }
 
 
@@ -44,6 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// around so reopening it does not lose what was typed.
     private var onboarding: OnboardingController?
     private var help: HelpWindow?
+    /// The feature windows — character editing, feature toggles, the schedule.
+    /// Lazy like the rest of the cast: nothing they cost is spent until asked.
+    private var characterWindow: CharacterWindowController?
+    private var featuresWindow: FeaturesWindowController?
+    private var scheduleWindow: ScheduleWindowController?
     private var statusItem: NSStatusItem?
     private var hotkey: Hotkey?
     /// The panic stop, ⌥Escape. Separate from `hotkey` so one being taken by
@@ -209,6 +215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // by the existing onReply handler — nothing new to wire.
         scheduler.onFire = { [weak self] entry in
             guard let self else { return }
+            // A row that fired drops off the list if anyone has the window open.
+            self.scheduleWindow?.refresh()
             switch entry.action {
             case .alarm:
                 self.scheduler.ring()
@@ -436,8 +444,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       keyEquivalent: "").tag = Tag.folder
         agent.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
                       keyEquivalent: "")
+        agent.addItem(submenu(NSMenu(), titled: "Model Presets", tag: Tag.presets))
         agent.addItem(withTitle: "Spotify Login…",
-                      action: #selector(menuSpotifyLogin), keyEquivalent: "")
+                      action: #selector(menuSpotifyLogin), keyEquivalent: "").tag = Tag.spotify
         menu.addItem(submenu(agent, titled: "Agent"))
 
         let voices = NSMenu()
@@ -464,13 +473,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voices.addItem(withTitle: "Reading List…",
                        action: #selector(menuReadingList), keyEquivalent: "").tag = Tag.readingList
         voices.addItem(withTitle: "Stations & Podcasts…",
-                       action: #selector(menuStations), keyEquivalent: "")
+                       action: #selector(menuStations), keyEquivalent: "").tag = Tag.stations
+        voices.addItem(withTitle: "Schedule…",
+                       action: #selector(menuSchedule), keyEquivalent: "")
         menu.addItem(submenu(voices, titled: "Voice"))
 
         let app = NSMenu()
         app.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
         app.addItem(withTitle: "Restart Hermes", action: #selector(menuRestart), keyEquivalent: "r")
         app.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
+        app.addItem(withTitle: "Features…", action: #selector(menuFeatures), keyEquivalent: "")
         app.addItem(withTitle: "Launch at Login",
                     action: #selector(menuToggleLogin), keyEquivalent: "").tag = Tag.login
         app.addItem(withTitle: "Check for Updates…",
@@ -517,8 +529,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuSetCharacter(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String, name != Character.saved
-        else { return }
+        guard let name = sender.representedObject as? String else { return }
+        setCharacter(named: name)
+    }
+
+    private func setCharacter(named name: String) {
+        guard name != Character.saved else { return }
         Character.saved = name
         Character.apply()
         // The sprite holds a CGImage per expression, and the chat page holds the
@@ -526,11 +542,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // own — the expression did not change, only the art behind it.
         sprite?.refresh()
         chat?.setCharacter(name)
+        // Her settings travel with her art: backend, model and prompt are a
+        // character's now (empty ones are "no opinion" — nothing moves).
+        applyCharacterSettings(Character.current)
         // Her voice belongs to the character, so a reply already in the air is
         // the previous one still talking. Cut it rather than let the sentence
         // finish in a voice that has just left.
         voice.stopSpeaking()
         bubble.hide()
+    }
+
+    /// A character's backend, model and prompt — the half of her that is not
+    /// art. Applied on switch and on a Character Settings save. Backend goes
+    /// through the same path the menu uses; model and prompt fold into the
+    /// page's own config keys, and the direct backend's server-side model moves
+    /// with them.
+    private func applyCharacterSettings(_ entry: Character.Entry?) {
+        guard let entry else { return }
+        if !entry.backend.isEmpty, entry.backend != Backend.saved {
+            Backend.select(entry.backend, proxy: proxy) { _, _ in }
+        }
+        if !entry.model.isEmpty || !entry.prompt.isEmpty {
+            chat?.applyCharacterSettings(model: entry.model, prompt: entry.prompt)
+        }
+        if !entry.model.isEmpty, Backend.saved == "direct" {
+            DirectProvider.savedModel = entry.model
+            DirectProvider.push(proxy: proxy)
+        }
+    }
+
+    // MARK: - The feature windows
+
+    @objc private func menuCharacterSettings() {
+        if characterWindow == nil {
+            characterWindow = CharacterWindowController(voice: voice) { [weak self] action in
+                self?.performCharacterAction(action)
+            }
+        }
+        characterWindow?.showWindow(nil)
+    }
+
+    /// One closure the Character Settings window reports through: the things it
+    /// asks for — build, import, export, remove, switch — already live on this
+    /// menu's selectors, so the window is a second front onto them, not a
+    /// second implementation.
+    private func performCharacterAction(_ action: CharacterWindowController.Action) {
+        switch action {
+        case .new: menuAddCharacter()
+        case .importFolder: menuImportCharacter()
+        case .export(let name): exportCharacter(named: name)
+        case .remove(let name): removeCharacter(named: name)
+        case .select(let name): setCharacter(named: name)
+        case .changed:
+            // The saved character's settings are re-read at next switch/load;
+            // the one on screen gets them now.
+            if characterWindow != nil { applyCharacterSettings(Character.current) }
+        }
+    }
+
+    @objc private func menuFeatures() {
+        if featuresWindow == nil { featuresWindow = FeaturesWindowController() }
+        featuresWindow?.showWindow(nil)
+    }
+
+    @objc private func menuSchedule() {
+        if scheduleWindow == nil {
+            scheduleWindow = ScheduleWindowController(scheduler: scheduler)
+        }
+        scheduleWindow?.showWindow(nil)
+    }
+
+    // MARK: - Model presets
+
+    @objc private func menuSetModelPreset(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String,
+              name != DirectProvider.savedPreset else { return }
+        DirectProvider.savedPreset = name
+        DirectProvider.push(proxy: proxy)
+    }
+
+    /// The one-text-field alert every preset verb shares.
+    private func askPresetName(_ title: String, placeholder: String,
+                               then done: (String) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = placeholder
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        if !name.isEmpty { done(name) }
+    }
+
+    @objc private func menuAddModelPreset() {
+        askPresetName("Name this preset", placeholder: "e.g. Grok fast") { name in
+            guard DirectProvider.addPreset(named: name) else { return }
+            DirectProvider.push(proxy: self.proxy)
+        }
+    }
+
+    @objc private func menuDuplicateModelPreset() {
+        let name = DirectProvider.savedPreset
+        guard !name.isEmpty else { return }
+        askPresetName("Duplicate \"\(name)\" as", placeholder: "New preset name") { other in
+            DirectProvider.duplicatePreset(name, as: other)
+        }
+    }
+
+    @objc private func menuRenameModelPreset() {
+        let name = DirectProvider.savedPreset
+        guard !name.isEmpty else { return }
+        askPresetName("Rename \"\(name)\" to", placeholder: "New name") { other in
+            DirectProvider.renamePreset(name, to: other)
+        }
+    }
+
+    @objc private func menuDeleteModelPreset() {
+        let name = DirectProvider.savedPreset
+        guard !name.isEmpty else { return }
+        let confirm = NSAlert()
+        confirm.messageText = "Delete preset \"\(name)\"?"
+        confirm.informativeText = "Its base URL and model go with it; the provider's key stays."
+        confirm.alertStyle = .warning
+        confirm.addButton(withTitle: "Delete")
+        confirm.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        DirectProvider.deletePreset(name)
+        DirectProvider.push(proxy: proxy)
     }
 
     @objc private func menuResetPosition() {
@@ -1163,6 +1305,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Character Settings…",
+                     action: #selector(menuCharacterSettings), keyEquivalent: "")
         menu.addItem(withTitle: "New Character from Image…",
                      action: #selector(menuAddCharacter), keyEquivalent: "")
         menu.addItem(withTitle: "Import Character Folder…",
@@ -1324,7 +1468,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuExportCharacter() {
-        guard let current = Character.current, current.removable else { return }
+        if let name = Character.current?.name { exportCharacter(named: name) }
+    }
+
+    private func exportCharacter(named name: String) {
+        guard let current = Character.all.first(where: { $0.name == name }),
+              current.removable else { return }
         let panel = NSOpenPanel()
         panel.message = "Where should \"\(current.label)\" be saved?"
         panel.canChooseDirectories = true
@@ -1341,7 +1490,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuRemoveCharacter() {
-        guard let current = Character.current, current.removable else { return }
+        if let name = Character.current?.name { removeCharacter(named: name) }
+    }
+
+    private func removeCharacter(named name: String) {
+        guard let current = Character.all.first(where: { $0.name == name }),
+              current.removable else { return }
         let confirm = NSAlert()
         confirm.messageText = "Remove \"\(current.label)\"?"
         confirm.informativeText = "The artwork is deleted from your characters folder. "
@@ -1630,6 +1784,46 @@ extension AppDelegate: NSMenuDelegate {
         // now that characters can be added and removed, and so do the export and
         // remove rows, which only exist for a character the user added.
         menu.deepItem(withTag: Tag.characters)?.submenu = characterMenu()
+
+        // Feature toggles hide their menu surface. The capability itself stays
+        // — "play the radio" by voice still works with the menu row hidden —
+        // because hiding is a declutter, not a removal.
+        menu.deepItem(withTag: Tag.stations)?.isHidden = !Features.on(.radio)
+        menu.deepItem(withTag: Tag.reading)?.isHidden = !Features.on(.reading)
+        menu.deepItem(withTag: Tag.readingList)?.isHidden = !Features.on(.reading)
+        menu.deepItem(withTag: Tag.spotify)?.isHidden = !Features.on(.spotify)
+
+        // Named direct-model setups, rebuilt on open like the profiles roster —
+        // a preset added in another run shows up without a relaunch. Selector
+        // items carry no target: the menu's responder chain ends at this
+        // delegate, which is how the rebuilt profile rows resolve too.
+        if let presets = menu.deepItem(withTag: Tag.presets)?.submenu {
+            presets.removeAllItems()
+            let def = NSMenuItem(title: "Default", action: #selector(menuSetModelPreset),
+                                 keyEquivalent: "")
+            def.representedObject = ""
+            def.state = DirectProvider.savedPreset.isEmpty ? .on : .off
+            presets.addItem(def)
+            for name in DirectProvider.presets {
+                let entry = NSMenuItem(title: name, action: #selector(menuSetModelPreset),
+                                       keyEquivalent: "")
+                entry.representedObject = name
+                entry.state = name == DirectProvider.savedPreset ? .on : .off
+                presets.addItem(entry)
+            }
+            presets.addItem(.separator())
+            presets.addItem(withTitle: "New Preset…", action: #selector(menuAddModelPreset),
+                            keyEquivalent: "")
+            if !DirectProvider.savedPreset.isEmpty {
+                let name = DirectProvider.savedPreset
+                presets.addItem(withTitle: "Duplicate \"\(name)\"…",
+                                action: #selector(menuDuplicateModelPreset), keyEquivalent: "")
+                presets.addItem(withTitle: "Rename \"\(name)\"…",
+                                action: #selector(menuRenameModelPreset), keyEquivalent: "")
+                presets.addItem(withTitle: "Delete \"\(name)\"",
+                                action: #selector(menuDeleteModelPreset), keyEquivalent: "")
+            }
+        }
 
         if let sizes = menu.deepItem(withTag: Tag.size)?.submenu {
             for entry in sizes.items {
