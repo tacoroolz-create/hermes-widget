@@ -1330,6 +1330,14 @@ body.widget .provider-name  { overflow-wrap: anywhere; }
 }
 #quick-switch-menu[hidden] { display: none; }
 
+/* A save is answering: rows go inert (the pick handlers no-op too) and the
+   menu dims with the same opacity idiom a disabled row wears. */
+#quick-switch-menu.is-saving {
+  pointer-events: none;
+  opacity: 0.45;
+  filter: grayscale(0.4);
+}
+
 .qs-row {
   display: flex;
   align-items: flex-start;

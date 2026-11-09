@@ -1391,6 +1391,7 @@ const QS_LABEL_MAX = 24;
 let qsBootstrapped = false;   // the first-paint providers fetch happens once per load
 let qsSeq = 0;                // menu render generation — late async work checks this
 let qsLastSig = '';           // last rendered state signature (no-flicker guard)
+let qsSaving = false;         // a /api/direct save is in flight — pick handlers no-op
 
 function quickSwitchIsOpen() {
   const m = $('quick-switch-menu');
@@ -1582,45 +1583,56 @@ async function hydrateQuickSwitchModels(pid, sub, seq) {
 
 // The one POST both row kinds make. Label and local state move only on the
 // server's ok — a failure is an err system line quoting the server, and the
-// menu stays open for a second try. The button disables while the server
-// answers so a double-click can't fire overlapping saves.
+// menu stays open for a second try. While a save is in flight the button is
+// disabled, qsSaving makes both pick handlers no-op (keyboard Enter rides
+// them), and the menu wears .is-saving — pointer-events: none plus a dim —
+// so a double-click or a hop to another row can't fire overlapping saves.
 async function quickSwitchSave(body) {
   const btn = $('quick-switch');
+  const menu = $('quick-switch-menu');
+  qsSaving = true;
   if (btn) btn.disabled = true;
+  if (menu) menu.classList.add('is-saving');
   let res;
   try {
-    res = await fetch('/api/direct', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch (e) { res = { _err: e.message }; }
-  if (btn) btn.disabled = false;
-  const d = res._err ? {} : await res.json().catch(() => ({}));
-  if (res._err || !res.ok || d.ok === false) {
-    appendSystemErr(`◆ ${d.error || d.detail || res._err || `HTTP ${res.status}`}`);
-    return null;
+    try {
+      res = await fetch('/api/direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (e) { res = { _err: e.message }; }
+    const d = res._err ? {} : await res.json().catch(() => ({}));
+    if (res._err || !res.ok || d.ok === false) {
+      appendSystemErr(`◆ ${d.error || d.detail || res._err || `HTTP ${res.status}`}`);
+      return null;
+    }
+    // d is the server's post-save snapshot ({ok, provider, model, …}) — fold it
+    // back into the local view rather than trusting what was clicked.
+    const pid = d.provider || body.provider;
+    cfg.provider = pid;
+    for (const r of providerState) r.active = r.id === pid;
+    if (d.model) {
+      cfg.model = d.model;
+      const row = providerState.find(r => r.id === pid);
+      if (row) row.model = d.model;
+    }
+    saveConfig();
+    if (d.model) applyModelContext(d.model);   // the LVL meter prices the new model
+    updateQuickSwitch();
+    // The menu may re-open immediately — resync from the server so it draws the
+    // truth, and let the signature guard decide whether to repaint.
+    fetchProviders().then(() => { if (activeBackend === 'direct') updateQuickSwitch(); });
+    return d;
+  } finally {
+    qsSaving = false;
+    if (btn) btn.disabled = false;
+    if (menu) menu.classList.remove('is-saving');
   }
-  // d is the server's post-save snapshot ({ok, provider, model, …}) — fold it
-  // back into the local view rather than trusting what was clicked.
-  const pid = d.provider || body.provider;
-  cfg.provider = pid;
-  for (const r of providerState) r.active = r.id === pid;
-  if (d.model) {
-    cfg.model = d.model;
-    const row = providerState.find(r => r.id === pid);
-    if (row) row.model = d.model;
-  }
-  saveConfig();
-  if (d.model) applyModelContext(d.model);   // the LVL meter prices the new model
-  updateQuickSwitch();
-  // The menu may re-open immediately — resync from the server so it draws the
-  // truth, and let the signature guard decide whether to repaint.
-  fetchProviders().then(() => { if (activeBackend === 'direct') updateQuickSwitch(); });
-  return d;
 }
 
 async function quickSwitchPickProvider(pid) {
+  if (qsSaving) return;   // an in-flight save owns the menu — row-hopping no-ops
   const entry = providersCatalog.find(p => p.id === pid);
   if (!entry) return;
   const row = providerState.find(r => r.id === pid) || {};
@@ -1640,6 +1652,7 @@ async function quickSwitchPickProvider(pid) {
 }
 
 async function quickSwitchPickModel(pid, model) {
+  if (qsSaving) return;   // an in-flight save owns the menu — row-hopping no-ops
   const row = providerState.find(r => r.id === pid) || {};
   const previous = (row.model || cfg.model || '').trim();
   if (model === previous) { quickSwitchClose(); return; }
