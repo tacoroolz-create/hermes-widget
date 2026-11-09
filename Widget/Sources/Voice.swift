@@ -251,12 +251,32 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         "voice.id.\(character ?? Character.saved)"
     }
 
-    private static func storedVoice(_ character: String? = nil) -> String {
+    static func storedVoice(_ character: String? = nil) -> String {
         let name = character ?? Character.saved
         return resolveVoice(
             perCharacter: UserDefaults.standard.string(forKey: voiceKey(name)),
             legacy: UserDefaults.standard.string(forKey: "voice.id"),
             characterDefault: Character.all.first { $0.name == name }?.voice ?? "")
+    }
+
+    /// Everything she can speak with, in pick-list form: id nil marks a
+    /// section separator. The same three sources voiceMenu() draws from —
+    /// Apple voices, then an OpenAI-shaped speech server when one answers,
+    /// then Voicebox profiles — so a picker built from this and the menu
+    /// cannot list different choices. Used by the Character Settings window,
+    /// where the choice is stored per character.
+    static func pickable() -> [(id: String?, label: String)] {
+        var list: [(id: String?, label: String)] = [(id: "", label: "System Default")]
+        list += voices.map { (id: Optional($0.identifier), label: $0.name) }
+        if !SpeechService.voices.isEmpty {
+            list.append((id: nil, label: "Speech Server"))
+            list += SpeechService.voices.map { (id: Optional(kokoroPrefix + $0.id), label: $0.label) }
+        }
+        if !Voicebox.profiles.isEmpty {
+            list.append((id: nil, label: "Voicebox"))
+            list += Voicebox.profiles.map { (id: Optional(voiceboxPrefix + $0.id), label: $0.name) }
+        }
+        return list
     }
 
     /// The three rungs of the fallback, kept separate from where the values come

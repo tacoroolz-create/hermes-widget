@@ -911,7 +911,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             schedule(when, action: .say(what))
             endDuck()
         case .setBriefing(let when):
-            schedule(when, action: .ask(Self.briefingPrompt))
+            schedule(when, action: .ask(Scheduler.briefingPrompt))
             endDuck()
         case .cancelAlarms:
             // A ringing alarm is what "stop" means while it is ringing; the
@@ -999,13 +999,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// What a scheduled briefing asks. A prompt, not code, so it is one
-    /// string to edit rather than a feature to rewrite.
-    private static let briefingPrompt =
-        "Good morning. Give me a short spoken briefing: today's date, the weather "
-        + "where I am, and anything on my mind from our recent conversations. "
-        + "Keep it under a hundred words."
-
+    /// What a scheduled briefing asks — lives on Scheduler, whose window adds
+    /// the same preset by the same words.
     /// Parse a spoken time phrase and add the entry, or say it wasn't
     /// understood — a silent failure here means an alarm that never rings.
     private func schedule(_ when: String, action: Scheduler.Action) {

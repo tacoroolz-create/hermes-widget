@@ -24,6 +24,41 @@ enum Character {
         /// False for the four that ship — they live in the bundle and cannot be
         /// deleted from the menu.
         let removable: Bool
+        /// The label the manifest shipped, before any user edit — the Character
+        /// Settings name field's placeholder, and what deleting a custom name
+        /// falls back to.
+        let defaultLabel: String
+        /// Per-character overrides: the manifest's optional `settings` block
+        /// (label, backend, model, prompt) laid UNDER the CharacterSettings
+        /// overlay — the user's edits win when set. Empty means "whatever is
+        /// already answering keeps answering".
+        let backend: String, model: String, prompt: String
+        /// This entry as the Character Settings window's form sees it: the
+        /// effective values in the overlay's shape, with the label blanked when
+        /// it is just the default. Compared against the form on save, so an
+        /// untouched field never writes the overlay file.
+        var fields: CharacterSettings.Fields {
+            var f = CharacterSettings.Fields()
+            f.label = label == defaultLabel ? "" : label
+            f.backend = backend
+            f.model = model
+            f.prompt = prompt
+            return f
+        }
+    }
+
+    /// Resolve manifest `settings` + the CharacterSettings overlay into the
+    /// effective tuple. The overlay (a user edit made in the Character Settings
+    /// window) beats the manifest whenever it says anything at all.
+    private static func settings(_ name: String, manifest: [String: Any]?)
+        -> (label: String?, backend: String, model: String, prompt: String) {
+        let mLabel = manifest?["label"] as? String
+        let o = CharacterSettings.of(name)
+        func pick(_ key: String, _ overlay: String) -> String {
+            overlay.isEmpty ? (manifest?[key] as? String ?? "") : overlay
+        }
+        return (o.label.isEmpty ? mLabel : o.label,
+                pick("backend", o.backend), pick("model", o.model), pick("prompt", o.prompt))
     }
 
     /// Recomputed rather than a `let`, because adding a character has to show up
@@ -65,7 +100,8 @@ enum Character {
                              portrait: Bundle.main.url(forResource: "portrait",
                                                        withExtension: "png",
                                                        subdirectory: "web"),
-                             glow: nil, idle: nil, voice: "", removable: false)]
+                             glow: nil, idle: nil, voice: "", removable: false,
+                             defaultLabel: "Hermes", backend: "", model: "", prompt: "")]
         }
         // A user character whose folder name collides with a bundled one would
         // give the menu two identical rows and `current` a coin toss. The
@@ -96,8 +132,10 @@ enum Character {
         let web = Bundle.main.url(forResource: "web", withExtension: nil)
         return dict.map { key, value in
             let dir = value["dir"] as? String ?? "body_sprites"
+            let s = settings(key, manifest: value["settings"] as? [String: Any])
+            let manifestLabel = value["label"] as? String ?? key
             return Entry(name: key,
-                         label: value["label"] as? String ?? key,
+                         label: s.label ?? manifestLabel,
                          artwork: web?.appendingPathComponent(dir),
                          webDir: dir,
                          portrait: (value["portrait"] as? String)
@@ -105,7 +143,9 @@ enum Character {
                          glow: Sprite.Glow(value["glow"] as? [String: Any]),
                          idle: Sprite.Idle(value["idle"] as? [String: Any]),
                          voice: value["voice"] as? String ?? "",
-                         removable: false)
+                         removable: false,
+                         defaultLabel: manifestLabel,
+                         backend: s.backend, model: s.model, prompt: s.prompt)
         }
     }
 
@@ -123,15 +163,19 @@ enum Character {
             // a menu entry that renders an empty sprite is worse than no entry.
             guard FileManager.default.fileExists(
                 atPath: dir.appendingPathComponent("idle_strip.png").path) else { return nil }
+            let s = settings(name, manifest: json["settings"] as? [String: Any])
+            let manifestLabel = json["label"] as? String ?? name.capitalized
             return Entry(name: name,
-                         label: json["label"] as? String ?? name.capitalized,
+                         label: s.label ?? manifestLabel,
                          artwork: dir,
                          webDir: "user-characters/\(name)",
                          portrait: dir.appendingPathComponent("portrait.png"),
                          glow: Sprite.Glow(json["glow"] as? [String: Any]),
                          idle: Sprite.Idle(json["idle"] as? [String: Any]),
                          voice: json["voice"] as? String ?? "",
-                         removable: true)
+                         removable: true,
+                         defaultLabel: manifestLabel,
+                         backend: s.backend, model: s.model, prompt: s.prompt)
         }
     }
 }

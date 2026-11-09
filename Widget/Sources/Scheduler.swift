@@ -71,25 +71,45 @@ final class Scheduler {
         save()
     }
 
-    /// Spoken summary of what's set: "7:00 AM alarm, and a daily briefing at 8:00 AM."
-    func summary() -> String {
-        guard !entries.isEmpty else { return "Nothing is scheduled." }
+    /// Drop one entry. The window has an id to name; the voice does not, which
+    /// is why "cancel the alarm" is still all-or-nothing.
+    func remove(id: String) {
+        entries.removeAll { $0.id == id }
+        save()
+    }
+
+    /// What a scheduled briefing asks. A prompt, not code, so it is one
+    /// string to edit rather than a feature to rewrite. Also the preset the
+    /// Schedule window's "briefing" kind adds — one definition, two front doors.
+    static let briefingPrompt =
+        "Good morning. Give me a short spoken briefing: today's date, the weather "
+        + "where I am, and anything on my mind from our recent conversations. "
+        + "Keep it under a hundred words."
+
+    /// One entry as one phrase — "a daily briefing at 8:00 AM", "an alarm at
+    /// 7:00 AM tomorrow". summary() speaks it joined, the Schedule window draws
+    /// it one per row: same words in both places, so what she says and what the
+    /// window shows cannot disagree.
+    static func describe(_ entry: Entry) -> String {
         let f = DateFormatter()
         f.dateStyle = .none
         f.timeStyle = .short
-        let parts = entries.map { e -> String in
-            let when = Calendar.current.isDateInToday(e.fire)
-                ? f.string(from: e.fire)
-                : "\(f.string(from: e.fire)) \(Calendar.current.isDateInTomorrow(e.fire) ? "tomorrow" : DateFormatter.localizedString(from: e.fire, dateStyle: .medium, timeStyle: .none))"
-            let what: String
-            switch e.action {
-            case .alarm: what = "alarm"
-            case .say(let t): what = "reminder to \(t)"
-            case .ask: what = "briefing"
-            }
-            return "\(e.repeats == .daily ? "a daily " : "")\(what) at \(when)"
+        let when = Calendar.current.isDateInToday(entry.fire)
+            ? f.string(from: entry.fire)
+            : "\(f.string(from: entry.fire)) \(Calendar.current.isDateInTomorrow(entry.fire) ? "tomorrow" : DateFormatter.localizedString(from: entry.fire, dateStyle: .medium, timeStyle: .none))"
+        let what: String
+        switch entry.action {
+        case .alarm: what = "alarm"
+        case .say(let t): what = "reminder to \(t)"
+        case .ask: what = "briefing"
         }
-        return "You have " + parts.joined(separator: ", and ") + "."
+        return "\(entry.repeats == .daily ? "a daily " : "")\(what) at \(when)"
+    }
+
+    /// Spoken summary of what's set: "7:00 AM alarm, and a daily briefing at 8:00 AM."
+    func summary() -> String {
+        guard !entries.isEmpty else { return "Nothing is scheduled." }
+        return "You have " + entries.map(Self.describe).joined(separator: ", and ") + "."
     }
 
     // MARK: - Firing
