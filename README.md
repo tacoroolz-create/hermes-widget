@@ -89,9 +89,12 @@ and proxies `/v1/*` to Hermes on the same origin, injecting the key server-side.
 
 ## Configuration
 
-Everything is set through the **CFG** button in the header. Settings are stored
-in browser `localStorage` under `hermes-cfg` — they are per-browser, not shared,
-and never written back to disk.
+Everything is set through the **CFG** button in the header. On the `direct`
+backend the panel opens with the PROVIDER cards and a VOICE section — see
+[Providers](#providers); the fields in this table sit inside the
+**ADVANCED — endpoint, context, prompt, limits** fold, unchanged. Settings are
+stored in browser `localStorage` under `hermes-cfg` — they are per-browser, not
+shared, and never written back to disk.
 
 | Field | Meaning | Leave blank / default |
 |---|---|---|
@@ -121,6 +124,53 @@ A scheme-less endpoint like `127.0.0.1:8642/v1` would otherwise be treated as a
 relative path and 404. It is rewritten to `http://127.0.0.1:8642/v1` on save.
 Note that pointing the endpoint straight at Hermes bypasses the proxy, so the
 browser needs CORS headers from that server and a key in the API KEY field.
+
+---
+
+## Providers
+
+Six provider cards top the panel on the **direct** backend (bring-your-own-key,
+no Hermes): OpenRouter, Ollama Cloud, xAI (Grok), Ollama (on this Mac),
+OpenAI-compatible (custom) and Anthropic (Claude). Each card keeps its own key,
+base URL and model — switching providers never destroys another provider's
+settings.
+
+- **Keys typed into the web panel are stored server-side** in
+  `.data/keys.json` (mode 0600, and static serving refuses everything
+  dot-prefixed) and are never returned to the page — the card shows
+  `HAS KEY` / `NO KEY`, never the key. The desktop widget's keys live in the
+  macOS Keychain instead: it marks its POST with `X-Vera-Keychain: 1` and those
+  keys stay in the proxy's memory, never on disk.
+- **TEST on a card** probes the provider with the key typed in the field (or
+  the stored one) *without saving anything* — not to memory, not to disk. The
+  provider's own verdict comes back: its 401 wording on a bad key, 502 when it
+  can't be reached, 504 when it never answered.
+- **The MODEL dropdown is per provider**, fetched live from
+  `GET /api/direct/models?provider=…`; the field stays typeable for providers
+  that won't enumerate models.
+
+The header gains a **quick switcher** between **CLR** and **CFG** labeled
+`LABEL · model` (e.g. `OpenRouter · deepseek/deepseek-chat-v3.1`) — open it and
+one click flips the provider, or the model inside it, with zero typing. It only
+exists on the direct backend; hermes and claude keep `/model` and `/backend`.
+
+The **VOICE** section below the cards picks the speech engine — System voices
+(free), or a Kokoro / Voicebox server from `.data/endpoints.json` — then the
+voice itself, and **PREVIEW** speaks a line through it via
+`POST /v1/audio/speech`.
+
+### `.data/` — what the web panel persists
+
+Created beside `serve.py`; the static server refuses to hand any of it out.
+
+| File | Holds |
+|---|---|
+| `keys.json` | Keys typed into the web panel, `{provider id: key}`, mode 0600. Web-panel keys only — the widget's Keychain keys never pass through it |
+| `direct-state.json` | The non-secret half: the active provider plus each provider's base URL and model. No keys anywhere in it, but it takes the same 0600 — it sits right next to them |
+| `endpoints.json` | Speech servers, `{"engines": {"kokoro": "http://…"}}`. **Re-read on every voice/speech call — hand edits go live without a restart** |
+
+Saves take effect without restarting `serve.py`; these files are what bring
+them back after one.
 
 ---
 
@@ -184,6 +234,10 @@ Stable hooks, so you don't have to scrape the DOM by position:
 - `GET /api/models` → `{models, profile}`
 - `GET /api/profile` → `{profile, available, upstream, pinned, upstreamOk, detail}`; `POST` the same path with `{"profile": name}` to switch
 - `GET /api/context-length?model=<id>` → `{model, contextLength, source}` — `source` is `provider`, `claude`, `cache`, or `default`
+- `GET /api/providers` → `{providers, state}` — the provider catalog merged with live per-provider rows (`base`, `model`, `hasKey`, `active`). The provider cards are drawn from this; key material never appears in either half
+- `POST /api/direct` with `{"provider", "base"?, "key"?, "model"?}` → files the change under that provider's slot, moves the active pointer to it, and answers the snapshot — never the key. Sent with an `X-Vera-Keychain: 1` header, the key is kept in the proxy's memory only (the widget's Keychain path); without it, the key is persisted to `.data/keys.json`
+- `GET /api/direct/models?provider=<id>` → `{models, provider}` — that provider's own model list from its own slot's base and key. The provider's error comes back 502/504 with its own message, an id nobody knows is 404, and the read never mints a slot
+- `GET /api/voices` → `{voices, system: "client"}` — every engine in `.data/endpoints.json` probed for its voice list, plus the client/system sentinel that answers even with no endpoints file
 - `POST /api/direct/probe` with `{"provider": id, "key"?}` → try-before-save: checks the provider's `/models` with the typed key or the stored one, **saves nothing** (not memory, not disk). `200 {"ok": true, "models": n}`; failures keep their meaning — `401 {"ok": false, "error": …}` for a bad key (the provider's own words), `502` unreachable, `504` timeout, `404` unknown provider. Keys are never echoed back.
 - `POST /v1/audio/speech` with `{"input", "voice"?, "engine"}` → proxied to the speech server named for `engine` (`kokoro` / `voicebox`) in `.data/endpoints.json`; the audio bytes come back under the server's own content-type, and the server's own errors pass through with status intact (body capped at 64 KiB). With no `endpoints.json` — or no entry for that engine — the answer is always JSON, never an HTML error page: `503 {"error": "no speech server configured for engine '<name>' — set one in .data/endpoints.json"}`
 - `POST /v1/chat/completions` → proxied to Hermes, OpenAI-compatible, SSE streaming
