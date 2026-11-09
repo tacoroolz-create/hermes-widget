@@ -188,3 +188,51 @@ assert(pongAnim.duration == 100)
 assert(cellIndex(Sprite.restRect) == 0)
 assert(abs(pongAnim.keyTimes![1].doubleValue - 0.884) < 0.001)
 print("ok — ping-pong idle")
+
+// The provider catalog serve.py answers on /api/providers must decode into
+// the same Kind the builtin list is made of — the widget lists it verbatim
+// once a copy is cached. Three entries is enough to prove the shape.
+let catalogJSON = """
+{"providers": [
+  {"id": "openrouter", "label": "OpenRouter", "kind": "openai",
+   "base": "https://openrouter.ai/api/v1", "needsKey": true,
+   "keyURL": "https://openrouter.ai/keys", "modelsPath": "/models",
+   "defaultModel": "deepseek/deepseek-chat-v3.1", "contextDefault": 131072},
+  {"id": "xai", "label": "xAI (Grok)", "kind": "openai",
+   "base": "https://api.x.ai/v1", "needsKey": true,
+   "keyURL": "https://console.x.ai/", "modelsPath": "/models",
+   "defaultModel": "grok-4-fast", "contextDefault": 131072},
+  {"id": "ollama", "label": "Ollama (on this Mac)", "kind": "ollama",
+   "base": "http://127.0.0.1:11434/v1", "needsKey": false,
+   "keyURL": "", "modelsPath": "/models", "defaultModel": "", "contextDefault": 131072}
+], "state": []}
+"""
+let catalogPage = try! JSONSerialization.jsonObject(with: Data(catalogJSON.utf8)) as! [String: Any]
+let catalogBlob = try! JSONSerialization.data(withJSONObject: catalogPage["providers"]!)
+let catalog = try! JSONDecoder().decode([DirectProvider.Kind].self, from: catalogBlob)
+assert(catalog.count == 3)
+assert(catalog[0].id == "openrouter" && catalog[0].label == "OpenRouter")
+// `base` on the wire is `placeholder` here — the one renamed key.
+assert(catalog[0].placeholder == "https://openrouter.ai/api/v1")
+assert(catalog[0].needsKey && !catalog[2].needsKey)
+assert(catalog[1].keyURL == "https://console.x.ai/")
+
+// No blob cached, or a blob that does not decode: `kinds` is the builtin
+// list either way — first launch and garbage are the same path.
+UserDefaults.standard.removeObject(forKey: "direct.catalogCache")
+assert(DirectProvider.cachedCatalog == nil)
+assert(DirectProvider.kinds.map(\.id)
+       == ["ollama", "openrouter", "ollama-cloud", "xai", "anthropic", "openai"])
+UserDefaults.standard.set(Data("not json at all".utf8), forKey: "direct.catalogCache")
+assert(DirectProvider.cachedCatalog == nil)
+assert(DirectProvider.kinds.map(\.id) == DirectProvider.builtinKinds.map(\.id))
+// A good blob is the one thing that beats the builtin list.
+UserDefaults.standard.set(catalogBlob, forKey: "direct.catalogCache")
+assert(DirectProvider.kinds.map(\.id) == ["openrouter", "xai", "ollama"])
+UserDefaults.standard.removeObject(forKey: "direct.catalogCache")
+assert(DirectProvider.kinds.map(\.id).first == "ollama")
+
+// An id nobody knows lands on the generic entry, wherever it sits now —
+// position is no longer how it is found.
+assert(DirectProvider.kind("no-such-thing").id == "openai")
+print("ok — provider catalog decode")

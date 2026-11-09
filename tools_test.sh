@@ -51,6 +51,10 @@ run "swift units" "swiftc -o build/voice_test \
 	Widget/Sources/LocalServer.swift \
 	Widget/Sources/Support.swift \
 	Widget/Sources/CharacterPipeline.swift \
+	Widget/Sources/Keychain.swift \
+	Widget/Sources/Settings.swift \
+	Widget/Sources/ProxyProcess.swift \
+	Widget/Sources/DirectProvider.swift \
 	Widget/Tests/main.swift && build/voice_test"
 
 # Spoken-command matching, and the parsers behind the keyless lookups: the

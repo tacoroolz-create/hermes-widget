@@ -8,16 +8,35 @@ import Foundation
 /// The key is the exception: it lives in the Keychain and is written *through*
 /// to serve.py, never read back from it.
 enum DirectProvider {
-    struct Kind {
+    struct Kind: Codable {
         let id: String, label: String, placeholder: String, needsKey: Bool
         /// Where to go to get one. Shown as a link in the setup pane, because
         /// "paste your API key" is not useful if you do not have one yet.
         let keyURL: String
+
+        /// The server catalog names the address field `base`; here the same
+        /// string is the address field's placeholder, so it kept that name.
+        enum CodingKeys: String, CodingKey {
+            case id, label, needsKey, keyURL
+            case placeholder = "base"
+        }
     }
 
-    static let kinds: [Kind] = [
+    /// The compile-time catalog — the same list serve.py's /api/providers
+    /// answers with, minus the wire details. It stands in until the first
+    /// `syncCatalog` lands, and again any time the proxy cannot be asked.
+    static let builtinKinds: [Kind] = [
         Kind(id: "ollama", label: "Ollama (on this Mac)",
              placeholder: "http://127.0.0.1:11434/v1", needsKey: false, keyURL: ""),
+        Kind(id: "openrouter", label: "OpenRouter",
+             placeholder: "https://openrouter.ai/api/v1", needsKey: true,
+             keyURL: "https://openrouter.ai/keys"),
+        Kind(id: "ollama-cloud", label: "Ollama Cloud",
+             placeholder: "https://ollama.com/v1", needsKey: true,
+             keyURL: "https://ollama.com/settings/keys"),
+        Kind(id: "xai", label: "xAI (Grok)",
+             placeholder: "https://api.x.ai/v1", needsKey: true,
+             keyURL: "https://console.x.ai/"),
         Kind(id: "anthropic", label: "Anthropic (Claude)",
              placeholder: "https://api.anthropic.com", needsKey: true,
              keyURL: "https://console.anthropic.com/settings/keys"),
@@ -26,7 +45,48 @@ enum DirectProvider {
              keyURL: "https://platform.openai.com/api-keys"),
     ]
 
-    static func kind(_ id: String) -> Kind { kinds.first { $0.id == id } ?? kinds[2] }
+    /// Which providers the setup pane offers. The cached copy of serve.py's
+    /// catalog wins once one has been fetched; the builtin list covers first
+    /// launch and every failure — there is no state in which this is empty.
+    static var kinds: [Kind] { cachedCatalog ?? builtinKinds }
+
+    /// The last catalog serve.py answered with, kept in UserDefaults as the
+    /// JSON blob `kinds` decodes. A never-written or damaged blob is nil —
+    /// the builtin list, then, not an error.
+    static var cachedCatalog: [Kind]? {
+        guard let blob = UserDefaults.standard.data(forKey: "direct.catalogCache")
+        else { return nil }
+        return try? JSONDecoder().decode([Kind].self, from: blob)
+    }
+
+    /// Refresh the cached catalog from the proxy. Without one, the dev
+    /// server's home port — `python3 serve.py` binds 8766. Failures are
+    /// quiet by design: the cache keeps whatever it had, and `kinds` falls
+    /// back to the builtin list.
+    static func syncCatalog(proxy: ProxyProcess? = nil) {
+        guard let url = URL(string: "http://127.0.0.1:\(proxy?.port ?? 8766)/api/providers")
+        else { return }
+        let req = URLRequest(url: url, timeoutInterval: 3)
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data,
+                  let page = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let providers = page["providers"],
+                  // Cached as the very blob `kinds` decodes, and only after a
+                  // decode of it has already succeeded once — here, now.
+                  let blob = try? JSONSerialization.data(withJSONObject: providers),
+                  let decoded = try? JSONDecoder().decode([Kind].self, from: blob),
+                  !decoded.isEmpty
+            else { return }
+            UserDefaults.standard.set(blob, forKey: "direct.catalogCache")
+        }.resume()
+    }
+
+    static func kind(_ id: String) -> Kind {
+        // The generic entry answers for an id we do not know. It used to be
+        // found by position; the hosted providers pushed it off its slot, so
+        // it is found by id now.
+        kinds.first { $0.id == id } ?? kinds.first { $0.id == "openai" } ?? builtinKinds[0]
+    }
 
     static var savedKind: String {
         get { UserDefaults.standard.string(forKey: "direct.kind") ?? "openai" }
@@ -91,6 +151,9 @@ enum DirectProvider {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // The key came out of this Mac's Keychain; the header tells serve.py
+        // so, and such keys live in the proxy's memory only, never its files.
+        req.setValue("1", forHTTPHeaderField: "X-Vera-Keychain")
         var body: [String: String] = [
             "kind": savedKind,
             "base": savedBase,
