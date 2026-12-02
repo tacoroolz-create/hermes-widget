@@ -126,6 +126,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// Chunks of the current reply still to be spoken, in order. Non-empty only
     /// between the pieces of one reply — a new reply replaces the whole list.
     private var remaining: [String] = []
+    /// The utterance currently handed to the synthesiser. Cleared before a
+    /// replacement `stopSpeaking`, so a late `didCancel` for the old one
+    /// cannot resume music or reopen the microphone over the new reply.
+    /// The flag above only covers the next runloop turn.
+    private var liveUtterance: AVSpeechUtterance?
+    /// The wav `play(_:)` is reading. Unique per reply so a second reply
+    /// cannot overwrite the file the first player is still streaming.
+    private var playbackFile: URL?
 
     override init() {
         super.init()
@@ -449,6 +457,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         followUpGen += 1
         conversationIdleTimer?.invalidate()
         pendingExpression = expression
+        liveUtterance = nil
         replacingUtterance = true
         synth.stopSpeaking(at: .immediate)
         // didCancel may land later in this runloop turn; clear on the next one.
@@ -502,6 +511,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     private func speakWithApple(_ clean: String) {
         let utterance = AVSpeechUtterance(string: clean)
         utterance.voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier)
+        liveUtterance = utterance
         guard !outputUID.isEmpty else {
             synth.speak(utterance)   // the system default, chosen on purpose
             return
@@ -593,14 +603,16 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     private func play(_ audio: Data) {
         fireExpression()   // server voice: audio is here, so the mood can land
         let file = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("hermes-voice.wav")
+            .appendingPathComponent("hermes-voice-\(UUID().uuidString).wav")
         guard (try? audio.write(to: file, options: .atomic)) != nil,
               let sound = try? AVAudioFile(forReading: file)
         else {
+            try? FileManager.default.removeItem(at: file)
             NSLog("voice: voicebox returned something that is not playable audio")
             return doneSpeaking()
         }
         stopOutput()
+        playbackFile = file
         speaking = true
 
         let player = AVAudioPlayerNode()
@@ -695,6 +707,10 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             player.stop()
             output.detach(player)
             self.player = nil
+        }
+        if let playbackFile {
+            try? FileManager.default.removeItem(at: playbackFile)
+            self.playbackFile = nil
         }
     }
 
@@ -1361,25 +1377,37 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
                     self.onTranscript?("", nil)
                     return
                 }
-                let command: String?
+                let raw: String?
                 if self.followUpArmed && !self.speaking {
                     let uttered = Self.followUp(in: text, wake: self.wakeWord)
-                    command = uttered.isEmpty ? nil : uttered
+                    raw = uttered.isEmpty ? nil : uttered
                 } else {
-                    command = Self.command(in: text, wake: self.wakeWord)
+                    raw = Self.command(in: text, wake: self.wakeWord)
                 }
-                guard let command else {
+                guard var command = raw else {
                     self.onTranscript?(text, nil)
                     if self.followUpArmed { self.startConversationIdle() }
                     return
                 }
-                self.onTranscript?(text, command)
+                // The on-device path strips "over" / "go ahead" and drops a
+                // bare wake word. This path hands the service one whole
+                // utterance, so it has to do both or a wake with nothing
+                // after it is sent to the model and the music stays ducked.
+                command = Self.stripEndPhrase(command)
+                let spoken = command.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.onTranscript?(text, spoken)
                 self.followUpArmed = false
                 self.conversationIdleTimer?.invalidate()
+                if self.earcons { Self.wakeSound?.play() }
                 self.onWake?()
-                self.onCommand?(command)
-                if self.conversationOpen && !self.expectingSpeech && !self.speaking {
-                    self.armFollowUpSoon()
+                if spoken.isEmpty {
+                    self.onDoneSpeaking?()
+                } else {
+                    if self.earcons { Self.endSound?.play() }
+                    self.onCommand?(spoken)
+                    if self.conversationOpen && !self.expectingSpeech && !self.speaking {
+                        self.armFollowUpSoon()
+                    }
                 }
             }
         }
@@ -1405,16 +1433,29 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         guard let format = CMSampleBufferGetFormatDescription(sample),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
         else { return 0 }
-        var block: CMBlockBuffer?
-        var list = AudioBufferList()
+        // A non-interleaved stereo buffer is larger than one AudioBufferList.
+        // Asking for the one-buffer size fails, the level stays 0, and the
+        // speech-service gate then treats the microphone as silence.
+        let flags = kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment
+        var needed = 0
         guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sample, bufferListSizeNeededOut: nil, bufferListOut: &list,
-            bufferListSize: MemoryLayout<AudioBufferList>.size,
-            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            blockBufferOut: &block) == noErr,
-            let data = list.mBuffers.mData else { return 0 }
-        let bytes = Int(list.mBuffers.mDataByteSize)
+            sample, bufferListSizeNeededOut: &needed, bufferListOut: nil,
+            bufferListSize: 0, blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: flags, blockBufferOut: nil) == noErr, needed > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: needed, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        var block: CMBlockBuffer?
+        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sample, bufferListSizeNeededOut: nil,
+            bufferListOut: raw.assumingMemoryBound(to: AudioBufferList.self),
+            bufferListSize: needed, blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil, flags: flags, blockBufferOut: &block) == noErr
+        else { return 0 }
+        let buffers = UnsafeMutableAudioBufferListPointer(
+            raw.assumingMemoryBound(to: AudioBufferList.self))
+        guard let first = buffers.first, let data = first.mData else { return 0 }
+        let bytes = Int(first.mDataByteSize)
         var sum = 0.0
         var count = 0
         if asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0 {
@@ -1458,11 +1499,15 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        if player == nil { doneSpeaking() }
+        guard player == nil, u === liveUtterance else { return }
+        liveUtterance = nil
+        doneSpeaking()
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) {
-        if player == nil, !replacingUtterance { doneSpeaking() }
+        guard player == nil, u === liveUtterance, !replacingUtterance else { return }
+        liveUtterance = nil
+        doneSpeaking()
     }
 
     private func doneSpeaking() {

@@ -72,10 +72,16 @@
 	</array>
 
 	<!-- The chat is served by serve.py over plain HTTP on the loopback
-	     interface. Nothing else is exempted. -->
+	     interface. Radio stations are the other exception: the directory
+	     hands back arbitrary hosts, most of them plain HTTP, including the
+	     playlist the player has to fetch before it can connect. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsArbitraryLoadsForMedia</key>
 		<true/>
 	</dict>
 </dict>

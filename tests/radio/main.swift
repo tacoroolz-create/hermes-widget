@@ -1,7 +1,8 @@
 // Self-check for radio station name normalization and ranking.
 //
 //   swiftc -o /tmp/test_radio tests/radio/main.swift \
-//       Widget/Sources/RadioController.swift && /tmp/test_radio
+//       Widget/Sources/RadioController.swift Widget/Sources/SpeechMatch.swift \
+//       Widget/Sources/StreamList.swift && /tmp/test_radio
 //
 // Pure functions only: no network, no AVPlayer. Same asserts-and-a-main shape
 // as tests/schedule next door.

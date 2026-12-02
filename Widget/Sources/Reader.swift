@@ -190,17 +190,14 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
     /// Speak the current paragraph, then advance. The delegate callback
     /// `didFinish` chains the next one.
     private func speakParagraph() {
-        guard reading, !paused, index < paragraphs.count else { return }
+        while reading, !paused, index < paragraphs.count {
         let clean = Voice.plain(paragraphs[index])
-        guard !clean.isEmpty else {
-            // Skip empty paragraphs (e.g. trailing whitespace) and move on.
-            // A while-style loop isn't possible here (we're in a function that
-            // the delegate re-enters), so recursion is fine — empty paragraphs
-            // from Voice.plain() are rare and shallow.
+        if clean.isEmpty {
+            // A paragraph that is only emoji becomes empty in Voice.plain.
+            // Recursing here overflowed the stack on a file of them.
             index += 1
             saveBookmark()
-            speakParagraph()
-            return
+            continue
         }
         // Split long paragraphs at sentence boundaries so nothing is lost.
         // AVSpeechSynthesizer caps utterances at ~1200 chars; without this,
@@ -214,6 +211,8 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
             // is done — not just one of its sentence-chunks.
             if i == pieces.count - 1 { lastUtterance = u }
             synth.speak(u)
+        }
+        return
         }
     }
 
@@ -272,7 +271,8 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
             .replacingOccurrences(of: " ", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: nil) else { return nil }
+            at: folder, includingPropertiesForKeys: nil)
+            .filter({ !$0.lastPathComponent.hasPrefix(".") }) else { return nil }
 
         // 1. Exact match (case-insensitive, spaces ↔ underscores).
         for entry in entries {
@@ -302,6 +302,16 @@ final class Reader: NSObject, AVSpeechSynthesizerDelegate {
                     return (entry, entry.lastPathComponent)
                 }
             }
+        }
+
+        // Last: a misheard name ("widgit notes" for widget_notes.txt). The
+        // steps above stay exact so a real substring still wins.
+        let scored = entries.map { entry -> (URL, Double) in
+            let stem = entry.deletingPathExtension().lastPathComponent
+            return (entry, SpeechMatch.nameScore(name, stem))
+        }
+        if let best = scored.max(by: { $0.1 < $1.1 }), best.1 >= 0.84 {
+            return (best.0, best.0.lastPathComponent)
         }
         return nil
     }
