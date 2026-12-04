@@ -374,15 +374,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.voice.speak("Playing \(station.name).", force: true)
         }
         radio.onGaveUp = { [weak self] tries, hadStarted in
-            let line: String
-            if hadStarted {
-                line = "That station dropped, and I don't have another one to try."
-            } else if tries <= 1 {
-                line = "That station isn't responding."
-            } else {
-                line = "I tried \(tries) stations and none of them are responding."
-            }
-            self?.voice.speak(line, force: true)
+            self?.voice.speak(RadioController.gaveUpLine(tries: tries, hadStarted: hadStarted),
+                              force: true)
         }
 
         // Every route into an episode — "play X podcast", "next episode",
@@ -1284,36 +1277,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             spotify.play(query, deviceID: deviceID) { [weak self] result in
                 guard let self, self.stillWanted(mark) else { return }
                 switch result {
-                case .success(let hit):
-                    if SpotifyController.Output.saved == .vera {
-                        self.spotifyPlayer?.notePlaybackStarted(track: hit.name)
-                    }
-                    let suffix = SpotifyController.Output.saved == .vera ? "in Vera" : "on Spotify"
-                    self.voice.speak(hit.isPlaylist ? "Playing \(hit.name) \(suffix)."
-                                                    : "Playing \(hit.name) \(suffix).",
-                                     force: true)
-                case .failure(.notConfigured):
-                    self.voice.speak("Spotify isn't set up yet. Use Spotify Login "
-                                     + "from the menu bar, under Agent.", force: true)
-                case .failure(.notAuthorized):
-                    self.voice.speak("Spotify needs you to log in first. "
-                                     + "Use Spotify Login from the menu bar.", force: true)
-                case .failure(.playerNotReady):
-                    self.voice.speak("Vera's Spotify player isn't ready. Choose Vera under "
-                                     + "Spotify Output, connect and enable audio, then try again.",
-                                     force: true)
-                case .failure(.noActiveDevice):
-                    self.voice.speak("Spotify isn't running. Open it on your phone "
-                                     + "or computer, start any track, then try again.",
-                                     force: true)
-                case .failure(.noMatch):
-                    self.voice.speak("I couldn't find \(query) on Spotify.", force: true)
-                case .failure(.network):
-                    self.voice.speak("Spotify didn't answer. Check the connection.",
-                                     force: true)
-                case .failure(.premiumRequired):
-                    self.voice.speak("Spotify playback needs a Premium account.",
-                                     force: true)
+                case .started(let hit):
+                    self.announceSpotify(hit)
+                case .suggest(let name, let track, let context, let playlist):
+                    let prompt = playlist ? "Did you mean the playlist \(name)?"
+                                          : "Did you mean \(name)?"
+                    self.ask(prompt, .spotify(name: name, track: track,
+                                             context: context, playlist: playlist))
+                case .failed(let failure):
+                    self.speakSpotifyFailure(failure, query: query)
                 }
             }
         // --- Web radio ---
@@ -1329,10 +1301,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             // Favorite match: play it with the rest of the favorites behind it,
-            // so "next station" has somewhere to go from here too.
-            if let fav = radio.favoriteNamed(genre) {
+            // so "next station" has somewhere to go from here too. His
+            // substring hit plays; a sound-alike asks first.
+            if let hit = radio.bestFavorite(genre) {
                 let favs = favoriteStations
-                playStations(favs, at: favs.firstIndex { $0.url == fav.url } ?? 0)
+                let at = favs.firstIndex { $0.url == hit.station.url } ?? 0
+                if hit.score >= 0.86 {
+                    playStations(favs, at: at)
+                } else {
+                    ask("Did you mean \(hit.station.name)?", .command(.playRadio(hit.station.name)))
+                }
                 return
             }
             // Otherwise search radio-browser by tag, take the first result.
@@ -1348,6 +1326,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, self.stillWanted(mark) else { return }
                     guard !named.isEmpty else {
                         self.voice.speak("No stations found for \(genre).", force: true)
+                        return
+                    }
+                    if let offer = RadioController.confirmable(named, matching: genre) {
+                        self.ask("Did you mean \(offer.name)?", .command(.playRadio(offer.name)))
                         return
                     }
                     self.playStations(named, at: 0)
@@ -1601,11 +1583,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .command(let command):
             executeVoiceCommand(command)
         case .spotify(let name, let track, let context, let playlist):
-            let hit = spotify.playConfirmed(name: name, trackURI: track,
-                                            context: context, playlist: playlist)
-            voice.speak(hit.isPlaylist ? "Playing \(hit.name)."
-                                       : "Playing \(hit.name) on Spotify.",
+            let deviceID = SpotifyController.Output.saved == .vera ? spotifyPlayer?.deviceID : nil
+            spotify.playConfirmed(name: name, trackURI: track, context: context,
+                                  playlist: playlist, deviceID: deviceID) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .started(let hit):
+                    self.announceSpotify(hit)
+                case .suggest:
+                    break
+                case .failed(let failure):
+                    self.speakSpotifyFailure(failure, query: nil)
+                }
+            }
+        }
+    }
+
+    private func announceSpotify(_ hit: SpotifyController.Result) {
+        if SpotifyController.Output.saved == .vera {
+            spotifyPlayer?.notePlaybackStarted(track: hit.name)
+        }
+        let suffix = SpotifyController.Output.saved == .vera ? "in Vera" : "on Spotify"
+        voice.speak("Playing \(hit.name) \(suffix).", force: true)
+    }
+
+    private func speakSpotifyFailure(_ failure: SpotifyController.Failure, query: String?) {
+        switch failure {
+        case .notConfigured:
+            voice.speak("Spotify isn't set up yet. Use Spotify Login "
+                        + "from the menu bar, under Agent.", force: true)
+        case .notAuthorized:
+            voice.speak("Spotify needs you to log in first. "
+                        + "Use Spotify Login from the menu bar.", force: true)
+        case .playerNotReady:
+            voice.speak("Vera's Spotify player isn't ready. Choose Vera under "
+                        + "Spotify Output, connect and enable audio, then try again.",
                         force: true)
+        case .noActiveDevice:
+            voice.speak("Spotify isn't running. Open it on your phone "
+                        + "or computer, start any track, then try again.",
+                        force: true)
+        case .noMatch:
+            if let query {
+                voice.speak("I couldn't find \(query) on Spotify.", force: true)
+            } else {
+                voice.speak("I couldn't find that on Spotify.", force: true)
+            }
+        case .network:
+            voice.speak("Spotify didn't answer. Check the connection.", force: true)
+        case .premiumRequired:
+            voice.speak("Spotify playback needs a Premium account.", force: true)
         }
     }
 

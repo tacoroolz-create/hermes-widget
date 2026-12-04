@@ -2,7 +2,8 @@
 //
 //   swiftc -o /tmp/test_radio tests/radio/main.swift \
 //       Widget/Sources/RadioController.swift Widget/Sources/SpeechMatch.swift \
-//       Widget/Sources/StreamList.swift && /tmp/test_radio
+//       Widget/Sources/StreamList.swift Widget/Sources/Podcast.swift \
+//       Widget/Sources/Net.swift && /tmp/test_radio
 //
 // Pure functions only: no network, no AVPlayer. Same asserts-and-a-main shape
 // as tests/schedule next door.
@@ -43,6 +44,34 @@ assert(names(twoPartial) == ["Plaza One HLS", "Plaza One 128k MP3"], "\(names(tw
 assert(RadioController.ranked(results, matching: "nightwave").isEmpty)
 assert(RadioController.ranked(results, matching: "  ").isEmpty)
 
+// A misheard name joins the phonetic tier, behind real substring hits.
+let heard = RadioController.ranked(
+    [station("Kragujevac Plaza Radio"), station("Plaza One")], matching: "plasa one")
+assert(names(heard) == ["Plaza One"], "\(names(heard))")
+// Sure sound-alike plays; a weaker one is a question.
+assert(SpeechMatch.nameScore("plasa one", "Plaza One") >= 0.86)
+assert(RadioController.confirmable([station("Plaza One")], matching: "plasa one") == nil)
+let show = station("The Plaza One Show")
+let weakScore = SpeechMatch.nameScore("plaza won", show.name)
+assert(weakScore >= 0.72 && weakScore < 0.86, "weak score \(weakScore)")
+assert(RadioController.confirmable([show], matching: "plaza won")?.name == show.name)
+assert(RadioController.confirmable(results, matching: "plaza one") == nil)
+
+// Failover walks at most five, and a podcast stays in the slice so the
+// feed path can play it instead of probing the RSS URL as audio.
+let many = (1...8).map { station("S\($0)") }
+assert(names(RadioController.stationsToTry(many, from: 0)) == ["S1", "S2", "S3", "S4", "S5"])
+assert(names(RadioController.stationsToTry(many, from: 6)) == ["S7", "S8"])
+assert(RadioController.stationsToTry(many, from: 8).isEmpty)
+let podcast = RadioController.Station(name: "Sleep", url: URL(string: "https://example.com/feed")!,
+                                      tags: [], country: "", kind: .podcast)
+assert(RadioController.stationsToTry([podcast, station("Jazz")], from: 0).map(\.kind) == [.podcast, .station])
+assert(RadioController.gaveUpLine(tries: 1, hadStarted: false) == "That station isn't responding.")
+assert(RadioController.gaveUpLine(tries: 5, hadStarted: false)
+       == "I tried 5 stations and none of them are responding.")
+assert(RadioController.gaveUpLine(tries: 2, hadStarted: true)
+       == "That station dropped, and I don't have another one to try.")
+
 // --- favorites round trip: kinds persist, deletes stick, old files still read ---
 
 let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -72,6 +101,18 @@ assert(radio.favorites().count == 2)
 radio.removeFavorite(url: feed)
 assert(radio.favorites().map { $0.name } == ["Jazz24"], "\(radio.favorites().map { $0.name })")
 assert(radio.favoriteNamed("magic tavern") == nil)
+
+// His substring pass still plays. A sound-alike he would miss asks.
+assert(radio.bestFavorite("jazz")?.station.name == "Jazz24")
+assert((radio.bestFavorite("jazz")?.score ?? 0) >= 0.86)
+radio.addFavorite(name: "The Plaza One Show", url: URL(string: "http://plaza.example/one")!)
+let sureFav = radio.bestFavorite("plaza one")
+assert(sureFav?.station.name == "The Plaza One Show", "\(sureFav?.station.name ?? "")")
+assert((sureFav?.score ?? 0) >= 0.86)
+let fuzzyFav = radio.bestFavorite("plaza won")
+assert(fuzzyFav?.station.name == "The Plaza One Show")
+assert((fuzzyFav?.score ?? 1) < 0.86, "weak favorite should ask, score \(fuzzyFav?.score ?? -1)")
+assert(radio.bestFavorite("nightwave") == nil)
 
 // A file written before podcasts existed has no "kind" — those are stations,
 // not a parse failure that drops the entry.

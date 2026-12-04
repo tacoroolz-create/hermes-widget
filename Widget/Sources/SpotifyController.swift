@@ -248,34 +248,117 @@ final class SpotifyController: NSObject {
 
     // MARK: - Search and play
 
-    /// Find the best match for a spoken query and start it on the user's
-    /// active Spotify device. Completion runs on the main queue.
+    /// A search finished. `started` is already playing. `suggest` is a weak
+    /// match — the app asks before `playConfirmed` runs it.
+    enum PlayOutcome {
+        case started(Result)
+        case suggest(name: String, trackURI: String, context: String?, playlist: Bool)
+        case failed(Failure)
+    }
+
+    /// What `choose` picked out of one search response. Exact names play.
+    /// A sound-alike under 0.86 is a question, not a guess.
+    struct CatalogPick: Equatable {
+        enum Action: Equatable { case play, suggest }
+        var action: Action
+        var name: String
+        var playlist: Bool
+        var uri: String
+    }
+
+    /// His exact-name pass first, then `SpeechMatch` over the rows.
+    ///
+    /// A title that merely occurs inside the sentence ("blue" inside
+    /// "kind of blue") scores 0 and is not played. Saying "playlist" scores
+    /// the list against the query with that word removed, and a real match
+    /// there wins over a track.
+    static func choose(query: String,
+                       tracks: [(name: String, uri: String)],
+                       playlists: [(name: String, uri: String)]) -> CatalogPick? {
+        let asked = query.lowercased()
+        if let track = tracks.first(where: { $0.name.lowercased() == asked }) {
+            return CatalogPick(action: .play, name: track.name, playlist: false, uri: track.uri)
+        }
+        if let list = playlists.first(where: { $0.name.lowercased() == asked }) {
+            return CatalogPick(action: .play, name: list.name, playlist: true, uri: list.uri)
+        }
+
+        let wantsPlaylist = asked.contains("playlist")
+        let stripped = query.split(whereSeparator: { $0 == " " })
+            .filter { $0.lowercased() != "playlist" }
+            .joined(separator: " ")
+        let playlistQuery = wantsPlaylist && !stripped.isEmpty ? stripped : query
+
+        var bestScore = 0.0
+        var bestPick: CatalogPick?
+        func consider(name: String, uri: String, playlist: Bool, score: Double) {
+            guard score >= 0.72, score > bestScore else { return }
+            bestScore = score
+            let action: CatalogPick.Action = score >= 0.86 ? .play : .suggest
+            bestPick = CatalogPick(action: action, name: name, playlist: playlist, uri: uri)
+        }
+        for track in tracks {
+            consider(name: track.name, uri: track.uri, playlist: false,
+                     score: SpeechMatch.nameScore(query, track.name))
+        }
+        for list in playlists {
+            var score = SpeechMatch.nameScore(playlistQuery, list.name)
+            if wantsPlaylist, score >= 0.8 { score = max(score, 0.9) }
+            consider(name: list.name, uri: list.uri, playlist: true, score: score)
+        }
+        return bestPick
+    }
+
+    /// Find the best match for a spoken query and start it when the name
+    /// actually resembles the query. A weak resemblance is `suggest` —
+    /// "kind of blue" used to match any title that was a substring of it.
+    /// Completion runs on the main queue.
     func play(_ query: String, deviceID: String? = nil,
-              completion: @escaping (Swift.Result<Result, Failure>) -> Void) {
-        guard Self.isConfigured else { return completion(.failure(.notConfigured)) }
-        guard Self.isAuthorized else { return completion(.failure(.notAuthorized)) }
+              completion: @escaping (PlayOutcome) -> Void) {
+        guard Self.isConfigured else { return completion(.failed(.notConfigured)) }
+        guard Self.isAuthorized else { return completion(.failed(.notAuthorized)) }
         if Output.saved == .vera && deviceID == nil {
-            return completion(.failure(.playerNotReady))
+            return completion(.failed(.playerNotReady))
         }
 
         withToken { [weak self] token in
-            guard let self, let token else { return completion(.failure(.network)) }
-            self.search(query, token: token) { hit in
-                guard let hit else { return completion(.failure(.noMatch)) }
-                switch hit {
-                case .track(let name, let uri):
-                    self.startPlayback(uris: [uri], context: nil, deviceID: deviceID, token: token) { ok, err in
-                        if !ok { return completion(.failure(err ?? .network)) }
-                        self.startedPlayback = true
-                        completion(.success(Result(name: name, isPlaylist: false)))
-                    }
-                case .playlist(let name, let uri):
-                    self.startPlayback(uris: nil, context: uri, deviceID: deviceID, token: token) { ok, err in
-                        if !ok { return completion(.failure(err ?? .network)) }
-                        self.startedPlayback = true
-                        completion(.success(Result(name: name, isPlaylist: true)))
-                    }
+            guard let self, let token else { return completion(.failed(.network)) }
+            self.search(query, token: token) { pick in
+                guard let pick else { return completion(.failed(.noMatch)) }
+                if pick.action == .suggest {
+                    return completion(.suggest(name: pick.name, trackURI: pick.uri,
+                                               context: pick.playlist ? pick.uri : nil,
+                                               playlist: pick.playlist))
                 }
+                let uris = pick.playlist ? nil : [pick.uri]
+                let context = pick.playlist ? pick.uri : nil
+                self.startPlayback(uris: uris, context: context, deviceID: deviceID, token: token) { ok, err in
+                    if !ok { return completion(.failed(err ?? .network)) }
+                    self.startedPlayback = true
+                    completion(.started(Result(name: pick.name, isPlaylist: pick.playlist)))
+                }
+            }
+        }
+    }
+
+    /// The "yes" after a suggestion. The URIs were already resolved; playback
+    /// still goes through the Web API, on Vera's device when that output is on.
+    func playConfirmed(name: String, trackURI: String, context: String?, playlist: Bool,
+                       deviceID: String?,
+                       completion: @escaping (PlayOutcome) -> Void) {
+        guard Self.isConfigured else { return completion(.failed(.notConfigured)) }
+        guard Self.isAuthorized else { return completion(.failed(.notAuthorized)) }
+        if Output.saved == .vera && deviceID == nil {
+            return completion(.failed(.playerNotReady))
+        }
+        withToken { [weak self] token in
+            guard let self, let token else { return completion(.failed(.network)) }
+            let uris: [String]? = playlist ? nil : [trackURI]
+            let contextURI = playlist ? (context ?? trackURI) : nil
+            self.startPlayback(uris: uris, context: contextURI, deviceID: deviceID, token: token) { ok, err in
+                if !ok { return completion(.failed(err ?? .network)) }
+                self.startedPlayback = true
+                completion(.started(Result(name: name, isPlaylist: playlist)))
             }
         }
     }
@@ -312,14 +395,9 @@ final class SpotifyController: NSObject {
         }
     }
 
-    private enum Hit {
-        case track(name: String, uri: String)
-        case playlist(name: String, uri: String)
-    }
-
-    /// One search for both types, then pick. A named song should be the track;
-    /// anything vaguer is almost always better served by a playlist.
-    private func search(_ query: String, token: String, done: @escaping (Hit?) -> Void) {
+    /// One search for both types, then `choose`. Rows Spotify nulls out are
+    /// dropped; a random first hit is not a match.
+    private func search(_ query: String, token: String, done: @escaping (CatalogPick?) -> Void) {
         let enc = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
         guard let url = URL(string:
             "https://api.spotify.com/v1/search?q=\(enc)&type=track,playlist&limit=3")
@@ -328,34 +406,22 @@ final class SpotifyController: NSObject {
         var req = URLRequest(url: url)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         URLSession.shared.dataTask(with: req) { data, _, _ in
-            var hit: Hit?
-            defer { DispatchQueue.main.async { done(hit) } }
+            var pick: CatalogPick?
+            defer { DispatchQueue.main.async { done(pick) } }
             guard let data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return }
 
-            func items(_ key: String) -> [[String: Any]] {
+            func rows(_ key: String) -> [(name: String, uri: String)] {
                 let section = json[key] as? [String: Any]
-                return (section?["items"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-            }
-            func first(_ key: String) -> (String, String)? {
-                for item in items(key) {
-                    if let name = item["name"] as? String, let uri = item["uri"] as? String,
-                       !name.isEmpty { return (name, uri) }
+                let items = (section?["items"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+                return items.compactMap { item in
+                    guard let name = item["name"] as? String, let uri = item["uri"] as? String,
+                          !name.isEmpty else { return nil }
+                    return (name: name, uri: uri)
                 }
-                return nil
             }
-
-            let track = first("tracks")
-            let playlist = first("playlists")
-            let asked = query.lowercased()
-            if let track, track.0.lowercased() == asked || asked.contains(track.0.lowercased()) {
-                hit = .track(name: track.0, uri: track.1)
-            } else if let playlist {
-                hit = .playlist(name: playlist.0, uri: playlist.1)
-            } else if let track {
-                hit = .track(name: track.0, uri: track.1)
-            }
+            pick = Self.choose(query: query, tracks: rows("tracks"), playlists: rows("playlists"))
         }.resume()
     }
 

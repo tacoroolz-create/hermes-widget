@@ -67,29 +67,225 @@ final class RadioController {
     /// that have a full `Station` (search results, favorites) — sets
     /// `current` then calls `play(url:)`.
     ///
-    /// A podcast detours through its feed first. Every caller routes here —
-    /// voice, favorites, "next station", the window's Play button — so this
-    /// one branch is all that podcasts cost.
+    /// A podcast detours through its feed first. A single station or an
+    /// episode jump comes here. A search list goes through `playAttempt`,
+    /// which uses the same feed path for a podcast and probes the rest.
     func play(station: Station, episode index: Int = 0) {
-        savePosition()   // whatever was playing keeps its place
+        // A direct play wins over a search that is still probing.
+        cancelAttempt()
+        open(station, episode: index, failover: nil)
+    }
+
+    /// Try `stations[index]` and, if it is a playlist or it never makes
+    /// audio, the following ones. Stops after five stations, or when the
+    /// list runs out. A podcast in the list resolves through its feed
+    /// instead of the stream probe — the feed is not audio.
+    func playAttempt(_ stations: [Station], from index: Int) {
+        savePosition()
+        cancelAttempt()
+        queue = stations
+        queueCursor = index
+        tries = 0
+        confirmed = false
+        anyConfirmed = false
+        ducked = false
+        step(token)
+    }
+
+    /// Drop a probe and the failure watch from the attempt they belong to.
+    private func cancelAttempt() {
+        token += 1
+        queue = []
+        activeProbe?.cancel()
+        activeProbe = nil
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = nil
+    }
+
+    /// `failover` set means an empty podcast feed, or a station that never
+    /// starts, moves on to the next candidate instead of stopping.
+    private func open(_ station: Station, episode index: Int, failover mine: Int?) {
+        savePosition()
         current = station
         episodes = []
         episodeIndex = 0
         guard station.kind == .podcast else { return play(url: station.url) }
         Podcast.episodes(feed: station.url.absoluteString) { [weak self] list in
-            guard let self, self.current == station else { return }  // superseded mid-fetch
+            guard let self else { return }
+            if let mine, self.token != mine { return }
+            guard self.current == station else { return }
             guard !list.isEmpty else {
                 self.current = nil
-                self.onDeadStream?()
+                self.episodes = []
+                if let mine {
+                    self.step(mine)
+                } else {
+                    self.onDeadStream?()
+                }
                 return
             }
             self.episodes = list
-            // Past the end asks for the oldest there is, rather than nothing.
+            if mine != nil { self.anyConfirmed = true }
             self.playEpisode(at: min(index, list.count - 1))
         }
         // ponytail: isPlaying stays false across the fetch, so a wake word in
         // that ~1s window doesn't duck the episode that is about to start.
         // Worth a real ducking queue only if the overlap turns out to be audible.
+    }
+
+    private func step(_ mine: Int) {
+        guard mine == token else { return }
+        guard tries < Self.maxTries, queue.indices.contains(queueCursor) else {
+            giveUp(mine)
+            return
+        }
+        let index = queueCursor
+        let station = queue[index]
+        queueCursor += 1
+        tries += 1
+        if station.kind == .podcast {
+            open(station, episode: 0, failover: mine)
+            return
+        }
+        resolve(station.url, depth: 0, token: mine) { [weak self] url in
+            guard let self, self.token == mine else { return }
+            guard let url else {
+                self.step(mine)
+                return
+            }
+            self.listen(url, station: station, index: index, token: mine)
+        }
+    }
+
+    /// Follow a PLS/M3U before handing anything to the player. A hard HTTP
+    /// failure skips the station. A timeout still tries the URL, because a
+    /// few Shoutcast servers never answer a short probe and play anyway.
+    private func resolve(_ url: URL, depth: Int, token mine: Int,
+                         completion: @escaping (URL?) -> Void) {
+        let probe = StreamProbe(url: url) { [weak self] finding in
+            guard let self, self.token == mine else { return }
+            switch finding {
+            case .audio(let playURL):
+                completion(playURL)
+            case .playlist(let data, let base):
+                guard depth < 2 else { completion(nil); return }
+                let nested = Array(StreamList.streams(in: data, base: base).prefix(4))
+                self.resolveFirst(nested, depth: depth + 1, token: mine, completion: completion)
+            case .reject:
+                completion(nil)
+            case .inconclusive:
+                completion(url)
+            }
+        }
+        activeProbe = probe
+        probe.start()
+    }
+
+    private func resolveFirst(_ urls: [URL], depth: Int, token mine: Int,
+                              completion: @escaping (URL?) -> Void) {
+        var rest = urls
+        func next() {
+            guard self.token == mine else { return }
+            guard !rest.isEmpty else { completion(nil); return }
+            let url = rest.removeFirst()
+            self.resolve(url, depth: depth, token: mine) { found in
+                if let found { completion(found) } else { next() }
+            }
+        }
+        next()
+    }
+
+    private func listen(_ url: URL, station: Station, index: Int, token mine: Int) {
+        guard mine == token else { return }
+        activeProbe?.cancel()
+        activeProbe = nil
+        current = station
+        episodes = []
+        episodeIndex = 0
+        teardownObservers()
+        player?.pause()
+        let headers = [
+            "User-Agent": "Hermes/1.0 (Macintosh; radio)",
+            "Icy-MetaData": "1",
+        ]
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        let p = AVPlayer(playerItem: item)
+        player = p
+        isPlaying = true
+        userPaused = false
+        confirmed = false
+        p.play()
+        watch(p, station: station, index: index, token: mine, ticks: 0)
+    }
+
+    /// Poll rather than KVO. Buffering is not failure — a slow station used
+    /// to be declared dead at 5s because `rate` was still 0. Ducking pauses
+    /// the clock instead of burning a try.
+    private func watch(_ p: AVPlayer, station: Station, index: Int, token mine: Int,
+                       ticks: Int, duckTicks: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.token == mine, self.player === p else { return }
+            if self.ducked || self.userPaused {
+                guard duckTicks < 40 else { return }
+                self.watch(p, station: station, index: index, token: mine,
+                           ticks: ticks, duckTicks: duckTicks + 1)
+                return
+            }
+            if p.timeControlStatus == .playing || p.rate > 0.05 {
+                self.confirmed = true
+                self.anyConfirmed = true
+                self.observeFailure(p, token: mine)
+                self.onStationStarted?(station, index)
+                return
+            }
+            if p.currentItem?.status == .failed || ticks >= Self.startTicks {
+                self.step(mine)
+                return
+            }
+            self.watch(p, station: station, index: index, token: mine, ticks: ticks + 1)
+        }
+    }
+
+    private func observeFailure(_ p: AVPlayer, token mine: Int) {
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: p.currentItem, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.token == mine, !self.ducked, !self.userPaused else { return }
+            if let failObserver = self.failObserver {
+                NotificationCenter.default.removeObserver(failObserver)
+                self.failObserver = nil
+            }
+            self.step(mine)
+        }
+    }
+
+    private func giveUp(_ mine: Int) {
+        guard mine == token else { return }
+        let n = tries
+        let started = anyConfirmed
+        stop()
+        onGaveUp?(max(n, 1), started)
+    }
+
+    /// What she says when the list is exhausted. Kept here so the harness
+    /// locks the three lines the app speaks.
+    static func gaveUpLine(tries: Int, hadStarted: Bool) -> String {
+        if hadStarted {
+            return "That station dropped, and I don't have another one to try."
+        }
+        if tries <= 1 {
+            return "That station isn't responding."
+        }
+        return "I tried \(tries) stations and none of them are responding."
+    }
+
+    /// The stations one attempt will open, starting at `index`, capped at
+    /// `maxTries`. Podcasts stay in the slice: they play through the feed.
+    static func stationsToTry(_ stations: [Station], from index: Int) -> [Station] {
+        guard stations.indices.contains(index) else { return [] }
+        return Array(stations[index...].prefix(maxTries))
     }
 
     /// Play one of the loaded episodes, picking up where it was left off.
@@ -117,6 +313,46 @@ final class RadioController {
     /// Fires when the episode changes, so the app can say which one it is.
     var onEpisodeChange: ((Podcast.Episode) -> Void)?
 
+    /// Audio actually started for this station. Spoken from here, not when the
+    /// URL is handed over: a playlist or a dead host used to get a "playing"
+    /// line and then an apology, and the apology's end restarted the player.
+    var onStationStarted: ((Station, Int) -> Void)?
+    /// Every candidate we were willing to try has failed. `tries` is how many
+    /// stations were handed over (at most `maxTries`). `hadStarted` means one
+    /// of them did play and then died with nothing left to try.
+    var onGaveUp: ((_ tries: Int, _ hadStarted: Bool) -> Void)?
+
+    /// A saved favorite scored against what was said. His substring ranking is
+    /// a high score; a sound-alike under `sureScore` is the "did you mean" case.
+    struct FavoriteHit {
+        let station: Station
+        let score: Double
+    }
+
+    private var queue: [Station] = []
+    private var queueCursor = 0
+    private var tries = 0
+    /// Bumped when a new attempt, a direct play, or a stop replaces the one
+    /// in flight, so a probe from the previous station cannot fail the next.
+    private var token = 0
+    private var confirmed = false
+    private var anyConfirmed = false
+    /// Wake-word pause. Distinct from `userPaused`: the start-watch holds its
+    /// budget while she is talking, and a user pause is not undone by that.
+    private var ducked = false
+    private var activeProbe: StreamProbe?
+    private var failObserver: NSObjectProtocol?
+
+    /// How many stations one request will open. The tag search is one genre,
+    /// so this is the same-genre failover cap.
+    static let maxTries = 5
+    /// Half-second ticks to wait for `AVPlayer` to leave buffering.
+    private static let startTicks = 12
+    /// His exact and substring hits, and a sound-alike this close, play.
+    /// Between `suggestFloor` and this, she asks.
+    private static let sureScore = 0.86
+    private static let suggestFloor = 0.72
+
     /// Play an internet radio stream URL. Replaces the previous player
     /// (the old AVPlayer deallocs when the strong ref drops) so we never
     /// hold two at once. A short delay checks the stream actually started —
@@ -140,8 +376,22 @@ final class RadioController {
             guard let self, self.player === p, self.isPlaying else { return }
             if p.rate == 0 {
                 self.isPlaying = false
-                self.current = nil
-                self.onDeadStream?()
+                // A search that is still walking its list tries the next
+                // station. A single play just drops the silent one.
+                if !self.queue.isEmpty, self.tries > 0, self.tries < Self.maxTries,
+                   self.queue.indices.contains(self.queueCursor) {
+                    self.step(self.token)
+                } else if !self.queue.isEmpty, self.tries > 0 {
+                    self.giveUp(self.token)
+                } else {
+                    // Drop the player. Leaving it in place made the apology's
+                    // end call resume() and start the dead stream again.
+                    self.teardownObservers()
+                    self.player?.pause()
+                    self.player = nil
+                    self.current = nil
+                    self.onDeadStream?()
+                }
             }
         }
     }
@@ -154,7 +404,11 @@ final class RadioController {
     /// first: "stop the podcast" and "pause" should both be resumable, and only
     /// finishing an episode should forget where it got to.
     func stop() {
+        cancelAttempt()
         savePosition()
+        ducked = false
+        confirmed = false
+        anyConfirmed = false
         teardownObservers()
         player?.pause()
         player = nil
@@ -196,6 +450,7 @@ final class RadioController {
         guard isPlaying else { return }
         player?.pause()
         isPlaying = false
+        ducked = true
     }
 
     /// Resume after ducking. Only resumes if we were playing before `pause()`,
@@ -203,6 +458,7 @@ final class RadioController {
     /// and leaves the episode where they stopped it.
     func resume() {
         guard player != nil, !isPlaying, !userPaused else { return }
+        ducked = false
         unduckVolume()
         player?.play()
         isPlaying = true
@@ -220,6 +476,7 @@ final class RadioController {
         player?.pause()
         isPlaying = false
         userPaused = true
+        ducked = false
         return true
     }
 
@@ -228,6 +485,7 @@ final class RadioController {
     func userResume() -> Bool {
         guard player != nil, userPaused else { return false }
         userPaused = false
+        ducked = false
         player?.play()
         isPlaying = true
         return true
@@ -379,7 +637,33 @@ final class RadioController {
         guard !t.isEmpty else { return [] }
         let exact = stations.filter { normalize($0.name) == t }
         let partial = stations.filter { normalize($0.name) != t && normalize($0.name).contains(t) }
-        return exact + partial
+        let used = Set((exact + partial).map(\.name))
+        // Sound-alike names that share no substring. His two tiers stay
+        // first and in the order the directory sent them.
+        let phonetic = stations.filter {
+            !used.contains($0.name) && SpeechMatch.nameScore(target, $0.name) >= 0.8
+        }.sorted {
+            SpeechMatch.nameScore(target, $0.name) > SpeechMatch.nameScore(target, $1.name)
+        }
+        return exact + partial + phonetic
+    }
+
+    /// A sound-alike to confirm before playing. Nil when his ranking already
+    /// has a hit (play those) or the best score is sure enough to play, or
+    /// nothing is close.
+    static func confirmable(_ stations: [Station], matching target: String) -> Station? {
+        let t = normalize(target)
+        guard !t.isEmpty else { return nil }
+        if stations.contains(where: {
+            let n = normalize($0.name)
+            return n == t || n.contains(t)
+        }) {
+            return nil
+        }
+        let scored = stations.map { ($0, SpeechMatch.nameScore(target, $0.name)) }
+            .filter { $0.1 >= suggestFloor }
+        guard let best = scored.max(by: { $0.1 < $1.1 }), best.1 < sureScore else { return nil }
+        return best.0
     }
 
     /// Parse the radio-browser JSON array into `Station`s. Uses
@@ -483,5 +767,151 @@ final class RadioController {
         return favs.first(where: {
             Self.normalize($0.name).contains(target) || target.contains(Self.normalize($0.name))
         })
+    }
+
+    /// His substring match first, scored high enough to play. A sound-alike
+    /// he would have missed comes back under `sureScore` so the caller can ask.
+    func bestFavorite(_ name: String) -> FavoriteHit? {
+        let target = Self.normalize(name)
+        guard !target.isEmpty else { return nil }
+        let favs = favorites()
+        if let exact = favs.first(where: { Self.normalize($0.name) == target }) {
+            return FavoriteHit(station: exact, score: 1)
+        }
+        if let partial = favs.first(where: {
+            let n = Self.normalize($0.name)
+            return n.contains(target) || target.contains(n)
+        }) {
+            return FavoriteHit(station: partial, score: 0.93)
+        }
+        let scored = favs.map {
+            FavoriteHit(station: $0, score: SpeechMatch.nameScore(name, $0.name))
+        }.sorted { $0.score > $1.score }
+        guard let top = scored.first, top.score >= Self.suggestFloor else { return nil }
+        return top
+    }
+}
+
+/// One HTTP look at a station URL. The body of a live stream never ends, so
+/// this cancels as soon as the headers (and a short prefix, for playlists)
+/// say what it is. Retained by `RadioController` until `cancel` or finish.
+private final class StreamProbe: NSObject, URLSessionDataDelegate {
+    enum Finding {
+        case audio(URL)
+        case playlist(Data, URL)
+        case reject
+        case inconclusive
+    }
+
+    private let url: URL
+    private let completion: (Finding) -> Void
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var buffer = Data()
+    private var contentType: String?
+    private var status = 0
+    private var icy = false
+    private var finalURL: URL
+    private var done = false
+    private var collectingPlaylist = false
+
+    init(url: URL, completion: @escaping (Finding) -> Void) {
+        self.url = url
+        self.finalURL = url
+        self.completion = completion
+    }
+
+    func start() {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 8
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        self.session = session
+        var request = URLRequest(url: url)
+        request.setValue("Hermes/1.0 (Macintosh; radio)", forHTTPHeaderField: "User-Agent")
+        request.setValue("1", forHTTPHeaderField: "Icy-MetaData")
+        let task = session.dataTask(with: request)
+        self.task = task
+        task.resume()
+    }
+
+    func cancel() {
+        done = true
+        task?.cancel()
+        session?.invalidateAndCancel()
+        session = nil
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let http = response as? HTTPURLResponse
+        status = http?.statusCode ?? 0
+        contentType = http?.value(forHTTPHeaderField: "Content-Type")
+        icy = http?.value(forHTTPHeaderField: "icy-name") != nil
+            || http?.value(forHTTPHeaderField: "icy-metaint") != nil
+        if let got = http?.url { finalURL = got }
+        let finding = StreamList.classify(status: status, contentType: contentType, icy: icy,
+                                           url: finalURL, body: Data())
+        switch finding {
+        case .audio:
+            completionHandler(.cancel)
+            finish(.audio(finalURL))
+        case .playlist:
+            collectingPlaylist = true
+            completionHandler(.allow)
+        case .reject:
+            completionHandler(.cancel)
+            finish(.reject)
+        case .inconclusive:
+            completionHandler(.allow)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !done else { return }
+        if buffer.count < 256_000 { buffer.append(data) }
+        if collectingPlaylist {
+            if buffer.count >= 256_000 { finish(.playlist(buffer, finalURL)) }
+            return
+        }
+        let finding = StreamList.classify(status: status == 0 ? 200 : status,
+                                           contentType: contentType, icy: icy,
+                                           url: finalURL, body: buffer)
+        switch finding {
+        case .audio:
+            finish(.audio(finalURL))
+        case .playlist:
+            collectingPlaylist = true
+        case .reject:
+            finish(.reject)
+        case .inconclusive:
+            break
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !done else { return }
+        if collectingPlaylist, !buffer.isEmpty {
+            finish(.playlist(buffer, finalURL))
+            return
+        }
+        let code = (error as NSError?)?.code ?? 0
+        if code == NSURLErrorCancelled { return }
+        if code == NSURLErrorCannotConnectToHost || code == NSURLErrorCannotFindHost
+            || code == NSURLErrorDNSLookupFailed || status >= 400 {
+            finish(.reject)
+            return
+        }
+        finish(.inconclusive)
+    }
+
+    private func finish(_ finding: Finding) {
+        guard !done else { return }
+        done = true
+        task?.cancel()
+        session?.invalidateAndCancel()
+        session = nil
+        DispatchQueue.main.async { self.completion(finding) }
     }
 }

@@ -8,6 +8,7 @@
 //       Widget/Sources/Sprite.swift Widget/Sources/LocalServer.swift \
 //       Widget/Sources/Support.swift Widget/Sources/CharacterPipeline.swift \
 //       Widget/Sources/RadioController.swift Widget/Sources/Podcast.swift \
+//       Widget/Sources/SpeechMatch.swift Widget/Sources/StreamList.swift \
 //       Widget/Sources/Net.swift Widget/Sources/Define.swift \
 //       Widget/Sources/Quotes.swift Widget/Sources/Wiki.swift \
 //       Widget/Sources/Weather.swift Widget/Sources/Calc.swift \

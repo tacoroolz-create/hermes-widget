@@ -131,6 +131,7 @@ run "generation policy" "swiftc -o build/generation_policy_test \
 run "spotify player" "swiftc -o build/spotify_test \
 	Widget/Sources/SpotifyController.swift \
 	Widget/Sources/SpotifyPlayerState.swift \
+	Widget/Sources/SpeechMatch.swift \
 	Widget/Sources/Keychain.swift \
 	tests/spotify/main.swift && build/spotify_test"
 
@@ -158,6 +159,8 @@ run "podcast feeds" "swiftc -o build/podcast_test \
 run "radio + favorites" "swiftc -o build/radio_test \
 	tests/radio/main.swift \
 	Widget/Sources/RadioController.swift \
+	Widget/Sources/SpeechMatch.swift \
+	Widget/Sources/StreamList.swift \
 	Widget/Sources/Podcast.swift \
 	Widget/Sources/Net.swift && build/radio_test"
 

@@ -67,4 +67,52 @@ assert(local?.path == "/v1/me/player/play")
 let query = URLComponents(url: local!, resolvingAgainstBaseURL: false)?.queryItems
 assert(query?.count == 1 && query?[0].name == "device_id" && query?[0].value == "vera device/1")
 assert(SpotifyController.scopes.split(separator: " ").contains("streaming"))
+
+// Exact names play. A title buried in the sentence does not. A weak
+// sound-alike is a question. "playlist" in the query prefers the list.
+let album = SpotifyController.choose(
+    query: "kind of blue",
+    tracks: [("Blue", "spotify:track:blue")],
+    playlists: [("Kind of Blue", "spotify:playlist:kob")])
+assert(album?.action == .play && album?.name == "Kind of Blue" && album?.playlist == true,
+       "\(String(describing: album))")
+
+let buried = SpotifyController.choose(
+    query: "kind of blue",
+    tracks: [("Blue", "spotify:track:blue")],
+    playlists: [])
+assert(buried == nil, "substring title played: \(String(describing: buried))")
+
+let exact = SpotifyController.choose(
+    query: "master of puppets",
+    tracks: [("Master of Puppets", "spotify:track:mop"), ("Puppets", "spotify:track:p")],
+    playlists: [("Metal", "spotify:playlist:m")])
+assert(exact?.action == .play && exact?.name == "Master of Puppets" && exact?.playlist == false)
+
+let remaster = SpotifyController.choose(
+    query: "bohemian rhapsody",
+    tracks: [("Bohemian Rhapsody - 2011 Remaster", "spotify:track:br")],
+    playlists: [])
+assert(remaster?.action == .play && remaster?.name == "Bohemian Rhapsody - 2011 Remaster")
+
+let weakTrack = SpotifyController.choose(
+    query: "plaza won",
+    tracks: [("The Plaza One Show", "spotify:track:pos")],
+    playlists: [("Discover Weekly", "spotify:playlist:dw")])
+assert(weakTrack?.action == .suggest && weakTrack?.name == "The Plaza One Show" && weakTrack?.playlist == false,
+       "\(String(describing: weakTrack))")
+
+let nowhere = SpotifyController.choose(
+    query: "nightwave",
+    tracks: [("Kragujevac Plaza Radio", "spotify:track:x")],
+    playlists: [])
+assert(nowhere == nil)
+
+let listed = SpotifyController.choose(
+    query: "kind of blue playlist",
+    tracks: [("Kind of Blue", "spotify:track:kob")],
+    playlists: [("Kind of Blue", "spotify:playlist:kob")])
+assert(listed?.action == .play && listed?.playlist == true && listed?.name == "Kind of Blue",
+       "\(String(describing: listed))")
+
 print("ok — Spotify player states, device playback URL, track state, wake duck/pause/resume invariants")
