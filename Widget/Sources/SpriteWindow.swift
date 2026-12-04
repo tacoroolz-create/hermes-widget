@@ -137,6 +137,13 @@ final class SpriteWindowController: NSWindowController {
         spriteView.stopFidget(restoreIdle: true)
     }
 
+    /// True when the idle strip is on its rest cell, the pose a fidget may
+    /// replace. Mid weight-shift this is false.
+    func isIdleResting() -> Bool { spriteView.isIdleResting() }
+
+    /// How long until that rest cell is back. Zero when it is already showing.
+    func timeUntilIdleRest() -> Double { spriteView.timeUntilIdleRest() }
+
     /// Countdown text during a focus session. Nil hides it.
     func setFocusCountdown(_ text: String?) {
         spriteView.setFocusCountdown(text)
@@ -212,6 +219,10 @@ private final class SpriteView: NSView {
     private(set) var isFidgeting = false
     private var fidgetFrames: [CGImage] = []
     private let fidgetDone = FocusAnimationStop()
+    /// Layer time at which the idle clock read zero. A fidget pauses the
+    /// strip and puts it back here, instead of restarting the weight-shift.
+    private var idleEpoch: CFTimeInterval?
+    private var idleResume: Double = 0
     private var focusIntro: [CGImage] = []
     private var focusLoop: [CGImage] = []
     private var focusOutro: [CGImage] = []
@@ -313,9 +324,6 @@ private final class SpriteView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         bodyLayer.removeAllAnimations()
-        // After the fidget frames. The idle strip's rest cell is ~15px left of
-        // neutral, which these clips match, so the return fades.
-        if wasFidget, expression == "neutral" { crossfade() }
         bodyLayer.contents = Sprite.image(expression)
 
         let reaction = Sprite.reaction(expression)
@@ -332,10 +340,11 @@ private final class SpriteView: NSView {
         }
 
         if expression == "neutral" {
-            bodyLayer.contentsRect = Sprite.restRect
-            if !Sprite.reduceMotion {
-                bodyLayer.add(Sprite.idleAnimation(), forKey: "idle")
-            }
+            // `resumeIdleAt` is the phase captured when a fidget took over.
+            // Anything else — a reaction, focus ending — starts at the rest
+            // cell, which is where those poses hand back.
+            let offset = wasFidget ? idleResume : 0
+            installIdle(offset: offset)
         } else {
             bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         }
@@ -353,20 +362,56 @@ private final class SpriteView: NSView {
         bodyLayer.add(a, forKey: "reaction")
     }
 
+    /// Put the idle strip on `offset` seconds into its cycle. Zero is the
+    /// rest cell. The epoch is what a later fidget reads back.
+    private func installIdle(offset: Double) {
+        let clock = Sprite.idleClock()
+        let phase = clock.phase(offset)
+        bodyLayer.contentsRect = Sprite.contentsRect(forCell: clock.cell(at: phase))
+        idleEpoch = layerNow() - phase
+        guard !Sprite.reduceMotion else { return }
+        let anim = Sprite.idleAnimation()
+        if phase > 0.0001 {
+            anim.beginTime = idleEpoch
+        }
+        bodyLayer.add(anim, forKey: "idle")
+    }
+
+    private func layerNow() -> CFTimeInterval {
+        bodyLayer.convertTime(CACurrentMediaTime(), from: nil)
+    }
+
+    private func idlePhase() -> Double {
+        guard let idleEpoch else { return 0 }
+        return Sprite.idleClock().phase(layerNow() - idleEpoch)
+    }
+
+    func isIdleResting() -> Bool {
+        guard !isFidgeting, !isFocusing, expression == "neutral" else { return false }
+        if Sprite.reduceMotion { return true }
+        let clock = Sprite.idleClock()
+        return clock.cell(at: idlePhase()) == clock.restCell
+    }
+
+    func timeUntilIdleRest() -> Double {
+        let clock = Sprite.idleClock()
+        return clock.waitUntilRest(from: idlePhase())
+    }
+
     // MARK: Fidgets
 
     func playFidget(urls: [URL], fps: Double) {
         guard !isFocusing else { return }
         let images = Self.images(urls)
         guard !images.isEmpty else { return }
+        // She was on the rest cell. Remember where the cycle was so the
+        // weight-shift continues when this clip ends.
+        idleResume = idlePhase()
         isFidgeting = true
         fidgetFrames = images
         bodyLayer.removeAnimation(forKey: "idle")
         bodyLayer.removeAnimation(forKey: "reaction")
         bodyLayer.removeAnimation(forKey: "fidget")
-        // Same 15px offset as focus: the strip's rest cell is left of neutral,
-        // and these frames sit on neutral's outline.
-        crossfade()
         guard let first = images.first else { return }
         bodyLayer.contents = first
         bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -380,7 +425,7 @@ private final class SpriteView: NSView {
         fidgetDone.handler = { [weak self] in
             guard let self, self.isFidgeting else { return }
             self.fidgetFrames = []
-            // Leave isFidgeting set so play fades back onto the idle strip.
+            // isFidgeting stays set so play() resumes the idle clock.
             self.play(expression: "neutral")
         }
         animation.delegate = fidgetDone
@@ -395,7 +440,7 @@ private final class SpriteView: NSView {
         fidgetFrames = []
         bodyLayer.removeAnimation(forKey: "fidget")
         if restoreIdle {
-            // isFidgeting stays set until play() fades onto the idle strip.
+            // isFidgeting stays set until play() resumes the idle clock.
             play(expression: "neutral")
         } else {
             isFidgeting = false
@@ -432,9 +477,6 @@ private final class SpriteView: NSView {
             isFocusing = true
             return
         }
-        // Idle cell 0 sits ~15px left of neutral.png. These frames are lined
-        // up with neutral.png, so the handoff fades instead of jumping.
-        crossfade()
         if focusIntro.isEmpty {
             showFocusLoop()
         } else {
@@ -494,23 +536,12 @@ private final class SpriteView: NSView {
         focusIntro = []
         focusLoop = []
         focusOutro = []
-        // outro_060 is the neutral pose. The idle strip's rest cell is not,
-        // so this return fades rather than sliding her sideways.
-        crossfade()
         play(expression: "neutral")
     }
 
     /// The lounge fills the cell (about x=30…287 of 296). The cell and the
     /// sprite box are both 2:3, and `resizeAspect` shows the whole cell, so
     /// that width stays inside the window.
-    private func crossfade() {
-        let fade = CATransition()
-        fade.type = .fade
-        fade.duration = 0.35
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        bodyLayer.add(fade, forKey: "focus-fade")
-    }
-
     private func playFrames(_ images: [CGImage], looping: Bool, done: (() -> Void)?) {
         guard let first = images.first else {
             done?()

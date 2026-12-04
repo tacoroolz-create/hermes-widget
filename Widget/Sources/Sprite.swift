@@ -252,32 +252,28 @@ enum Sprite {
         return a
     }
 
-    /// The ping-pong idle's steps, as (cell, seconds held).
-    ///
-    /// The other idles are one pass through the strip, which is why they are
-    /// derived from `cells` and `fps` alone. This one is for a clip that ends
-    /// somewhere other than it began — vera folds her arms and stays folded — so
-    /// there is no wrap that is not a snap. She plays it out, holds at the far
-    /// end, blinks from a second short range out and back, and then plays the
-    /// whole gesture backwards to where she started. Every range is walked both
-    /// ways; that is what the wrap costs.
-    ///
-    /// Whatever is left of `seconds` is the opening stance held, which is what
-    /// makes the gesture occasional rather than constant — the same remainder the
-    /// one-pass idles spend on their last cell.
-    private static func pingPong(_ idle: Idle, _ play: (Int, Int)) -> [(cell: Int, hold: Double)] {
-        let frame = 1 / idle.fps
-        var steps = (play.0...play.1).map { (cell: $0, hold: frame) }
-        for _ in 0..<max(idle.blinks, 1) {
-            steps.append((cell: play.1, hold: idle.hold))
-            if let blink = idle.blink {
-                steps += (blink.0...blink.1).map { (cell: $0, hold: frame) }
-                steps += (blink.0..<blink.1).reversed().map { (cell: $0, hold: frame) }
-            }
+    /// The clock the on-screen idle animation is built from. Fidgets ask it
+    /// which cell is showing so they only cut in on the rest pose.
+    static func idleClock() -> IdleCycle {
+        guard let idle else { return .eyeSwap(seconds: 8) }
+        if let play = idle.play {
+            return .pingPong(fps: idle.fps, seconds: idle.seconds, play: play,
+                             blink: idle.blink, blinks: idle.blinks, hold: idle.hold)
         }
-        steps += (play.0...play.1).reversed().map { (cell: $0, hold: frame) }
-        let motion = steps.reduce(0) { $0 + $1.hold }
-        return [(cell: play.0, hold: max(0, idle.seconds - motion))] + steps
+        if idle.anim != "hermesIdle" {
+            return .onePass(cells: idle.cells, fps: idle.fps, seconds: idle.seconds)
+        }
+        return .eyeSwap(seconds: idle.seconds)
+    }
+
+    static func contentsRect(forCell index: Int) -> CGRect { cell(index) }
+
+    /// The ping-pong idle's steps, as (cell, seconds held). Built from
+    /// `IdleCycle` so the animation and the fidget gate share one timeline.
+    private static func pingPong(_ idle: Idle, _ play: (Int, Int)) -> [(cell: Int, hold: Double)] {
+        IdleCycle.pingPong(fps: idle.fps, seconds: idle.seconds, play: play,
+                           blink: idle.blink, blinks: idle.blinks, hold: idle.hold)
+            .steps.map { (cell: $0.cell, hold: $0.hold) }
     }
 
     // MARK: - Expression animations
