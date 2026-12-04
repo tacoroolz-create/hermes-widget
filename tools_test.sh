@@ -43,23 +43,44 @@ fi
 # strip, WAV framing, Voicebox URL joining, the per-character voice fallback and
 # the character slug. Compiled against only the files they need, so this stays
 # fast and does not drag AppKit in.
+#
+# The intent harness and the playlist parser do not need AppKit either, so
+# they run wherever swiftc exists. The widget units below need the Apple
+# SDK (Voice.swift imports Speech), which a Linux checkout does not have.
 mkdir -p build
-run "swift units" "swiftc -o build/voice_test \
-	Widget/Sources/Voice.swift \
-	Widget/Sources/AudioDevice.swift \
-	Widget/Sources/SpeechService.swift \
-	Widget/Sources/Voicebox.swift \
-	Widget/Sources/Character.swift \
-	Widget/Sources/CharacterSettings.swift \
-	Widget/Sources/Sprite.swift \
-	Widget/Sources/LocalServer.swift \
-	Widget/Sources/Support.swift \
-	Widget/Sources/CharacterPipeline.swift \
-	Widget/Sources/Keychain.swift \
-	Widget/Sources/Settings.swift \
-	Widget/Sources/ProxyProcess.swift \
-	Widget/Sources/DirectProvider.swift \
-	Widget/Tests/main.swift && build/voice_test"
+if command -v swiftc >/dev/null 2>&1; then
+	run "intent harness" "swiftc -o build/intent_test \
+		tests/intent/main.swift \
+		Widget/Sources/VoiceCommands.swift \
+		Widget/Sources/SpeechMatch.swift && build/intent_test"
+	# `enum Character` in this file is the app's roster type. Compiling it
+	# beside SpeechMatch is what catches an unqualified Swift.Character.
+	run "character shadow" "swiftc -o build/shadow_test \
+		tests/shadow/main.swift \
+		Widget/Sources/SpeechMatch.swift && build/shadow_test"
+	run "stream parser" "swiftc -o build/stream_test \
+		tests/stream/main.swift \
+		Widget/Sources/StreamList.swift && build/stream_test"
+	run "swift units" "swiftc -o build/voice_test \
+		Widget/Sources/Voice.swift \
+		Widget/Sources/AudioDevice.swift \
+		Widget/Sources/SpeechService.swift \
+		Widget/Sources/Voicebox.swift \
+		Widget/Sources/Character.swift \
+		Widget/Sources/CharacterSettings.swift \
+		Widget/Sources/Sprite.swift \
+		Widget/Sources/LocalServer.swift \
+		Widget/Sources/Support.swift \
+		Widget/Sources/CharacterPipeline.swift \
+		Widget/Sources/Keychain.swift \
+		Widget/Sources/Settings.swift \
+		Widget/Sources/ProxyProcess.swift \
+		Widget/Sources/DirectProvider.swift \
+		Widget/Sources/SpeechMatch.swift \
+		Widget/Tests/main.swift && build/voice_test"
+else
+	printf "%-30s %s\n" "swift tests" "skipped (no swiftc)"
+fi
 
 # Native memory uses the real SQLite store against a temporary file. This tests
 # eligibility and state transitions, not a mock of the follow-up algorithm.
@@ -89,6 +110,7 @@ run "spotify player" "swiftc -o build/spotify_test \
 run "voice commands" "swiftc -o build/voice_cmds \
 	tests/voice/main.swift \
 	Widget/Sources/VoiceCommands.swift \
+	Widget/Sources/SpeechMatch.swift \
 	Widget/Sources/Net.swift \
 	Widget/Sources/Define.swift \
 	Widget/Sources/Quotes.swift \

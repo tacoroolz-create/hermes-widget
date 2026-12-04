@@ -77,6 +77,13 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    deinit {
+        // The user content controller retains its message handler, which is
+        // this object, which retains the web view. Drop the handler so the
+        // window can actually go away.
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "sprite")
+    }
+
     /// Loaded at launch and kept loaded while hidden, so opening the chat is
     /// instant and a reply that lands while it is closed still reaches the
     /// sprite. (A page mid-stream stays awake; an idle one gets suspended —

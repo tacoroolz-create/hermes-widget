@@ -43,6 +43,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var radioResults: [RadioController.Station] = []
     /// Index into `radioResults` for "next station". -1 means "not started".
     private var radioIndex = -1
+    /// A close mishearing or a weak catalog match, waiting for yes/no.
+    /// Cleared by the answer, by a different command, or after 25 seconds.
+    private var awaiting: Awaiting?
+    private var awaitingUntil = Date.distantPast
+
+    private enum Awaiting {
+        case command(VoiceCommand)
+        case spotify(name: String, track: String, context: String?, playlist: Bool)
+    }
     private var voiceSettings: VoiceSettingsController?
     private var endpoints: EndpointsController?
     /// First-run wizard, and the settings pane it becomes afterwards. Kept
@@ -201,34 +210,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         voice.onCommand = { [weak self] text in
+            guard let self else { return }
+            // A pending "did you mean" is answered before anything else, so
+            // "yes" is not sent to the model and "stop" is not taken as the book.
+            if let pending = self.awaiting, Date() < self.awaitingUntil {
+                if VoiceCommands.isYes(text) {
+                    self.awaiting = nil
+                    self.runAwaiting(pending)
+                    return
+                }
+                if VoiceCommands.isNo(text) {
+                    self.awaiting = nil
+                    self.voice.speak("Okay.", force: true)
+                    self.endDuck()
+                    return
+                }
+                self.awaiting = nil
+            } else {
+                self.awaiting = nil
+            }
             // "Stop" on its own means the book when a book is what she was
             // doing. Out of that context it is too vague to act on and goes
             // to the AI like anything else.
             let bare = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if self?.pausedReadingOnWake == true,
+            if self.pausedReadingOnWake,
                ["stop", "stop it", "shut up", "enough", "never mind"].contains(bare) {
-                self?.executeVoiceCommand(.stopReading)
+                self.executeVoiceCommand(.stopReading)
                 return
             }
-            // Intent table first: a spoken menu action never reaches the AI.
-            // `conversation:` lets the end phrases ("goodbye", "that's all")
-            // close an open session rather than being sent to the AI as a
-            // message — they only mean "stop" while a follow-up is open.
+            // His matcher owns the session flag and every command. A close
+            // mishearing that it does not claim asks once, then stops.
             if let cmd = VoiceCommands.match(text, conversation: self?.voice.conversationOpen ?? false) {
                 if cmd != .generatePendingImage { self?.generation?.noteNewUserTurn() }
                 self?.executeVoiceCommand(cmd)
                 return
             }
+            if let resolution = VoiceCommands.resolve(text), resolution.decision == .confirm {
+                self?.ask(resolution.prompt, .command(resolution.command))
+                return
+            }
             // Showing the chat is not politeness. WebKit suspends a page whose
             // window has never been on screen (see PushClient), and a suspended
             // page would queue the message instead of sending it.
-            if self?.voice.backgroundMode == true {
+            if self.voice.backgroundMode {
                 // Background mode: don't pop the chat. But wake the page once
                 // so the JS runs — a never-shown page stays suspended.
-                self?.chat?.wake()
+                self.chat?.wake()
             } else {
-                self?.showChat()
+                self.showChat()
             }
             self?.generation?.noteNewUserTurn()
             self?.chat?.send(text)
@@ -302,11 +332,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // A stream URL that won't load is indistinguishable from silence.
-        // The controller detects it after 5s and fires this — speak an
-        // apology so the user isn't left waiting for music that never comes.
-        radio.onDeadStream = { [weak self] in
-            self?.voice.speak("That station isn't responding. Try another one.", force: true)
+        // Spoken only once a station has actually produced audio, and only
+        // after the list is exhausted. The old path spoke "playing" before
+        // the stream connected, then apologized, and the apology's end
+        // restarted the dead player.
+        radio.onStationStarted = { [weak self] station, index in
+            guard let self else { return }
+            self.radioIndex = index
+            self.voice.speak("Playing \(station.name).", force: true)
+        }
+        radio.onGaveUp = { [weak self] tries, hadStarted in
+            let line: String
+            if hadStarted {
+                line = "That station dropped, and I don't have another one to try."
+            } else if tries <= 1 {
+                line = "That station isn't responding."
+            } else {
+                line = "I tried \(tries) stations and none of them are responding."
+            }
+            self?.voice.speak(line, force: true)
         }
 
         // Every route into an episode — "play X podcast", "next episode",
@@ -1418,12 +1462,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The one way playback starts, so the playlist behind "next station" is
     /// always the list that started it — a search or the favorites. Setting
     /// `current` without `radioResults` is what used to dead-end cycling.
+    ///
+    /// She speaks when audio actually starts (`onStationStarted`), not here:
+    /// the controller may have to open a playlist and skip dead stations.
     private func playStations(_ stations: [RadioController.Station], at index: Int) {
         guard stations.indices.contains(index) else { return }
         radioResults = stations
         radioIndex = index
-        radio.play(station: stations[index])
-        voice.speak("Playing \(stations[index].name).", force: true)
+        radio.playAttempt(stations, from: index)
+    }
+
+    /// Remember a yes/no question. The wake word already ducked playback;
+    /// the spoken question unducks itself when it finishes.
+    private func ask(_ prompt: String, _ pending: Awaiting) {
+        awaiting = pending
+        awaitingUntil = Date().addingTimeInterval(25)
+        voice.speak(prompt, force: true)
+    }
+
+    private func runAwaiting(_ pending: Awaiting) {
+        switch pending {
+        case .command(let command):
+            executeVoiceCommand(command)
+        case .spotify(let name, let track, let context, let playlist):
+            let hit = spotify.playConfirmed(name: name, trackURI: track,
+                                            context: context, playlist: playlist)
+            voice.speak(hit.isPlaylist ? "Playing \(hit.name)."
+                                       : "Playing \(hit.name) on Spotify.",
+                        force: true)
+        }
     }
 
     /// The one place a Reader is made, so its speech always gates the mic —

@@ -639,4 +639,270 @@ enum VoiceCommands {
         default: return nil
         }
     }
+
+    /// Exact phrases the harness walks. `match` is still the authority —
+    /// this list is the same table, so a phrase that falls out of `match`
+    /// fails the harness.
+    static var registeredPhrases: [(capability: String, phrase: String, command: VoiceCommand)] {
+        phraseBook
+    }
+
+    static func capability(of command: VoiceCommand) -> String {
+        switch command {
+        case .switchBackend, .hideSprite, .showSprite, .stopTalking, .openSettings,
+             .openHelp, .reloadChat, .restart, .voiceOff, .voiceOn, .backgroundOn,
+             .backgroundOff, .startConversation, .endConversation:
+            return "session"
+        case .readFile, .pauseReading, .resumeReading, .backUp, .skipAhead,
+             .bookmark, .stopReading:
+            return "reader"
+        case .pauseMedia, .resumeMedia, .nextTrack, .previousTrack, .whatPlaying:
+            return "media"
+        case .playSpotify, .setSpotifyVolume:
+            return "spotify"
+        case .generateImage, .generatePendingImage:
+            return "image"
+        case .playRadio, .stopRadio, .nextEpisode, .previousEpisode, .playEpisode,
+             .whatEpisode, .nextStation, .saveStation, .whatStation:
+            return "radio"
+        case .setAlarm, .setReminder, .setBriefing, .cancelAlarms, .listAlarms:
+            return "scheduler"
+        case .define:
+            return "dictionary"
+        case .inspireMe, .relaxMe:
+            return "quotes"
+        case .lookUp, .onThisDay:
+            return "wiki"
+        case .weather:
+            return "weather"
+        case .answer:
+            return "calc"
+        }
+    }
+
+    /// Sure match, or one close mishearing worth confirming. Nil means the
+    /// words are a sentence for the model. `match` stays the exact path,
+    /// including the follow-up session flag; this only adds the politeness
+    /// strip and the "did you mean" step.
+    static func resolve(_ text: String) -> IntentResolution? {
+        let s = prepare(text)
+        if let cmd = match(s) {
+            return IntentResolution(decision: .act, command: cmd, prompt: "",
+                                    capability: capability(of: cmd))
+        }
+        if let fuzzy = fuzzyPhrase(s) { return fuzzy }
+        return fuzzyTemplate(s)
+    }
+
+    static func isYes(_ text: String) -> Bool {
+        ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "do it",
+         "please", "confirm", "go ahead"].contains(prepare(text))
+    }
+
+    static func isNo(_ text: String) -> Bool {
+        ["no", "nope", "cancel", "never mind", "stop", "don't"].contains(prepare(text))
+    }
+
+    /// Normalize, then drop a leading politeness and a trailing "please".
+    static func prepare(_ text: String) -> String {
+        var t = normalize(text)
+        let leading = ["please ", "can you ", "could you ", "would you ", "will you ",
+                       "hey ", "ok ", "okay "]
+        var progress = true
+        while progress {
+            progress = false
+            for prefix in leading where t.hasPrefix(prefix) {
+                t.removeFirst(prefix.count)
+                progress = true
+            }
+        }
+        if t.hasSuffix(" please") { t.removeLast(" please".count) }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func fuzzyPhrase(_ s: String) -> IntentResolution? {
+        var best: (phrase: String, command: VoiceCommand, score: Double)?
+        var second = 0.0
+        for row in phraseBook {
+            let score = SpeechMatch.phraseScore(s, row.phrase)
+            if score > (best?.score ?? 0) {
+                second = best?.score ?? 0
+                best = (row.phrase, row.command, score)
+            } else if score > second {
+                second = score
+            }
+        }
+        guard let best, best.score >= 0.84 else { return nil }
+        if best.score - second < 0.05, second >= 0.84 { return nil }
+        let decision: IntentResolution.Decision = best.score >= 0.94 ? .act : .confirm
+        return IntentResolution(decision: decision, command: best.command,
+                                prompt: "Did you mean \(best.phrase)?",
+                                capability: capability(of: best.command))
+    }
+
+    private static func fuzzyTemplate(_ s: String) -> IntentResolution? {
+        if let hit = fuzzyRadio(s) { return hit }
+        if let hit = fuzzySpotify(s) { return hit }
+        if let hit = fuzzyRead(s) { return hit }
+        if let hit = fuzzyAlarm(s) { return hit }
+        return nil
+    }
+
+    private static func confirm(_ command: VoiceCommand, _ prompt: String) -> IntentResolution {
+        IntentResolution(decision: .confirm, command: command, prompt: prompt,
+                         capability: capability(of: command))
+    }
+
+    private static func fuzzyRadio(_ s: String) -> IntentResolution? {
+        var tokens = SpeechMatch.tokens(s)
+        guard let first = tokens.first, SpeechMatch.sameSound(first, "play") else { return nil }
+        if tokens.count >= 2, tokens[1] == "some" { tokens.remove(at: 1) }
+        guard let last = tokens.last, last != "radio", SpeechMatch.sameSound(last, "radio")
+        else { return nil }
+        let genre = tokens.dropFirst().dropLast().joined(separator: " ")
+        guard !genre.isEmpty else { return nil }
+        return confirm(.playRadio(genre), "Did you mean play \(genre) radio?")
+    }
+
+    private static func fuzzySpotify(_ s: String) -> IntentResolution? {
+        let tokens = SpeechMatch.tokens(s)
+        guard tokens.count >= 3 else { return nil }
+        let prev = tokens[tokens.count - 2]
+        let last = tokens[tokens.count - 1]
+        guard prev == "on", last != "spotify", SpeechMatch.sameSound(last, "spotify")
+        else { return nil }
+        let rebuilt = tokens.dropLast().joined(separator: " ") + " spotify"
+        guard let query = spotifyQuery(rebuilt) else { return nil }
+        return confirm(.playSpotify(query), "Did you mean play \(query) on Spotify?")
+    }
+
+    private static func fuzzyRead(_ s: String) -> IntentResolution? {
+        let tokens = SpeechMatch.tokens(s)
+        guard tokens.count >= 3, tokens[1] == "me",
+              tokens[0] != "read", SpeechMatch.sameSound(tokens[0], "read")
+        else { return nil }
+        let name = tokens.dropFirst(2).joined(separator: " ")
+        guard !name.isEmpty else { return nil }
+        return confirm(.readFile(name), "Did you mean read me \(name)?")
+    }
+
+    private static func fuzzyAlarm(_ s: String) -> IntentResolution? {
+        var tokens = SpeechMatch.tokens(s)
+        guard tokens.first == "set",
+              let idx = tokens.firstIndex(where: {
+                  $0 != "alarm" && $0 != "timer"
+                      && (SpeechMatch.sameSound($0, "alarm") || SpeechMatch.sameSound($0, "timer"))
+              })
+        else { return nil }
+        let word = tokens[idx]
+        let canonical = SpeechMatch.sameSound(word, "timer")
+            && !SpeechMatch.sameSound(word, "alarm") ? "timer" : "alarm"
+        tokens[idx] = canonical
+        guard let cmd = match(tokens.joined(separator: " ")) else { return nil }
+        let spoken = canonical == "timer" ? "set a timer" : "set an alarm"
+        return confirm(cmd, "Did you mean \(spoken)?")
+    }
+
+    private static let phraseBook: [(capability: String, phrase: String, command: VoiceCommand)] = [
+        ("session", "go quiet", .hideSprite),
+        ("session", "come back", .showSprite),
+        ("session", "show yourself", .showSprite),
+        ("session", "hide yourself", .hideSprite),
+        ("session", "hide", .hideSprite),
+        ("session", "stop talking", .stopTalking),
+        ("session", "be quiet", .stopTalking),
+        ("session", "open settings", .openSettings),
+        ("session", "voice settings", .openSettings),
+        ("session", "open help", .openHelp),
+        ("session", "help", .openHelp),
+        ("session", "reload chat", .reloadChat),
+        ("session", "reload", .reloadChat),
+        ("session", "restart hermes", .restart),
+        ("session", "turn voice off", .voiceOff),
+        ("session", "stop listening", .voiceOff),
+        ("session", "turn voice on", .voiceOn),
+        ("session", "start listening", .voiceOn),
+        ("session", "background mode on", .backgroundOn),
+        ("session", "voice only", .backgroundOn),
+        ("session", "voice replies only", .backgroundOn),
+        ("session", "background mode off", .backgroundOff),
+        ("session", "show windows", .backgroundOff),
+        ("media", "pause music", .pauseMedia),
+        ("media", "pause the music", .pauseMedia),
+        ("media", "pause podcast", .pauseMedia),
+        ("media", "pause spotify", .pauseMedia),
+        ("media", "stop spotify", .pauseMedia),
+        ("media", "stop the music", .pauseMedia),
+        ("media", "stop music", .pauseMedia),
+        ("media", "stop the podcast", .pauseMedia),
+        ("media", "stop playing music", .pauseMedia),
+        ("media", "pause the podcast", .pauseMedia),
+        ("media", "play music", .resumeMedia),
+        ("media", "resume music", .resumeMedia),
+        ("media", "play the music", .resumeMedia),
+        ("media", "play podcast", .resumeMedia),
+        ("media", "play the podcast", .resumeMedia),
+        ("media", "resume the podcast", .resumeMedia),
+        ("media", "resume the music", .resumeMedia),
+        ("media", "next track", .nextTrack),
+        ("media", "skip song", .nextTrack),
+        ("media", "next song", .nextTrack),
+        ("media", "previous track", .previousTrack),
+        ("media", "go back a track", .previousTrack),
+        ("media", "what's playing", .whatPlaying),
+        ("media", "what song is this", .whatPlaying),
+        ("media", "what's this song", .whatPlaying),
+        ("image", "generate that image", .generatePendingImage),
+        ("image", "show me the picture", .generatePendingImage),
+        ("image", "yes show me", .generatePendingImage),
+        ("radio", "play radio", .playRadio("")),
+        ("radio", "next episode", .nextEpisode),
+        ("radio", "skip the episode", .nextEpisode),
+        ("radio", "skip episode", .nextEpisode),
+        ("radio", "skip this episode", .nextEpisode),
+        ("radio", "previous episode", .previousEpisode),
+        ("radio", "last episode", .previousEpisode),
+        ("radio", "go back an episode", .previousEpisode),
+        ("radio", "what episode is this", .whatEpisode),
+        ("radio", "stop the radio", .stopRadio),
+        ("radio", "stop radio", .stopRadio),
+        ("radio", "next station", .nextStation),
+        ("radio", "next radio station", .nextStation),
+        ("radio", "save this station", .saveStation),
+        ("radio", "save station", .saveStation),
+        ("radio", "what's playing on the radio", .whatStation),
+        ("radio", "what station is this", .whatStation),
+        ("scheduler", "cancel the alarm", .cancelAlarms),
+        ("scheduler", "cancel alarm", .cancelAlarms),
+        ("scheduler", "cancel the alarms", .cancelAlarms),
+        ("scheduler", "cancel my alarms", .cancelAlarms),
+        ("scheduler", "stop the alarm", .cancelAlarms),
+        ("scheduler", "stop alarm", .cancelAlarms),
+        ("scheduler", "cancel the timer", .cancelAlarms),
+        ("scheduler", "what alarms are set", .listAlarms),
+        ("scheduler", "what alarms do i have", .listAlarms),
+        ("scheduler", "what's scheduled", .listAlarms),
+        ("scheduler", "what is scheduled", .listAlarms),
+        ("quotes", "i need inspiration", .inspireMe),
+        ("quotes", "i need some inspiration", .inspireMe),
+        ("quotes", "inspire me", .inspireMe),
+        ("quotes", "i need motivation", .inspireMe),
+        ("quotes", "motivate me", .inspireMe),
+        ("quotes", "i need to relax", .relaxMe),
+        ("quotes", "i need to chill", .relaxMe),
+        ("quotes", "help me relax", .relaxMe),
+        ("quotes", "calm me down", .relaxMe),
+        ("quotes", "i need to calm down", .relaxMe),
+        ("quotes", "i need some zen", .relaxMe),
+    ]
+}
+
+/// What `resolve` decided. `confirm` is a close mishearing: the app asks
+/// before acting, and a later "yes" runs `command`.
+struct IntentResolution: Equatable {
+    enum Decision: Equatable { case act, confirm }
+    var decision: Decision
+    var command: VoiceCommand
+    var prompt: String
+    var capability: String
 }

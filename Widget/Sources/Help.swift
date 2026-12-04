@@ -200,13 +200,17 @@ final class HelpWindow: NSWindowController {
 
         *"play jazz radio"* — anything of the form *play X radio*, with an \
         optional *some* — searches the public radio-browser.info directory for \
-        that tag and plays the most popular match. If nothing matches the tag \
+        that tag. A playlist (PLS or M3U) is opened first, and a station that \
+        doesn't actually start playing is skipped for the next one, up to five. \
+        If none of them come on, she says so. If nothing matches the tag \
         it searches station names instead, so *"play plaza one radio"* finds \
         the station by name. That search leaves your \
         machine; nothing else about the station commands does. *"next station"* \
         walks the rest of the results, *"stop the radio"* ends it, *"save this \
         station"* keeps it, after which *"play radio"* on its own starts from \
-        your saved ones and *"what station is this"* names the current one.
+        your saved ones and *"what station is this"* names the current one. \
+        A name she isn't sure of — a saved station, a Spotify result — is a \
+        *"did you mean…"* question; *"yes"* plays it and *"no"* drops it.
 
         *"play sleep with me podcast"* — podcasts live in the same saved list \
         as radio stations, and *play X podcast* checks that list before it \

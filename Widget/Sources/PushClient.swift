@@ -53,6 +53,13 @@ final class PushClient: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         buffer.append(data)
+        // A stream that never sends a blank line would keep this buffer for
+        // the life of the process. A real push frame is a short JSON line.
+        if buffer.count > 1_048_576 {
+            buffer.removeAll()
+            NSLog("push: dropped an oversized event")
+            return
+        }
         // SSE frames are separated by a blank line. A frame can arrive split
         // across packets, so parse only what is complete and keep the rest.
         let separator = Data("\n\n".utf8)

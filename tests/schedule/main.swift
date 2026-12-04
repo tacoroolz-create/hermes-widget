@@ -1,7 +1,8 @@
 // Self-check for the spoken time grammar and the scheduler's voice commands.
 //
 //   swiftc -o /tmp/test_schedule tests/schedule/main.swift \
-//       Widget/Sources/Scheduler.swift Widget/Sources/VoiceCommands.swift && /tmp/test_schedule
+//       Widget/Sources/Scheduler.swift Widget/Sources/VoiceCommands.swift \
+//       Widget/Sources/SpeechMatch.swift && /tmp/test_schedule
 //
 // No framework: asserts and a main, the same as the Python tests next door.
 // It lives in its own directory because top-level code only compiles in a
@@ -31,7 +32,9 @@ func check(_ phrase: String, _ expect: (Int, Int, Int, Int), daily: Bool = false
 check("7 am", (8, 13, 7, 0))
 check("at 7:30 am", (8, 13, 7, 30))
 check("7 p.m.", (8, 12, 19, 0))
+check("7.30 pm", (8, 12, 19, 30))
 check("19:05", (8, 12, 19, 5))
+check("19.05", (8, 12, 19, 5))
 check("12 am", (8, 13, 0, 0))
 check("12 pm", (8, 12, 12, 0))
 check("tomorrow at 6 am", (8, 13, 6, 0))
@@ -45,6 +48,7 @@ check("in 10 minutes", (8, 12, 9, 10))
 check("in ten minutes", (8, 12, 9, 10))
 check("in 2 hours", (8, 12, 11, 0))
 check("in 30 seconds", (8, 12, 9, 0))
+check("in half an hour", (8, 12, 9, 30))
 
 // Nonsense falls through to the AI.
 for junk in ["", "sometime", "in 10 bananas", "at 99", "at 7:99 am", "in minutes"] {

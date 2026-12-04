@@ -123,9 +123,16 @@ final class Scheduler {
             guard e.repeats == .daily else { return nil }
             // Roll forward past every missed day (asleep over a weekend) so a
             // daily entry fires once, not once per day it slept through.
+            // A nil date used to fall back to `now`, and `now <= now` never
+            // ends — the timer callback then hung the main thread.
             var next = e
+            var steps = 0
             while next.fire <= now {
-                next.fire = Calendar.current.date(byAdding: .day, value: 1, to: next.fire) ?? now
+                steps += 1
+                guard steps < 4000,
+                      let rolled = Calendar.current.date(byAdding: .day, value: 1, to: next.fire),
+                      rolled > next.fire else { return nil }
+                next.fire = rolled
             }
             return next
         }
@@ -193,7 +200,14 @@ enum ScheduleTime {
 
         // "in 10 minutes" / "in an hour" — a timer. Never repeats.
         if s.hasPrefix("in ") {
-            let parts = String(s.dropFirst(3)).split(separator: " ").map(String.init)
+            let rest = String(s.dropFirst(3))
+            if rest == "half an hour" || rest == "half an hr" {
+                return (now.addingTimeInterval(1800), false)
+            }
+            if rest == "an hour and a half" {
+                return (now.addingTimeInterval(5400), false)
+            }
+            let parts = rest.split(separator: " ").map(String.init)
             guard parts.count >= 2, let n = number(parts[0]) else { return nil }
             let unit = parts[1]
             let seconds: Double
@@ -241,9 +255,19 @@ enum ScheduleTime {
 
     /// "7", "7:30", "7 am", "7:30pm", "19:05" → (hour, minute) in 24h.
     private static func clock(_ text: String) -> (Int, Int)? {
-        var s = text.replacingOccurrences(of: ".", with: "")
-            .replacingOccurrences(of: " o'clock", with: "")
+        var s = text.replacingOccurrences(of: " o'clock", with: "")
             .trimmingCharacters(in: .whitespaces)
+        // "7 p.m." needs its dots removed, but "7.30" is a clock, not a
+        // sentence. Strip the meridian first, then turn a dotted time into
+        // a colon, and only then drop leftover periods.
+        for (raw, repl) in [("a.m.", "am"), ("p.m.", "pm"), ("a.m", "am"), ("p.m", "pm")] {
+            s = s.replacingOccurrences(of: raw, with: repl)
+        }
+        if let range = s.range(of: #"(\d{1,2})\.(\d{2})"#, options: .regularExpression) {
+            let swapped = s[range].replacingOccurrences(of: ".", with: ":")
+            s.replaceSubrange(range, with: swapped)
+        }
+        s = s.replacingOccurrences(of: ".", with: "")
         var pm: Bool?
         for suffix in ["am", "pm"] where s.hasSuffix(suffix) {
             pm = suffix == "pm"

@@ -89,17 +89,26 @@ enum Voicebox {
     /// SSE here would be a parser and a connection to keep alive.
     private static func wait(for id: String, base: String) -> Data? {
         let deadline = Date().addingTimeInterval(180)  // a cold model load, once
+        var misses = 0
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.5)
-            guard let url = endpoint(base, "history/\(id)"),
-                  let data = try? Data(contentsOf: url),
+            guard let url = endpoint(base, "history/\(id)") else { return nil }
+            // `Data(contentsOf:)` has no timeout — a server that accepts the
+            // connection and never answers pinned this thread, and the first
+            // 404 (the row not written yet) aborted the whole generation.
+            guard let data = fetch(url, timeout: 5),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let status = json["status"] as? String
-            else { return nil }
+            else {
+                misses += 1
+                if misses >= 6 { return nil }
+                continue
+            }
+            misses = 0
             switch status {
             case "completed":
                 guard let audio = endpoint(base, "audio/\(id)") else { return nil }
-                return try? Data(contentsOf: audio)
+                return fetch(audio, timeout: 30)
             case "generating", "pending", "queued":
                 continue
             default:
@@ -108,6 +117,24 @@ enum Voicebox {
             }
         }
         return nil
+    }
+
+    /// A short request with a real timeout. Called off the main thread and
+    /// off URLSession's delegate queue, so the wait cannot deadlock either.
+    private static func fetch(_ url: URL, timeout: TimeInterval) -> Data? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        let sem = DispatchSemaphore(value: 0)
+        var result: Data?
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            if let data, !data.isEmpty,
+               (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0) {
+                result = data
+            }
+            sem.signal()
+        }.resume()
+        guard sem.wait(timeout: .now() + timeout + 1) == .success else { return nil }
+        return result
     }
 
     /// Both custom voice servers take an address typed by hand into the same
