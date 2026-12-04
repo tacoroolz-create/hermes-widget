@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-04
+- The status menu opens under the icon that was clicked. With a menu bar on every display, AppKit's automatic status menu was mirrored onto the other screen. The menu is popped up from the button's window, converted to screen coordinates, and clamped to that window's screen. Her right-click bubble uses her window's screen the same way.
 - The idle clock treats a wrapped timestamp that lands an ulp short of a step boundary as the next cell, so `cell(at: t + duration)` matches `cell(at: t)`. The idle animation's `beginTime` is a plain `CFTimeInterval`, not the optional epoch. The Mac unit build compiles `IdleCycle.swift` next to `Sprite.swift`.
 - Idle art shares one anchor. `neutral.png` fitted into the 296×444 cell is the reference. `idle_strip.png` was about 13px left of that and 1px high, so every fidget cut in with a jump; each cell is shifted 13px right and 1px down, which keeps the weight-shift (cell 25 is still ~5px left of cell 0). Fidget and focus endpoints were already within half a pixel and were not resampled. The 0.35s cross-fade is gone. A fidget now waits until the strip is on its rest cell and resumes the same cycle afterwards, instead of restarting it at time zero — that restart was eating the weight-shift, which only begins after the opening hold.
 - The thought-bubble menu resolves an item's target before asking `responds(to:)`. `NSApp` is an implicitly unwrapped optional, so folding it into `??` left the target optional and the Mac build would not compile.

@@ -71,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var generation: GenerationController?
     private var generationWindow: GenerationWindow?
     private var statusItem: NSStatusItem?
+    /// Not assigned to the status item. AppKit's automatic status menu opens
+    /// on the other display when every screen has a menu bar.
+    private var statusMenu: NSMenu?
     /// Right-click menu beside Vera. The status item keeps a normal NSMenu.
     private let thoughtMenu = ThoughtMenuController()
     private var hotkey: Hotkey?
@@ -601,6 +604,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.button?.title = "H"
         }
         item.button?.toolTip = "Hermes"
+        item.button?.target = self
+        item.button?.action = #selector(openStatusMenu(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         // Three groups — how she looks, who answers, how she talks — plus the
         // app's own housekeeping. Only the two toggles used every day stay at
@@ -714,10 +720,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
 
-        item.menu = menu
+        // Leave item.menu unset. With a menu bar on every display, AppKit
+        // mirrors that automatic menu onto the other screen. openStatusMenu
+        // anchors it to the button that was clicked.
+        statusMenu = menu
         statusItem = item
         // Same items as the status menu. Right-click draws them as a thought
-        // bubble; the menu-bar icon stays a system menu.
+        // bubble beside her, on her window's screen.
         sprite.contextMenu = menu
         sprite.onContextMenu = { [weak self, weak sprite] in
             guard let self, let sprite, let menu = sprite.contextMenu else { return }
@@ -727,6 +736,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.thoughtMenu.show(menu: menu, near: sprite.headAnchor, beside: sprite.window)
             }
         }
+    }
+
+    /// The status button's window is the display that was clicked. Its frame,
+    /// converted to screen coordinates, is the menu's top-left.
+    @objc private func openStatusMenu(_ sender: NSStatusBarButton) {
+        let button = statusItem?.button ?? sender
+        guard let window = button.window, let menu = statusMenu else { return }
+        let onScreen = window.convertToScreen(button.convert(button.bounds, to: nil))
+        guard let screen = window.screen else { return }
+        menu.update()
+        let display = MenuPlacement.Display(
+            frame: MenuPlacement.Rect(x: Double(screen.frame.minX), y: Double(screen.frame.minY),
+                                      width: Double(screen.frame.width), height: Double(screen.frame.height)),
+            visible: MenuPlacement.Rect(x: Double(screen.visibleFrame.minX), y: Double(screen.visibleFrame.minY),
+                                        width: Double(screen.visibleFrame.width), height: Double(screen.visibleFrame.height)))
+        let buttonRect = MenuPlacement.Rect(x: Double(onScreen.minX), y: Double(onScreen.minY),
+                                            width: Double(onScreen.width), height: Double(onScreen.height))
+        let menuSize = MenuPlacement.Size(width: Double(menu.size.width), height: Double(menu.size.height))
+        let topLeft = MenuPlacement.statusMenuTopLeft(button: buttonRect, menu: menuSize, display: display)
+        button.isHighlighted = true
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: CGFloat(topLeft.x), y: CGFloat(topLeft.y)),
+                   in: nil)
+        button.isHighlighted = false
     }
 
     private func submenu(_ menu: NSMenu, titled title: String, tag: Int = 0) -> NSMenuItem {
