@@ -97,14 +97,17 @@ enum SpeechMatch {
     /// genuinely fork — C and G before E/I/Y — which is the Double Metaphone
     /// distinction worth keeping without the rest of that table.
     static func keys(_ word: String) -> (primary: String, alternate: String) {
-        let chars = Array(word.lowercased().filter { $0.isLetter })
+        let chars: [Swift.Character] = Array(word.lowercased().filter { $0.isLetter })
         guard !chars.isEmpty else { return ("", "") }
         return (encode(chars, soft: true), encode(chars, soft: false))
     }
 
-    private static func encode(_ chars: [Character], soft: Bool) -> String {
+    /// `Swift.Character`, not the app's `enum Character` in Character.swift.
+    /// That enum is in the same module, so an unqualified `Character` is the
+    /// roster type and this function does not compile.
+    private static func encode(_ chars: [Swift.Character], soft: Bool) -> String {
         var out = ""
-        var prev: Character = "\0"
+        var prev: Swift.Character = "\0"
         var i = 0
         while i < chars.count {
             let ch = chars[i]
@@ -117,7 +120,7 @@ enum SpeechMatch {
             }
             if vowel {
                 if out.isEmpty {
-                    let v: Character = ch == "y" ? "a" : ch
+                    let v: Swift.Character = ch == "y" ? "a" : ch
                     out.append(v)
                     prev = v
                 }
@@ -135,7 +138,7 @@ enum SpeechMatch {
                 continue
             }
 
-            let mapped: Character
+            let mapped: Swift.Character
             switch ch {
             case "b": mapped = "b"
             case "f", "v": mapped = "f"

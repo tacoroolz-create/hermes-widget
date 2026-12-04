@@ -29,6 +29,14 @@ let urls = StreamList.streams(in: m3u, base: base)
 assert(urls.map(\.absoluteString) == [
     "http://jazz.example/live", "http://example.com/stations/alt.mp3",
 ], "\(urls)")
+// A playlist file is not a directory. Sibling, child, and parent paths
+// resolve against the folder that contains the .m3u.
+assert(StreamList.resolve("alt.mp3", base: base)?.absoluteString
+       == "http://example.com/stations/alt.mp3")
+assert(StreamList.resolve("nested/alt.mp3", base: base)?.absoluteString
+       == "http://example.com/stations/nested/alt.mp3")
+assert(StreamList.resolve("../live.mp3", base: base)?.absoluteString
+       == "http://example.com/live.mp3")
 
 assert(StreamList.classify(status: 200, contentType: "audio/mpeg", icy: false,
                            url: base, body: Data()) == .audio)

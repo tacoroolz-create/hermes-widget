@@ -53,6 +53,11 @@ if command -v swiftc >/dev/null 2>&1; then
 		tests/intent/main.swift \
 		Widget/Sources/VoiceCommands.swift \
 		Widget/Sources/SpeechMatch.swift && build/intent_test"
+	# `enum Character` in this file is the app's roster type. Compiling it
+	# beside SpeechMatch is what catches an unqualified Swift.Character.
+	run "character shadow" "swiftc -o build/shadow_test \
+		tests/shadow/main.swift \
+		Widget/Sources/SpeechMatch.swift && build/shadow_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"

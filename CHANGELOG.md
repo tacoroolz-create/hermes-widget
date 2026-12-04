@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-04
+- SpeechMatch spells `Swift.Character`. The app's `enum Character` is in the same module and an unqualified `Character` is that roster type, so the Mac build failed. `tests/shadow/main.swift` compiles SpeechMatch next to an enum of the same name, and the Mac unit build compiles it next to `Character.swift`.
+- Playlist paths are resolved against the folder that contains the `.m3u`, not with `URL(string:relativeTo:)`. On Apple's Foundation that call does not replace the last path segment of a file URL, so `alt.mp3` beside `stations/jazz.m3u` was not `stations/alt.mp3`.
+
 ## 2026-12-02
 - Spoken commands are a registry alongside the existing matcher: `resolve` returns act or "did you mean". `tests/intent/main.swift` runs every registered phrase with no microphone. Politeness ("could you please") is stripped before matching.
 - Close mishearings of a registered phrase ask once instead of guessing or sending the words to the model. Station names can be scored with `SpeechMatch`.

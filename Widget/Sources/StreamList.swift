@@ -88,12 +88,79 @@ enum StreamList {
         return urls
     }
 
+    /// An absolute http(s) URL is used as written. Anything else is a path
+    /// relative to the playlist file.
+    ///
+    /// Resolved by hand, not with `URL(string:relativeTo:)`. On Apple's
+    /// Foundation a base whose path does not end in `/` — every `.m3u` —
+    /// does not replace the last segment the way RFC 3986 does, so `alt.mp3`
+    /// next to `stations/jazz.m3u` does not become `stations/alt.mp3`.
     static func resolve(_ raw: String, base: URL) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let url = URL(string: trimmed), let scheme = url.scheme, scheme.hasPrefix("http") {
+        if let url = URL(string: trimmed),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
             return url
         }
-        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: true),
+              components.host != nil else { return nil }
+
+        let (refPath, query, fragment) = splitReference(trimmed)
+        if refPath.hasPrefix("//") {
+            let scheme = components.scheme ?? "http"
+            return URL(string: scheme + ":" + trimmed)
+        }
+
+        let basePath = components.path.isEmpty ? "/" : components.path
+        let directory: String
+        if basePath.hasSuffix("/") {
+            directory = basePath
+        } else if let slash = basePath.lastIndex(of: "/") {
+            directory = String(basePath[...slash])
+        } else {
+            directory = "/"
+        }
+
+        let merged = refPath.hasPrefix("/") ? refPath : directory + refPath
+        let path = normalizePath(merged)
+        components.path = path.isEmpty ? "/" : path
+        components.query = query
+        components.fragment = fragment
+        return components.url
+    }
+
+    /// Path, query, and fragment of a relative playlist reference.
+    private static func splitReference(_ raw: String) -> (String, String?, String?) {
+        var rest = raw
+        var fragment: String?
+        if let hash = rest.firstIndex(of: "#") {
+            fragment = String(rest[rest.index(after: hash)...])
+            rest = String(rest[..<hash])
+        }
+        var query: String?
+        if let mark = rest.firstIndex(of: "?") {
+            query = String(rest[rest.index(after: mark)...])
+            rest = String(rest[..<mark])
+        }
+        return (rest, query, fragment)
+    }
+
+    /// Collapse `.` and `..` so a playlist entry like `../live.mp3` leaves
+    /// the playlist's directory.
+    private static func normalizePath(_ path: String) -> String {
+        let absolute = path.hasPrefix("/")
+        var parts: [String] = []
+        for segment in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if segment == "." { continue }
+            if segment == ".." {
+                if !parts.isEmpty { parts.removeLast() }
+                continue
+            }
+            parts.append(String(segment))
+        }
+        let joined = parts.joined(separator: "/")
+        if absolute { return "/" + joined }
+        return joined
     }
 }
