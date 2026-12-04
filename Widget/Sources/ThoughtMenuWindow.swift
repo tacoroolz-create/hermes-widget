@@ -149,7 +149,7 @@ final class ThoughtMenuController {
         menu.update()
         enableReachableItems(menu)
         isUpdating = false
-        guard let visible = screenRect(containing: anchor),
+        guard let visible = visibleFrame(near: anchor, host: host),
               let level = makeLevel(menu: menu, anchor: layoutPoint(anchor), screen: layoutRect(visible))
         else { return }
         previousKey = prior
@@ -265,7 +265,8 @@ final class ThoughtMenuController {
         enableReachableItems(sub)
         isUpdating = false
         guard let point = submenuAnchor(item, in: level),
-              let visible = screenRect(containing: point),
+              let visible = level.panel.screen?.visibleFrame ?? visibleFrame(containing: point),
+              visible.width > 1, visible.height > 1,
               let child = makeLevel(menu: sub, anchor: layoutPoint(point), screen: layoutRect(visible))
         else { return }
         wire(child)
@@ -537,10 +538,30 @@ final class ThoughtMenuController {
         }
     }
 
-    private func screenRect(containing point: NSPoint) -> NSRect? {
-        let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame, visible.width > 1, visible.height > 1 else { return nil }
-        return visible
+    /// Her window's screen when she is on it. Otherwise the display whose
+    /// frame contains the point. `NSScreen.main` is whichever display has
+    /// the keyboard, which is the wrong one when she stands on the other.
+    private func visibleFrame(near anchor: NSPoint, host: NSWindow?) -> NSRect? {
+        if let screen = host?.screen {
+            return screen.visibleFrame
+        }
+        return visibleFrame(containing: anchor)
+    }
+
+    private func visibleFrame(containing point: NSPoint) -> NSRect? {
+        let screens = NSScreen.screens.map { screen in
+            MenuPlacement.Display(
+                frame: MenuPlacement.Rect(x: Double(screen.frame.minX), y: Double(screen.frame.minY),
+                                          width: Double(screen.frame.width), height: Double(screen.frame.height)),
+                visible: MenuPlacement.Rect(x: Double(screen.visibleFrame.minX), y: Double(screen.visibleFrame.minY),
+                                            width: Double(screen.visibleFrame.width), height: Double(screen.visibleFrame.height)))
+        }
+        guard let found = MenuPlacement.display(containing: MenuPlacement.Point(x: Double(point.x), y: Double(point.y)),
+                                                screens: screens) else { return nil }
+        let visible = found.visible
+        guard visible.width > 1, visible.height > 1 else { return nil }
+        return NSRect(x: CGFloat(visible.x), y: CGFloat(visible.y),
+                      width: CGFloat(visible.width), height: CGFloat(visible.height))
     }
 
     private func layoutPoint(_ point: NSPoint) -> ThoughtLayout.Point {

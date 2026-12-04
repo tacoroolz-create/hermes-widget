@@ -80,6 +80,10 @@ if command -v swiftc >/dev/null 2>&1; then
 	run "idle cycle" "swiftc -o build/idlecycle_test \
 		tests/idlecycle/main.swift \
 		Widget/Sources/IdleCycle.swift && build/idlecycle_test"
+	run "menu screen" "swiftc -o build/menuscreen_test \
+		tests/menuscreen/main.swift \
+		Widget/Sources/MenuPlacement.swift \
+		Widget/Sources/ThoughtLayout.swift && build/menuscreen_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"
