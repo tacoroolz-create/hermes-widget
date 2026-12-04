@@ -71,6 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var generation: GenerationController?
     private var generationWindow: GenerationWindow?
     private var statusItem: NSStatusItem?
+    /// Right-click menu beside Vera. The status item keeps a normal NSMenu.
+    private let thoughtMenu = ThoughtMenuController()
     private var hotkey: Hotkey?
     /// The panic stop, ⌥Escape. Separate from `hotkey` so one being taken by
     /// another app does not cost the other.
@@ -583,6 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func screensChanged() {
         sprite?.clampToScreen()
         bubble.hide()
+        thoughtMenu.close()
     }
 
     // MARK: - Menu bar
@@ -713,7 +716,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         item.menu = menu
         statusItem = item
-        sprite.contextMenu = menu  // right-clicking her gets the same menu
+        // Same items as the status menu. Right-click draws them as a thought
+        // bubble; the menu-bar icon stays a system menu.
+        sprite.contextMenu = menu
+        sprite.onContextMenu = { [weak self, weak sprite] in
+            guard let self, let sprite, let menu = sprite.contextMenu else { return }
+            if self.thoughtMenu.isOpen {
+                self.thoughtMenu.close()
+            } else {
+                self.thoughtMenu.show(menu: menu, near: sprite.headAnchor, beside: sprite.window)
+            }
+        }
     }
 
     private func submenu(_ menu: NSMenu, titled title: String, tag: Int = 0) -> NSMenuItem {
@@ -2205,6 +2218,14 @@ extension NSMenu {
 // Menu titles and checkmarks are computed when the menu opens — they track
 // state that changes from three different places.
 extension AppDelegate: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        // The status item is about to show the real NSMenu. Put the bubble away
+        // so the two are not on screen together. Ignored while the bubble
+        // itself is refreshing that menu.
+        guard !thoughtMenu.isUpdating else { return }
+        thoughtMenu.close()
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         if let item = menu.deepItem(withTag: Tag.chat) {
             item.title = (chat?.isShown ?? false) ? "Hide Chat" : "Show Chat"

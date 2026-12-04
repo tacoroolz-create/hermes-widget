@@ -70,6 +70,11 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/IdleFidgets.swift \
 		Widget/Sources/FocusTime.swift \
 		Widget/Sources/SpeechMatch.swift && build/fidget_test"
+	# Layout only. ThoughtMenuWindow.swift is AppKit, and this file never
+	# mentions Character, so the roster enum cannot shadow Swift.Character.
+	run "thought menu" "swiftc -o build/thought_test \
+		tests/thought/main.swift \
+		Widget/Sources/ThoughtLayout.swift && build/thought_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"
