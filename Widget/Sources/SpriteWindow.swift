@@ -10,8 +10,10 @@ final class SpriteWindowController: NSWindowController {
     var onDrop: (([URL]) -> Void)? {
         didSet { spriteView.onDrop = onDrop }
     }
-    /// The right-click / status-bar menu, shared with the menu bar item.
-    var contextMenu: NSMenu? { didSet { spriteView.menu = contextMenu } }
+    /// The status-bar menu. Right-clicking her does not pop it as an NSMenu;
+    /// `onContextMenu` opens the same items in the thought bubble.
+    var contextMenu: NSMenu?
+    var onContextMenu: (() -> Void)?
 
     private let spriteView = SpriteView()
 
@@ -567,8 +569,7 @@ private final class SpriteView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard let menu else { return super.rightMouseDown(with: event) }
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        (window?.windowController as? SpriteWindowController)?.onContextMenu?()
     }
 
     // MARK: Drag and drop

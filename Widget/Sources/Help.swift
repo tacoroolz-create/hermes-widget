@@ -11,8 +11,9 @@ final class HelpWindow: NSWindowController {
     static let text = """
         **Hermes**
 
-        She lives in the menu bar. Everything below is in that menu, or in \
-        her right-click menu — they are the same menu.
+        She lives in the menu bar. Everything below is in that menu. \
+        Right-click her and the same items open as a thought bubble beside \
+        her head. The menu-bar icon stays an ordinary menu.
 
         **Chatting**
 
