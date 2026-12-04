@@ -18,6 +18,13 @@ enum VoiceCommand: Equatable {
     case voiceOn
     case backgroundOn
     case backgroundOff
+    /// Open a follow-up session. The string is whatever was said after the
+    /// trigger ("let's talk about the weather" → "about the weather"); empty
+    /// means just start listening.
+    case startConversation(String)
+    /// Close that session. Only matched while one is open — "goodbye" on its
+    /// own is still a message.
+    case endConversation
     // Reader (audiobook mode)
     case readFile(String)         // "read me X" / "read X"
     case pauseReading
@@ -34,6 +41,10 @@ enum VoiceCommand: Equatable {
     case whatPlaying
     // Spotify (search + play through the desktop app)
     case playSpotify(String)      // "play X on spotify" → search query
+    case setSpotifyVolume(Int)    // "spotify volume 50" → 0…100
+    // Image generation (explicit request, or accepting Vera's pending offer)
+    case generateImage(String)
+    case generatePendingImage
     // Web radio
     case playRadio(String)    // "play jazz radio" → genre/name; "" = play from favorites
     case stopRadio
@@ -77,7 +88,7 @@ enum VoiceCommand: Equatable {
     var isStop: Bool {
         switch self {
         case .stopTalking, .stopReading, .stopRadio, .pauseMedia,
-             .cancelAlarms, .voiceOff:
+             .cancelAlarms, .voiceOff, .endConversation:
             return true
         default:
             return false
@@ -88,8 +99,14 @@ enum VoiceCommand: Equatable {
 enum VoiceCommands {
     /// Match spoken text (wake word already stripped) to a command.
     /// Returns nil when the text should go to the AI as a normal message.
-    static func match(_ text: String) -> VoiceCommand? {
+    ///
+    /// `conversation` is the follow-up session. End phrases ("that's all",
+    /// "goodbye") only count there — outside it they are things to say to her.
+    static func match(_ text: String, conversation: Bool = false) -> VoiceCommand? {
         let s = normalize(text)
+
+        if conversation, conversationEnds.contains(s) { return .endConversation }
+        if let started = conversationStart(s) { return started }
 
         // Exact matches first — they are unambiguous.
         let exact: [String: VoiceCommand] = [
@@ -142,6 +159,9 @@ enum VoiceCommands {
             "what's playing": .whatPlaying,
             "what song is this": .whatPlaying,
             "what's this song": .whatPlaying,
+            "generate that image": .generatePendingImage,
+            "show me the picture": .generatePendingImage,
+            "yes show me": .generatePendingImage,
             // --- Web radio ---
             "play radio": .playRadio(""),
             "next episode": .nextEpisode,
@@ -261,6 +281,16 @@ enum VoiceCommands {
             if !when.isEmpty { return .setAlarm(when) }
         }
 
+        // --- Image generation ---
+        // Explicit visual verbs only. Ordinary "show me the weather" or
+        // "draw me a conclusion" must not become a paid image request.
+        for prefix in ["generate an image of ", "generate image of ",
+                       "create an image of ", "create image of ",
+                       "show me a picture of ", "draw me a picture of "] where s.hasPrefix(prefix) {
+            let prompt = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !prompt.isEmpty { return .generateImage(prompt) }
+        }
+
         // --- Dictionary ---
         if let word = defineWord(s) { return .define(word) }
 
@@ -269,6 +299,12 @@ enum VoiceCommands {
         // Runs before radio and media so "play some jazz on spotify" isn't
         // eaten by the generic "play music" contains check further down.
         if let q = spotifyQuery(s) { return .playSpotify(q) }
+        for prefix in ["set spotify volume to ", "spotify volume "] where s.hasPrefix(prefix) {
+            let raw = String(s.dropFirst(prefix.count)).replacingOccurrences(of: " percent", with: "")
+            if let percent = Int(raw), (0...100).contains(percent) {
+                return .setSpotifyVolume(percent)
+            }
+        }
 
         // --- Web radio (fuzzy) ---
         // "play jazz radio" / "play some blues radio" → extract the genre/name
@@ -377,6 +413,42 @@ enum VoiceCommands {
         }
         if let subject = lookUpSubject(s) { return .lookUp(subject) }
 
+        return nil
+    }
+
+    /// Triggers that open a follow-up session. Longer phrases first so
+    /// "start a conversation" is not eaten by "start conversation".
+    /// A remainder after these is the first message; the exact-only phrases
+    /// below are not prefixes, so "conversation mode is broken" stays a question.
+    private static let conversationPrefixes = [
+        "start a conversation",
+        "let's talk",
+        "lets talk",
+        "start conversation",
+    ]
+    private static let conversationExact = [
+        "ongoing conversation",
+        "conversation mode",
+    ]
+    /// Exact only, and only while a session is open. A longer sentence that
+    /// happens to contain one of these is still for the AI.
+    private static let conversationEnds: Set<String> = [
+        "that's all", "that is all",
+        "end the conversation", "end conversation",
+        "stop the conversation", "stop conversation",
+        "we're done", "we are done",
+        "goodbye", "good bye",
+    ]
+
+    private static func conversationStart(_ s: String) -> VoiceCommand? {
+        for phrase in conversationPrefixes {
+            if s == phrase { return .startConversation("") }
+            let prefix = phrase + " "
+            if s.hasPrefix(prefix) {
+                return .startConversation(String(s.dropFirst(prefix.count)))
+            }
+        }
+        if conversationExact.contains(s) { return .startConversation("") }
         return nil
     }
 

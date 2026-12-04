@@ -103,7 +103,7 @@ check('backend-gated commands declare a real backend', () => {
 });
 
 check('core commands work on every backend', () => {
-  for (const name of ['help', 'new', 'backend']) {
+  for (const name of ['help', 'new', 'backend', 'remember', 'imagine']) {
     const c = COMMAND_NAMES.get(name);
     assert(c, `/${name} is missing`);
     assert(!c.backends, `/${name} must not be gated to one backend`);

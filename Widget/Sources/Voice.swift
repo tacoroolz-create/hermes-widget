@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 import Speech
 
-/// Voice mode: say "Hey Hermes", whatever follows becomes a message, and her
+/// Voice mode: say "Hey Mia" (the wake word follows the character), whatever follows becomes a message, and her
 /// reply is spoken back.
 ///
 /// Both halves are the system's own — `Speech` for recognition, AVFoundation's
@@ -78,6 +78,31 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// True between the wake word and the first real word — the window where the
     /// thinking gap (if any) applies instead of the normal end-of-speech delay.
     private var wakeLanded = false
+    /// Follow-up session: utterances are commands without a wake word.
+    /// Not saved — a launch always starts on the wake word.
+    private(set) var conversationOpen = false
+    /// She is quiet and the session is collecting the next utterance.
+    private var followUpArmed = false
+    /// `speak` was asked for and the audio has not finished. `speaking` stays
+    /// false until the first buffer, which is long enough to hear her own
+    /// reply as the next turn if the window armed in that gap.
+    private var expectingSpeech = false
+    /// Bumped to cancel a follow-up arm that a newer reply has superseded.
+    private var followUpGen = 0
+    private var conversationIdleTimer: Timer?
+    /// How long silence after she finishes — with nothing said — keeps the
+    /// follow-up session open before it ends on its own. Zero means never: the
+    /// session stays open until "goodbye" or an explicit stop, so a long,
+    /// unhurried hangout does not get cut short. The default is 20 seconds.
+    var conversationIdle: Double {
+        get {
+            let saved = UserDefaults.standard.double(forKey: "voice.convIdle")
+            return saved > 0 ? saved : 20
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "voice.convIdle") }
+    }
+    /// Fires when the session opens or closes, including the idle timeout.
+    var onConversation: ((Bool) -> Void)?
     /// Her own voice comes back through the microphone. Nothing is transcribed
     /// while she is talking — which is also why she cannot be told to stop by
     /// voice mid-reply, and why the host offers a click and a key instead.
@@ -129,7 +154,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
     }
 
-    static let defaultWake = "hey hermes"
+    /// Out of the box she answers to her own name, computed from the roster's
+    /// current default rather than stored: renaming the default character in
+    /// Character Settings renames the wake word with her, and an explicit
+    /// choice in Voice Settings still wins — voice.wake is only written there.
+    static var defaultWake: String {
+        let label = (Character.current?.label ?? "Vera").lowercased()
+        return "hey " + (label.split(separator: " ").first.map(String.init) ?? "vera")
+    }
 
     /// What she answers to. Nothing outside this app knows the phrase — it is
     /// only the gate on an always-open microphone — so it is free to be
@@ -410,6 +442,12 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         guard enabled || force else { return }
         let clean = Self.plain(text)
         guard !clean.isEmpty else { return }
+        // Before the stop below: a re-entrant didFinish must not arm a
+        // follow-up window over the reply that is about to start.
+        expectingSpeech = true
+        followUpArmed = false
+        followUpGen += 1
+        conversationIdleTimer?.invalidate()
         pendingExpression = expression
         replacingUtterance = true
         synth.stopSpeaking(at: .immediate)
@@ -793,11 +831,18 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         request = nil
         if session.isRunning { session.stopRunning() }
         captureQueue.async { [weak self] in self?.utterance.removeAll() }
+        let wasConversation = conversationOpen
+        conversationOpen = false
+        followUpArmed = false
+        followUpGen += 1
+        conversationIdleTimer?.invalidate()
+        conversationIdleTimer = nil
         synth.stopSpeaking(at: .immediate)
         spoken += 1        // a generation still in flight is no longer wanted
         remaining.removeAll()
         stopOutput()
         speaking = false
+        if wasConversation { onConversation?(false) }
     }
 
     /// Stop the current reply without touching recognition — "stop talking"
@@ -809,10 +854,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         stopOutput()
         speaking = false
         spoken += 1
+        expectingSpeech = false
         // A server voice has no `didCancel` to reach `doneSpeaking`, so the
         // mood would linger on the sprite after an interrupt. Clear it here.
         pendingExpression = nil
         onExpression?("neutral")
+        // "Stop talking" ends the reply, not the session. She is quiet now,
+        // so the next sentence is still for her.
+        if conversationOpen { armFollowUpSoon() }
     }
 
     /// Capture, rather than `AVAudioEngine`'s input tap.
@@ -858,6 +907,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
 
         heardAudio = false
         if speechURL.isEmpty { restartTask() }
+        if conversationOpen && !speaking && !expectingSpeech && !followUpArmed {
+            armFollowUpSoon()
+        }
         // startRunning blocks until the device is up — seconds, for Bluetooth.
         captureQueue.async { [session] in session.startRunning() }
 
@@ -923,12 +975,116 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
     }
 
+    /// Open a follow-up session. Listening without a wake word starts once she
+    /// is quiet — a reply already in flight must not be heard as the next turn.
+    /// Not saved.
+    func beginConversation() {
+        guard enabled else { return }
+        let was = conversationOpen
+        conversationOpen = true
+        if !was {
+            if earcons { Self.wakeSound?.play() }
+            onConversation?(true)
+        }
+        if !speaking && !expectingSpeech { armFollowUpSoon() }
+    }
+
+    /// A reply is about to be spoken, but not from `speak` yet — an AI turn
+    /// just went out. The follow-up window waits until that reply finishes.
+    /// If nothing is ever spoken, the hold gives up so the session cannot
+    /// stick shut.
+    func holdForReply() {
+        expectingSpeech = true
+        followUpArmed = false
+        followUpGen += 1
+        conversationIdleTimer?.invalidate()
+        let gen = followUpGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+            guard let self, gen == self.followUpGen, self.expectingSpeech, !self.speaking else { return }
+            self.expectingSpeech = false
+            if self.conversationOpen { self.armFollowUpSoon() }
+        }
+    }
+
+    /// Close the session. Drops a half-heard follow-up so closing does not
+    /// send it. The idle timeout uses this too.
+    func endConversation() {
+        let was = conversationOpen || followUpArmed
+        conversationOpen = false
+        followUpArmed = false
+        followUpGen += 1
+        conversationIdleTimer?.invalidate()
+        conversationIdleTimer = nil
+        pending = nil
+        endOfSpeech?.invalidate()
+        wakeLanded = false
+        holding = false
+        heldAt = nil
+        guard was else { return }
+        if earcons { Self.endSound?.play() }
+        onConversation?(false)
+    }
+
+    /// After she is quiet, give the speaker a beat so the tail of her own
+    /// voice is not the next command, then accept utterances with no wake word.
+    /// The idle clock starts only once the microphone is actually up — a
+    /// permission dialog must not eat the session.
+    private func armFollowUpSoon() {
+        guard conversationOpen else { return }
+        followUpGen += 1
+        let gen = followUpGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self, gen == self.followUpGen, self.conversationOpen,
+                  !self.speaking, !self.expectingSpeech, !self.externallySpeaking else { return }
+            guard self.session.isRunning else { return }
+            self.followUpArmed = true
+            self.pending = nil
+            self.wakeLanded = false
+            self.holding = false
+            self.heldAt = nil
+            self.endOfSpeech?.invalidate()
+            if self.speechURL.isEmpty { self.restartTask() }
+            if self.earcons { Self.wakeSound?.play() }
+            self.scheduleConversationIdle()
+        }
+    }
+
+    /// (Re)start the idle clock. A timeout of zero means never — the session
+    /// simply stays open, so nothing is scheduled and any clock already running
+    /// is torn down. Otherwise the timer is set to `conversationIdle` seconds.
+    private func scheduleConversationIdle() {
+        conversationIdleTimer?.invalidate()
+        conversationIdleTimer = nil
+        guard conversationIdle > 0 else { return }
+        conversationIdleTimer = Timer.scheduledTimer(
+            withTimeInterval: conversationIdle, repeats: false
+        ) { [weak self] _ in self?.endConversation() }
+    }
+
+    /// Restart the idle clock in place. Called when a follow-up produced an
+    /// utterance too short to use, or a transcript that matched no command —
+    /// neither ends the session, so the silence it has already collected should
+    /// not count against the remaining time. Kept as its own name so the call
+    /// sites read as intent rather than as timer bookkeeping.
+    private func startConversationIdle() {
+        guard conversationOpen else { return }
+        scheduleConversationIdle()
+    }
+
     private func heard(_ transcript: String) {
         // Proof the microphone is live, without putting the room in the log.
         NSLog("voice: transcript, \(transcript.count) characters")
         let match = Self.command(in: transcript, wake: wakeWord)
-        onTranscript?(transcript, match)
-        guard let command = match else {
+        // While she is speaking, only the wake word acts. Her own voice is in
+        // the room, and a follow-up window must not send it back to her.
+        // Once she is quiet and the session is open, the utterance itself is
+        // the command — a wake word, said out of habit, is still stripped.
+        let followUp = followUpArmed && !speaking && !externallySpeaking
+        let uttered = followUp ? Self.followUp(in: transcript, wake: wakeWord) : nil
+        let command: String? = followUp ? (uttered?.isEmpty == false ? uttered : nil) : match
+        onTranscript?(transcript, command)
+        guard let command else {
+            if followUp { return }
             // Her name came through half-heard — the usual sign that something
             // is playing over her. Duck it now, before the retry, or the retry
             // is drowned out too.
@@ -939,7 +1095,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             // speaking eats the wake word itself. That is what made her deaf
             // with the radio on: the stream kept the transcript over the cap,
             // so the task was torn down again and again.
-            if transcript.count > 400, pending == nil,
+            // Not during a follow-up: that transcript *is* the command, and
+            // restarting it would cut a long sentence in half.
+            if !followUp, transcript.count > 400, pending == nil,
                CACurrentMediaTime() - lastLoud > 0.5 { restartTask() }
             return
         }
@@ -949,6 +1107,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             wakeLanded = true
             holding = false
             heldAt = nil
+            // They started talking. The idle clock is for silence, not for a
+            // sentence that takes its time.
+            conversationIdleTimer?.invalidate()
         }
         pending = command
         endOfSpeech?.invalidate()
@@ -1012,9 +1173,13 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             // A wake word with nothing behind it. Everything the wake ducked —
             // music, radio, a reading — has to come back, and only the
             // done-speaking hook does that; no reply is coming to trigger it.
+            // A follow-up session stays open: the silence was a false start,
+            // not "we're done".
             onDoneSpeaking?()
+            if conversationOpen { armFollowUpSoon() }
         } else {
             onCommand?(command)
+            if conversationOpen && !expectingSpeech && !speaking { armFollowUpSoon() }
         }
     }
 
@@ -1089,6 +1254,16 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             .trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
     }
 
+    /// The command a follow-up window heard. A wake word, said out of habit,
+    /// is stripped; otherwise the whole utterance since the task restarted is
+    /// the command. Empty means nothing worth sending.
+    static func followUp(in transcript: String, wake phrase: String = defaultWake) -> String {
+        if let stripped = command(in: transcript, wake: phrase) {
+            return stripped
+        }
+        return transcript.trimmingCharacters(in: CharacterSet(charactersIn: " ,.!?"))
+    }
+
     // MARK: - AVCaptureAudioDataOutputSampleBufferDelegate
 
     func captureOutput(_ out: AVCaptureOutput, didOutput sample: CMSampleBuffer,
@@ -1143,6 +1318,14 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         let now = CACurrentMediaTime()
         if level >= floor {
             lastLoud = now
+            if utterance.isEmpty {
+                // A long sentence must not lose the session at the idle mark.
+                // A blip too short to send puts the clock back.
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.followUpArmed == true else { return }
+                    self?.conversationIdleTimer?.invalidate()
+                }
+            }
             // ponytail: a hard cap rather than chunking. Half a minute of
             // unbroken speech into a wake-word box is a stuck gate, not a
             // sentence, and sending it would only make the service time out.
@@ -1160,7 +1343,13 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         // One request at a time. The reply to the last one is still being
         // spoken half the time, and the second transcript would arrive out of
         // order behind it.
-        guard !uploading, speech.count > Int(SpeechService.sampleRate) else { return }
+        guard !uploading, speech.count > Int(SpeechService.sampleRate) else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.followUpArmed, self.conversationOpen else { return }
+                self.startConversationIdle()
+            }
+            return
+        }
         uploading = true
         SpeechService.transcribe(speech, to: endpoint) { [weak self] text in
             guard let self else { return }
@@ -1168,14 +1357,30 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             // The completion lands on URLSession's queue, and every one of these
             // callbacks ends up in AppKit or WebKit.
             DispatchQueue.main.async {
-                guard let text, let command = Self.command(in: text, wake: self.wakeWord)
-                else {
-                    self.onTranscript?(text ?? "", nil)
+                guard let text else {
+                    self.onTranscript?("", nil)
+                    return
+                }
+                let command: String?
+                if self.followUpArmed && !self.speaking {
+                    let uttered = Self.followUp(in: text, wake: self.wakeWord)
+                    command = uttered.isEmpty ? nil : uttered
+                } else {
+                    command = Self.command(in: text, wake: self.wakeWord)
+                }
+                guard let command else {
+                    self.onTranscript?(text, nil)
+                    if self.followUpArmed { self.startConversationIdle() }
                     return
                 }
                 self.onTranscript?(text, command)
+                self.followUpArmed = false
+                self.conversationIdleTimer?.invalidate()
                 self.onWake?()
                 self.onCommand?(command)
+                if self.conversationOpen && !self.expectingSpeech && !self.speaking {
+                    self.armFollowUpSoon()
+                }
             }
         }
     }
@@ -1266,10 +1471,12 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         if !remaining.isEmpty { return say(remaining.removeFirst()) }
         speaking = false
         pendingExpression = nil
+        expectingSpeech = false
         onExpression?("neutral")
         // Whatever half-word was mid-flight when she started talking is stale.
         if session.isRunning && speechURL.isEmpty { restartTask() }
         onDoneSpeaking?()
+        if conversationOpen { armFollowUpSoon() }
     }
 
     /// Fire the reply's mood once, at the first real audio. Cleared so a

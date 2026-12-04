@@ -74,7 +74,7 @@ final class Updater {
         #endif
     }
 
-    /// What the user sees in "Hermes 1.0 (1)" form, for the About line and for
+    /// What the user sees in "Vera Agent 1.0 (1)" form, for the About line and for
     /// anyone reporting a bug.
     var versionString: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
@@ -85,7 +85,7 @@ final class Updater {
 
     private func report(_ text: String) {
         let alert = NSAlert()
-        alert.messageText = "Hermes \(versionString)"
+        alert.messageText = "Vera Agent \(versionString)"
         alert.informativeText = text
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()

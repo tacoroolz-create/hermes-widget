@@ -75,6 +75,15 @@ enum Sprite {
 
     private(set) static var glow: Glow?
 
+    /// Only the legacy body_sprites robot uses colour-filter reactions.
+    /// Directory-based characters carry emotion in their artwork; applying the
+    /// robot's sad/annoyed/blush tint to them makes their skin change colour.
+    /// This mirrors app.js's `rendered-character` gate, which must not depend
+    /// on the PS1-only `react` strip either.
+    static var usesReactionTint: Bool {
+        directory?.lastPathComponent == "body_sprites"
+    }
+
     /// How `idle_strip.png` is cut up, for a character whose strip is not the
     /// usual four cells. `anim` names the same `@keyframes` style.css picks with
     /// `--idle-anim`, so the two implementations stay described by one manifest.

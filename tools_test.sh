@@ -30,9 +30,11 @@ run "claude backend"      "python3 test_claude_backend.py"
 run "claude lifecycle"    "python3 test_claude_lifecycle.py"
 run "character builder"   "python3 test_build_char.py"
 run "idle strip"          "python3 test_idle_strip.py"
+run "memory extraction"   "python3 test_memory_extractor.py"
 
 if command -v node >/dev/null 2>&1; then
 	run "slash commands"  "node test_commands.js"
+	run "spotify player js" "node test_spotify_player.js"
 else
 	printf "%-30s %s\n" "slash commands" "skipped (no node)"
 fi
@@ -48,6 +50,7 @@ run "swift units" "swiftc -o build/voice_test \
 	Widget/Sources/SpeechService.swift \
 	Widget/Sources/Voicebox.swift \
 	Widget/Sources/Character.swift \
+	Widget/Sources/CharacterSettings.swift \
 	Widget/Sources/Sprite.swift \
 	Widget/Sources/LocalServer.swift \
 	Widget/Sources/Support.swift \
@@ -57,6 +60,29 @@ run "swift units" "swiftc -o build/voice_test \
 	Widget/Sources/ProxyProcess.swift \
 	Widget/Sources/DirectProvider.swift \
 	Widget/Tests/main.swift && build/voice_test"
+
+# Native memory uses the real SQLite store against a temporary file. This tests
+# eligibility and state transitions, not a mock of the follow-up algorithm.
+run "native memory" "swiftc -o build/memory_test \
+	Widget/Sources/Memory.swift \
+	Widget/Sources/MemoryEngine.swift \
+	tests/memory/main.swift && build/memory_test"
+
+run "generation service" "swiftc -o build/generation_test \
+	Widget/Sources/GenerationLedger.swift \
+	Widget/Sources/OpenRouterImages.swift \
+	Widget/Sources/Keychain.swift \
+	tests/generation/main.swift && build/generation_test"
+
+run "generation policy" "swiftc -o build/generation_policy_test \
+	Widget/Sources/GenerationPolicy.swift \
+	tests/generation_policy/main.swift && build/generation_policy_test"
+
+run "spotify player" "swiftc -o build/spotify_test \
+	Widget/Sources/SpotifyController.swift \
+	Widget/Sources/SpotifyPlayerState.swift \
+	Widget/Sources/Keychain.swift \
+	tests/spotify/main.swift && build/spotify_test"
 
 # Spoken-command matching, and the parsers behind the keyless lookups: the
 # dictionary, the quotes, Wikipedia, the forecast, and the sums answered here.

@@ -9,7 +9,8 @@ private enum Tag {
     static let backends = 7, characters = 8, inputs = 9, outputs = 10, folder = 11
     static let wake = 12, profiles = 13, background = 14
     static let reading = 15, readingList = 16, hush = 17
-    static let presets = 18, stations = 19, spotify = 20
+    static let presets = 18, stations = 19, spotify = 20, spotifyOutput = 21, generation = 22, memory = 23
+    static let conversationStart = 24, conversationEnd = 25
 }
 
 
@@ -33,6 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Spotify search + playback. Holds its access token between queries, so
     /// it outlives any one command.
     private let spotify = SpotifyController()
+    /// Lazily created only when in-app output is chosen. Remote Spotify users
+    /// pay no WebView, SDK, or token cost for this feature.
+    private var spotifyPlayer: SpotifyPlayerController?
     /// Last radio search results, so "next station" can cycle through them.
     /// Kept on the AppDelegate because RadioController is stateless across
     /// searches — the list is session state, not playback state.
@@ -50,6 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var characterWindow: CharacterWindowController?
     private var featuresWindow: FeaturesWindowController?
     private var scheduleWindow: ScheduleWindowController?
+    /// Native, durable memory. The proxy only extracts candidates for it; the
+    /// Swift store owns review, follow-up state and opening selection.
+    private var memory: MemoryEngine?
+    private var memoryWindow: MemoryWindowController?
+    private var memoryOpeningScheduled = false
+    private var generation: GenerationController?
+    private var generationWindow: GenerationWindow?
     private var statusItem: NSStatusItem?
     private var hotkey: Hotkey?
     /// The panic stop, ⌥Escape. Separate from `hotkey` so one being taken by
@@ -135,6 +146,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.messageArrived()
         }
 
+        do {
+            let store = try MemoryStore()
+            let extractURL = URL(string: "http://127.0.0.1:\(proxy.port)/api/memory/extract")!
+            let memory = MemoryEngine(store: store, extractURL: extractURL)
+            self.memory = memory
+            memory.onChange = { [weak self] in self?.memoryWindow?.refresh() }
+            chat.onMemoryUser = { [weak self, weak memory] text in
+                self?.generation?.noteNewUserTurn()
+                guard let memory, let item = memory.rememberExplicit(text) else { return }
+                self?.chat?.system("◆ Remembered in Vera's native memory: \(item.summary)")
+            }
+            chat.onMemoryTurn = { [weak self, weak memory] user, assistant in
+                memory?.allowsImageProposals = self?.generation?.proactiveEnabled ?? false
+                memory?.capture(user: user, assistant: assistant)
+            }
+            chat.onMemoryNew = { [weak self] in
+                self?.generation?.noteNewUserTurn()
+                self?.scheduleMemoryOpening()
+            }
+        } catch {
+            // Chat remains usable if its optional memory database cannot open.
+            // The Memory menu gives the actual error rather than a blank pane.
+            NSLog("Vera memory unavailable: %@", error.localizedDescription)
+        }
+
+        do {
+            let generation = try GenerationController()
+            self.generation = generation
+            generation.onMessage = { [weak chat] text in chat?.system(text) }
+            generation.onSpeak = { [weak self] text in
+                if self?.voice.enabled == true { self?.voice.speak(text, force: true) }
+            }
+            chat.onGenerateImage = { [weak generation] prompt in
+                generation?.noteNewUserTurn()
+                generation?.generateExplicit(prompt)
+            }
+            memory?.onImageProposal = { [weak generation] proposal in
+                generation?.handle(proposal)
+            }
+        } catch {
+            NSLog("Vera image generation unavailable: %@", error.localizedDescription)
+            chat.onGenerateImage = { [weak chat] _ in
+                chat?.system("◆ The native image ledger could not be opened: \(error.localizedDescription)")
+            }
+        }
+
         // Unprompted messages are held open here rather than in the page — see
         // PushClient for why the page cannot be trusted to be awake for them.
         push = PushClient(url: proxy.pushURL) { [weak self] text in
@@ -155,7 +212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             // Intent table first: a spoken menu action never reaches the AI.
-            if let cmd = VoiceCommands.match(text) {
+            // `conversation:` lets the end phrases ("goodbye", "that's all")
+            // close an open session rather than being sent to the AI as a
+            // message — they only mean "stop" while a follow-up is open.
+            if let cmd = VoiceCommands.match(text, conversation: self?.voice.conversationOpen ?? false) {
+                if cmd != .generatePendingImage { self?.generation?.noteNewUserTurn() }
                 self?.executeVoiceCommand(cmd)
                 return
             }
@@ -169,7 +230,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 self?.showChat()
             }
+            self?.generation?.noteNewUserTurn()
             self?.chat?.send(text)
+        }
+        // Opening or closing the follow-up session (by voice, menu, or the idle
+        // timeout) is announced in the chat so the silent state change has a
+        // breadcrumb. The menu item's checkmark is recomputed on open instead.
+        voice.onConversation = { [weak self] open in
+            self?.chat?.system(open
+                ? "◆ Ongoing conversation — speak freely, no wake word. Say \"goodbye\" to stop."
+                : "◆ Conversation ended.")
         }
         // Between the wake word and the end of the sentence is a second and a
         // half of nothing. Say she heard it, or the only way to know is to
@@ -182,6 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Radio ducks too — pause() is a no-op if nothing is playing, so
             // it never starts a stream that was off.
             if self?.voice.duckMedia == true { self?.radio.pause() }
+            // Spotify's SDK is not controlled by the system media key. Its own
+            // duck state remembers why playback paused until the reply ends.
+            if self?.voice.duckMedia == true { self?.spotifyPlayer?.duck() }
             // Reading ducks too, and unconditionally: she cannot be heard over
             // her own narration, and the silence is the only sign she heard.
             if self?.reader?.isReading == true {
@@ -205,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         voice.onDoneSpeaking = { [weak self] in
             self?.media.resume()
+            self?.spotifyPlayer?.unduck()
             self?.radio.unduckVolume()
             self?.radio.resume()
             self?.resumeWakePausedReading()
@@ -275,6 +349,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showOnboarding(page: .character, firstRun: true)
             }
         }
+        scheduleMemoryOpening()
+        if SpotifyController.Output.saved == .vera {
+            // Persisted output means persisted intent: reconnect after relaunch
+            // instead of leaving the menu checked while the SDK is absent.
+            startSpotifyPlayer()
+        }
     }
 
     /// Custom URL scheme handler — Spotify OAuth redirects here after the
@@ -306,8 +386,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sprite?.savePosition()
         push?.stop()
         voice.stop()
+        spotifyPlayer?.stop()
         proxy?.stop()
         LocalServer.stopAll()
+    }
+
+    // MARK: - Memory opening
+
+    /// At most one deserved follow-up per conversation start. The store chooses
+    /// and records the ask before WebKit delivery, so a hidden/suspended page
+    /// cannot turn a missed render into the same question on every relaunch.
+    private func scheduleMemoryOpening(attempt: Int = 0) {
+        guard !memoryOpeningScheduled else { return }
+        memoryOpeningScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self else { return }
+            self.memoryOpeningScheduled = false
+            guard OnboardingController.completed, let memory = self.memory, let chat = self.chat,
+                  let item = memory.nextOpening(), item.followUp != nil else { return }
+            chat.ifReadyForOpening { [weak self] ready in
+                guard let self else { return }
+                guard ready else {
+                    // A cold proxy or a reply already streaming wins. Retry a
+                    // few times without consuming the follow-up's cooldown.
+                    if attempt < 4 { self.scheduleMemoryOpening(attempt: attempt + 1) }
+                    return
+                }
+                guard memory.markAsked(item) else { return }
+                // Selection and cooldown are already settled. Only the wording
+                // is generated, using the selected character's effective prompt.
+                self.memoryOpeningScheduled = true
+                let character = Character.current
+                memory.phrase(item: item, character: character?.label ?? "Vera",
+                              persona: character?.prompt ?? "") { [weak self] text in
+                    guard let self else { return }
+                    self.memoryOpeningScheduled = false
+                    chat.wake()
+                    chat.deliverPush(text)
+                    chat.system("◆ Native memory follow-up · \(item.summary) · open Memory… to resolve or snooze.")
+                    self.voice.speak(text)
+                    self.messageArrived()
+                }
+            }
+        }
     }
 
     // MARK: - Chat
@@ -444,14 +565,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       keyEquivalent: "").tag = Tag.folder
         agent.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
                       keyEquivalent: "")
+        agent.addItem(withTitle: "Memory…", action: #selector(menuMemory),
+                      keyEquivalent: "").tag = Tag.memory
+        agent.addItem(withTitle: "Generation…", action: #selector(menuGeneration),
+                      keyEquivalent: "").tag = Tag.generation
         agent.addItem(submenu(NSMenu(), titled: "Model Presets", tag: Tag.presets))
         agent.addItem(withTitle: "Spotify Login…",
                       action: #selector(menuSpotifyLogin), keyEquivalent: "").tag = Tag.spotify
+        let spotifyOutputs = NSMenu()
+        for (title, raw) in [("Active Spotify Device", SpotifyController.Output.activeDevice.rawValue),
+                             ("Vera (In-App)", SpotifyController.Output.vera.rawValue)] {
+            let entry = NSMenuItem(title: title, action: #selector(menuSpotifyOutput),
+                                   keyEquivalent: "")
+            entry.representedObject = raw
+            spotifyOutputs.addItem(entry)
+        }
+        agent.addItem(submenu(spotifyOutputs, titled: "Spotify Output", tag: Tag.spotifyOutput))
         menu.addItem(submenu(agent, titled: "Agent"))
 
         let voices = NSMenu()
         voices.addItem(withTitle: "Voice Chat",
                        action: #selector(menuToggleVoice), keyEquivalent: "").tag = Tag.voice
+        voices.addItem(withTitle: "Start Conversation",
+                       action: #selector(menuStartConversation), keyEquivalent: "").tag = Tag.conversationStart
+        voices.addItem(withTitle: "End Conversation",
+                       action: #selector(menuEndConversation), keyEquivalent: "").tag = Tag.conversationEnd
         voices.addItem(withTitle: "Voice Replies Only",
                        action: #selector(menuToggleBackground), keyEquivalent: "").tag = Tag.background
         voices.addItem(withTitle: "Stop Talking",
@@ -480,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let app = NSMenu()
         app.addItem(withTitle: "Reload Chat", action: #selector(menuReload), keyEquivalent: "")
-        app.addItem(withTitle: "Restart Hermes", action: #selector(menuRestart), keyEquivalent: "r")
+        app.addItem(withTitle: "Restart Vera Agent", action: #selector(menuRestart), keyEquivalent: "r")
         app.addItem(withTitle: "Open in Browser", action: #selector(menuOpenInBrowser), keyEquivalent: "")
         app.addItem(withTitle: "Features…", action: #selector(menuFeatures), keyEquivalent: "")
         app.addItem(withTitle: "Launch at Login",
@@ -488,8 +626,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.addItem(withTitle: "Check for Updates…",
                     action: #selector(menuCheckForUpdates), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(submenu(app, titled: "Hermes"))
-        menu.addItem(withTitle: "Hermes Help", action: #selector(menuHelp), keyEquivalent: "?")
+        menu.addItem(submenu(app, titled: "Vera Agent"))
+        menu.addItem(withTitle: "Vera Agent Help", action: #selector(menuHelp), keyEquivalent: "?")
 
         for entry in menu.deepItems where entry.action != nil { entry.target = self }
 
@@ -497,7 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // NSApplication's, and pointing it at this delegate — which does not
         // respond to it — is enough for AppKit to grey the item out.
         menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "Quit Hermes",
+        let quit = menu.addItem(withTitle: "Quit Vera Agent",
                                 action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
 
@@ -598,6 +736,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the one on screen gets them now.
             if characterWindow != nil { applyCharacterSettings(Character.current) }
         }
+    }
+
+    @objc private func menuMemory() {
+        guard let memory else {
+            let alert = NSAlert()
+            alert.messageText = "Vera's memory is unavailable"
+            alert.informativeText = "The native memory database could not be opened. Chat is still available; check the application's log for the SQLite error."
+            alert.runModal()
+            return
+        }
+        if memoryWindow == nil { memoryWindow = MemoryWindowController(memory: memory) }
+        memoryWindow?.showWindow(nil)
+    }
+
+    @objc private func menuGeneration() {
+        guard let generation else {
+            let alert = NSAlert()
+            alert.messageText = "Image generation is unavailable"
+            alert.informativeText = "The native generation ledger could not be opened. Chat is still available; check the application log for the storage error."
+            alert.runModal()
+            return
+        }
+        memory?.allowsImageProposals = generation.proactiveEnabled
+        if generationWindow == nil {
+            generationWindow = GenerationWindow(controller: generation)
+        }
+        generationWindow?.show()
     }
 
     @objc private func menuFeatures() {
@@ -710,6 +875,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuToggleVoice() { voice.enabled.toggle() }
+
+    @objc private func menuStartConversation() {
+        // beginConversation silently no-ops while voice is off. Starting a
+        // conversation is a voice feature, so turn listening on for the user
+        // rather than make the menu item a dead click.
+        if !voice.enabled { voice.enabled = true }
+        voice.beginConversation()
+    }
+
+    @objc private func menuEndConversation() {
+        voice.endConversation()
+        voice.speak("Conversation ended.", force: true)
+    }
 
     @objc private func menuToggleBackground() { voice.backgroundMode.toggle() }
 
@@ -835,6 +1013,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .backgroundOff:
             voice.backgroundMode = false
             endDuck()
+        // --- Conversation mode (follow-up session) ---
+        // Opened in one of two ways — a menu item, or these spoken phrases
+        // (matched with the wake word still on the sentence). Once open, she
+        // listens without a wake word until "goodbye", an idle timeout, or an
+        // explicit stop. The carried topic is unused: it is dropped so the
+        // session opens silently, ready for the speaker's first real turn.
+        case .startConversation:
+            voice.beginConversation()
+            endDuck()
+        case .endConversation:
+            // No endDuck() here: the spoken confirmation ends in onDoneSpeaking,
+            // which is what resumes the music — resuming it here would talk
+            // over her own "Conversation ended."
+            voice.endConversation()
+            voice.speak("Conversation ended.", force: true)
         // --- Reader (audiobook mode) ---
         // Reader cases deliberately do NOT endDuck(): music resuming over the
         // narration would be worse than staying paused while she reads.
@@ -880,6 +1073,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if radio.current != nil {
                 radio.stop()
                 voice.speak("Radio stopped.", force: true)
+            } else if SpotifyController.Output.saved == .vera,
+                      let player = spotifyPlayer, player.hasPlaybackControl {
+                // Deliberate pause clears a pending wake resume. No second
+                // pause toggle is sent when the wake word already paused it.
+                player.userPause()
+                voice.speak("Spotify paused.", force: true)
             } else {
                 // Then whatever she started on Spotify — that plays on the
                 // account's active device, which may well be a phone the
@@ -891,6 +1090,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         case .resumeMedia:
+            if SpotifyController.Output.saved == .vera,
+               let player = spotifyPlayer, player.hasPlaybackControl {
+                endDuck(spotify: false)   // other media only; no double SDK resume
+                player.userResume()
+                return
+            }
             // Release the wake duck first: this command speaks no reply, so
             // nothing else would, and the music paused on wake would stay
             // paused. Her own resume is a no-op inside it while userPaused
@@ -902,31 +1107,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // and a reply here would talk over the first seconds of it.
             if !radio.userResume() { media.userResume() }
         case .nextTrack:
+            if SpotifyController.Output.saved == .vera,
+               let player = spotifyPlayer, player.hasPlaybackControl {
+                endDuck(spotify: false)
+                player.next()   // the SDK queue skips, then resumes if needed
+                return
+            }
             // Release the duck first: skipping while duck-paused would change
             // the track silently and leave the music stopped.
             endDuck()
             media.nextTrack()
         case .previousTrack:
+            if SpotifyController.Output.saved == .vera,
+               let player = spotifyPlayer, player.hasPlaybackControl {
+                endDuck(spotify: false)
+                player.previous()
+                return
+            }
             endDuck()
             media.previousTrack()
         case .whatPlaying:
+            if SpotifyController.Output.saved == .vera,
+               let track = spotifyPlayer?.displayTrack {
+                voice.speak("This is \(track).", force: true)
+                break
+            }
             // Speak the track name, or say nothing is playing. Forced so it
             // is heard even when voice mode is off — the user asked.
             let name = media.currentTrack() ?? "Nothing"
             voice.speak(name == "Nothing" ? "Nothing is playing." : "This is \(name).",
                         force: true)
+        // --- Image generation ---
+        case .generateImage(let prompt):
+            endDuck()
+            if let generation { generation.generateExplicit(prompt) }
+            else { voice.speak("Image generation is not available.", force: true) }
+        case .generatePendingImage:
+            endDuck()
+            if let generation { generation.acceptPendingOffer() }
+            else { voice.speak("Image generation is not available.", force: true) }
         // --- Spotify ---
+        case .setSpotifyVolume(let percent):
+            guard SpotifyController.Output.saved == .vera,
+                  let player = spotifyPlayer, player.deviceID != nil else {
+                voice.speak("Spotify volume control needs Vera's in-app player to be connected.",
+                            force: true)
+                return
+            }
+            endDuck()
+            let actual = player.setVolume(percent: percent)
+            voice.speak("Spotify volume \(actual) percent.", force: true)
         case .playSpotify(let query):
             // Release the duck: the Web API play starts audio on the user's
             // active Spotify device, and a pending auto-resume would toggle
             // the media key on top of it and pause what she just started.
-            endDuck()
-            spotify.play(query) { [weak self] result in
+            endDuck(spotify: SpotifyController.Output.saved != .vera)
+            let deviceID = SpotifyController.Output.saved == .vera ? spotifyPlayer?.deviceID : nil
+            spotify.play(query, deviceID: deviceID) { [weak self] result in
                 guard let self, self.stillWanted(mark) else { return }
                 switch result {
                 case .success(let hit):
-                    self.voice.speak(hit.isPlaylist ? "Playing \(hit.name)."
-                                                    : "Playing \(hit.name) on Spotify.",
+                    if SpotifyController.Output.saved == .vera {
+                        self.spotifyPlayer?.notePlaybackStarted(track: hit.name)
+                    }
+                    let suffix = SpotifyController.Output.saved == .vera ? "in Vera" : "on Spotify"
+                    self.voice.speak(hit.isPlaylist ? "Playing \(hit.name) \(suffix)."
+                                                    : "Playing \(hit.name) \(suffix).",
                                      force: true)
                 case .failure(.notConfigured):
                     self.voice.speak("Spotify isn't set up yet. Use Spotify Login "
@@ -934,6 +1180,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .failure(.notAuthorized):
                     self.voice.speak("Spotify needs you to log in first. "
                                      + "Use Spotify Login from the menu bar.", force: true)
+                case .failure(.playerNotReady):
+                    self.voice.speak("Vera's Spotify player isn't ready. Choose Vera under "
+                                     + "Spotify Output, connect and enable audio, then try again.",
+                                     force: true)
                 case .failure(.noActiveDevice):
                     self.voice.speak("Spotify isn't running. Open it on your phone "
                                      + "or computer, start any track, then try again.",
@@ -1190,8 +1440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Those never reach `onDoneSpeaking`, so without this the music paused on
     /// wake would stay paused forever. Both resumes are wasPaused-guarded
     /// no-ops when nothing was ducked.
-    private func endDuck() {
+    private func endDuck(spotify: Bool = true) {
         media.resume()
+        if spotify { spotifyPlayer?.unduck() }
         radio.resume()
         resumeWakePausedReading()
     }
@@ -1327,6 +1578,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
+    @objc private func menuSpotifyOutput(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let output = SpotifyController.Output(rawValue: raw) else { return }
+        SpotifyController.Output.saved = output
+        switch output {
+        case .activeDevice:
+            spotifyPlayer?.stop()
+        case .vera:
+            startSpotifyPlayer()
+            if !SpotifyController.isAuthorized { menuSpotifyLogin() }
+        }
+    }
+
+    /// Build the player only on explicit selection. State is visible in its
+    /// window and in chat; no silent fallback to a remote device is allowed.
+    private func startSpotifyPlayer() {
+        guard let proxy else { return }
+        if spotifyPlayer == nil {
+            let url = URL(string: "http://127.0.0.1:\(proxy.port)/spotify_player.html")!
+            spotifyPlayer = SpotifyPlayerController(playerURL: url) { [weak self] done in
+                guard let self else { done(nil); return }
+                self.spotify.withToken(done)
+            }
+            spotifyPlayer?.onChange = { [weak self] state in
+                guard let self else { return }
+                switch state.status {
+                case .ready:
+                    self.chat?.system("◆ Vera Spotify player ready · \(state.detail)")
+                case .failed:
+                    self.chat?.system("◆ Spotify player error: \(state.detail)")
+                default:
+                    break
+                }
+            }
+        }
+        spotifyPlayer?.show()
+    }
+
     /// Set up Spotify: enter the developer app's Client ID, then log in via
     /// the browser (PKCE OAuth). One field for the client ID — the secret is
     /// no longer needed with PKCE, which is why this is "Login" not "Keys".
@@ -1334,14 +1623,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = "Spotify Setup"
         alert.informativeText = """
-            Spotify needs a free developer app for search: \
+            Spotify needs a free developer app for search and in-app playback: \
             developer.spotify.com/dashboard → Create app (any name). \
-            Set the Redirect URI to \(SpotifyController.redirectURI). \
+            Enable Web API and Web Playback SDK, and set the Redirect URI to \
+            \(SpotifyController.redirectURI). \
             Paste the Client ID below, then click Login to authorize \
             with your Spotify account.
 
-            This uses PKCE OAuth — no client secret needed, and your \
-            saved playlists are visible too. Playback requires Premium.
+            This uses PKCE OAuth — no client secret needed. In-app playback \
+            needs Premium and the new streaming permission, so reconnect once \
+            if you logged in before this feature was added.
             """
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.placeholderString = "Client ID"
@@ -1367,10 +1658,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let confirm = NSAlert()
                 confirm.messageText = "Already logged in"
                 confirm.informativeText = """
-                    You're already connected to Spotify. \
-                    Log in again with a different account?
+                    You're already connected to Spotify. Reconnect to approve the \
+                    streaming permission for Vera's player, or use a different account?
                     """
-                confirm.addButton(withTitle: "Log In Again")
+                confirm.addButton(withTitle: "Reconnect")
                 confirm.addButton(withTitle: "Cancel")
                 if confirm.runModal() != .alertFirstButtonReturn { return }
             }
@@ -1379,6 +1670,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.spotify.onLogin = nil
                 let result = NSAlert()
                 result.messageText = success ? "Spotify connected" : "Login failed"
+                if success, SpotifyController.Output.saved == .vera {
+                    self.startSpotifyPlayer()
+                }
                 if !success {
                     result.informativeText = """
                         Check your client ID and redirect URI \
@@ -1646,7 +1940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 if let error {
                     let alert = NSAlert()
-                    alert.messageText = "Could not restart Hermes"
+                    alert.messageText = "Could not restart Vera Agent"
                     alert.informativeText = error.localizedDescription
                     alert.runModal()
                     return
@@ -1682,7 +1976,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func fatal(_ message: String) {
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Hermes could not start"
+        alert.messageText = "Vera Agent could not start"
         alert.informativeText = message
         alert.runModal()
         NSApp.terminate(nil)
@@ -1756,6 +2050,10 @@ extension AppDelegate: NSMenuDelegate {
 
         menu.deepItem(withTag: Tag.voice)?.state = voice.enabled ? .on : .off
         menu.deepItem(withTag: Tag.background)?.state = voice.backgroundMode ? .on : .off
+        // Conversation mode: start is only meaningful while it is closed, and
+        // end only while it is open. Grey out the one that would do nothing.
+        menu.deepItem(withTag: Tag.conversationStart)?.isEnabled = !voice.conversationOpen
+        menu.deepItem(withTag: Tag.conversationEnd)?.isEnabled = voice.conversationOpen
         // Drawn from the profiles we already have, then again once Voicebox
         // answers — menuNeedsUpdate cannot wait on the network.
         //
@@ -1785,6 +2083,13 @@ extension AppDelegate: NSMenuDelegate {
         // remove rows, which only exist for a character the user added.
         menu.deepItem(withTag: Tag.characters)?.submenu = characterMenu()
 
+        if let outputs = menu.deepItem(withTag: Tag.spotifyOutput)?.submenu {
+            for entry in outputs.items {
+                entry.state = (entry.representedObject as? String)
+                    == SpotifyController.Output.saved.rawValue ? .on : .off
+            }
+        }
+
         // Feature toggles hide their menu surface. The capability itself stays
         // — "play the radio" by voice still works with the menu row hidden —
         // because hiding is a declutter, not a removal.
@@ -1792,6 +2097,7 @@ extension AppDelegate: NSMenuDelegate {
         menu.deepItem(withTag: Tag.reading)?.isHidden = !Features.on(.reading)
         menu.deepItem(withTag: Tag.readingList)?.isHidden = !Features.on(.reading)
         menu.deepItem(withTag: Tag.spotify)?.isHidden = !Features.on(.spotify)
+        menu.deepItem(withTag: Tag.spotifyOutput)?.isHidden = !Features.on(.spotify)
 
         // Named direct-model setups, rebuilt on open like the profiles roster —
         // a preset added in another run shows up without a relaunch. Selector

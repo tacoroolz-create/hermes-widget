@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vera Spotify Player</title>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { margin: 0; padding: 24px; background: #10141f; color: #e7ecff; }
+    h1 { margin: 0 0 8px; font-size: 20px; letter-spacing: .04em; }
+    p { color: #aab4d4; font-size: 13px; line-height: 1.45; }
+    #status { min-height: 42px; margin: 22px 0; color: #d8e3ff; font-size: 14px; }
+    button { width: 100%; padding: 12px; border: 1px solid #8197e8; border-radius: 5px;
+             background: #293b72; color: white; font-weight: 700; letter-spacing: .08em; }
+    button:disabled { opacity: .45; }
+    small { display: block; margin-top: 16px; color: #74809e; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <h1>VERA PLAYER</h1>
+  <p>Spotify audio through this app, not another device.</p>
+  <div id="status" role="status">Loading Spotify player…</div>
+  <button id="enable" disabled>ENABLE AUDIO</button>
+  <small>Premium required. Closing this window hides the controls; playback continues until you switch output or quit Vera.</small>
+  <script src="spotify_player.js"></script>
+  <script src="https://sdk.scdn.co/spotify-player.js"></script>
+</body>
+</html>

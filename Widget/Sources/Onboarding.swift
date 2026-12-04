@@ -68,7 +68,7 @@ final class OnboardingController: NSWindowController {
     func show(page: Page = .character, firstRun: Bool = true) {
         self.firstRun = firstRun
         self.page = page
-        window?.title = firstRun ? "Welcome to Hermes" : "Hermes Settings"
+        window?.title = firstRun ? "Welcome to Hermes" : "Vera Agent Settings"
         render()
         // An accessory app has no Dock icon to click, so the window would open
         // behind whatever is in front without this.
@@ -141,7 +141,7 @@ final class OnboardingController: NSWindowController {
             content = characterPane()
         case .model:
             heading.stringValue = "What should she think with?"
-            subheading.stringValue = "Hermes needs a model to talk to. Nothing you type here "
+            subheading.stringValue = "Vera Agent needs a model to talk to. Nothing you type here "
                 + "leaves this Mac except the messages you send to the provider you pick."
             content = modelPane()
         case .voice:
@@ -535,7 +535,7 @@ final class OnboardingController: NSWindowController {
         // spyware, and the honest answer — that recognition is on-device — is
         // the reassuring one, so there is no reason to make people guess it.
         let explain = NSTextField(wrappingLabelWithString: """
-            Say "Hey Hermes" and she answers. macOS transcribes speech on this \
+            Say "Hey Mia" and she answers. macOS transcribes speech on this \
             Mac — the audio never leaves it, and nothing is recorded or saved. \
             Only the words after the wake phrase are sent to the model you chose \
             on the previous step, exactly like typing them.

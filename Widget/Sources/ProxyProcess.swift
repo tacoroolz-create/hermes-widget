@@ -16,7 +16,7 @@ final class ProxyProcess {
             switch self {
             case .noPython:
                 return "Python 3 was not found.\n\nInstall the Command Line Tools "
-                     + "(xcode-select --install) or Homebrew's python3, then reopen Hermes."
+                     + "(xcode-select --install) or Homebrew's python3, then reopen Vera Agent."
             case .noScript:
                 return "serve.py is missing from the app bundle. The build is incomplete."
             case .launchFailed(let detail):

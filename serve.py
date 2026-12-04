@@ -30,6 +30,7 @@ from pathlib import Path
 # settings, which /api/direct reads and writes before any request arrives.
 import direct_backend
 import keyring_file
+import memory_extractor
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("HERMES_SKIN_HOST", "127.0.0.1")
@@ -1159,6 +1160,14 @@ class SkinHandler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def end_headers(self) -> None:
+        # Every response from this server is local, same-host, and session
+        # content: sprites, pages, manifest. WebKit's disk cache (Cache.db)
+        # kept stale sprite bytes across app restarts, so art edits appeared
+        # "not applied" until the cache was wiped by hand. Never cache here.
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_HEAD(self) -> None:  # noqa: N802
         # The stock handler answers HEAD with no guard at all — a body-less
         # confirmation the file exists, plus its length. Static only: every
@@ -1224,6 +1233,12 @@ class SkinHandler(SimpleHTTPRequestHandler):
             # Speech is not chat: left to the prefix rule below, this would be
             # proxied to the LLM provider like every other /v1/* call.
             self._speech_proxy()
+            return
+        if path == "/api/memory/extract":
+            self._memory_extract()
+            return
+        if path == "/api/memory/phrase":
+            self._memory_phrase()
             return
         if path.startswith("/v1/"):
             self._proxy()
@@ -1521,6 +1536,138 @@ class SkinHandler(SimpleHTTPRequestHandler):
             "type": "cross_site_denied",
         }})
         return True
+
+    def _memory_extract(self) -> None:
+        """Stateless model extraction for the native Swift MemoryEngine.
+
+        This endpoint never writes a memory. It returns validated candidates to
+        the app, whose own SQLite store controls review, dedupe and scheduling.
+        A distinct Hermes session id keeps extraction out of the visible chat's
+        session; Claude Code is not borrowed for background turns because its
+        single CLI conversation belongs to the user.
+        """
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            self._send_json(400, {"error": "Content-Length must be an integer"})
+            return
+        if length <= 0 or length > 65536:
+            self._send_json(400, {"error": "memory extraction body must be 1–65536 bytes"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._send_json(400, {"error": "body must be JSON"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "body must be an object"})
+            return
+        user = str(body.get("user") or "").strip()
+        assistant = str(body.get("assistant") or "").strip()
+        if not user or not assistant:
+            self._send_json(400, {"error": "user and assistant text are required"})
+            return
+        include_image = body.get("include_image", False)
+        if not isinstance(include_image, bool):
+            self._send_json(400, {"error": "include_image must be a boolean"})
+            return
+
+        content = self._memory_completion(
+            memory_extractor.build_messages(
+                user, assistant, include_image=include_image),
+            max_tokens=1200, temperature=0, operation="memory extraction")
+        if content is None:
+            return
+        try:
+            result = memory_extractor.parse_extraction(
+                content, include_image=include_image)
+        except ValueError as e:
+            self._send_json(502, {"error": f"memory extraction failed: {e}"})
+            return
+        self._send_json(200, result)
+
+    def _memory_phrase(self) -> None:
+        """Phrase one already-selected follow-up in the active character's voice."""
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            self._send_json(400, {"error": "Content-Length must be an integer"})
+            return
+        if length <= 0 or length > 32768:
+            self._send_json(400, {"error": "memory phrasing body must be 1–32768 bytes"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._send_json(400, {"error": "body must be JSON"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "body must be an object"})
+            return
+        question = str(body.get("question") or "").strip()
+        if not question:
+            self._send_json(400, {"error": "question is required"})
+            return
+        summary = str(body.get("summary") or "").strip()
+        character = str(body.get("character") or "Vera").strip()
+        persona = str(body.get("persona") or "").strip()
+        content = self._memory_completion(
+            memory_extractor.build_phrasing_messages(question, summary, character, persona),
+            max_tokens=180, temperature=0.4, operation="memory phrasing")
+        if content is None:
+            return
+        self._send_json(200, {"text": memory_extractor.clean_phrase(content, question)})
+
+    def _memory_completion(self, messages: list[dict], max_tokens: int,
+                           temperature: float, operation: str) -> str | None:
+        """One non-streaming call through the active provider, with no storage.
+
+        Errors are answered here and return None. The native caller's fallback
+        is the canonical follow-up, so a provider outage cannot silence it.
+        """
+        backend = get_backend()
+        if backend == "claude":
+            self._send_json(503, {"error":
+                f"{operation} is unavailable on Claude Code; using the stored text"})
+            return None
+
+        payload = {"model": "", "messages": messages, "stream": False,
+                   "max_tokens": max_tokens, "temperature": temperature}
+        if backend == "direct":
+            snap = direct_backend.CONFIG.request_snapshot()
+            if not (snap["base"] and (snap["key"] or snap["kind"] == "ollama")):
+                self._send_json(503, {"error": "no provider configured"})
+                return None
+            payload["model"] = snap["model"]
+            wire = direct_backend.translate_request(json.dumps(payload).encode(), snap)
+            url = direct_backend.target_url(snap, "/v1/chat/completions")
+            headers = direct_backend.headers_for(snap)
+        else:
+            snap = None
+            ensure_upstream()
+            payload["model"] = _default_hermes_model()
+            wire = json.dumps(payload).encode()
+            url = f"{UPSTREAM}/v1/chat/completions"
+            headers = {"Content-Type": "application/json", "Accept": "application/json",
+                       "X-Hermes-Session-Id": f"vera-memory-{time.time_ns()}"}
+            if API_KEY:
+                headers["Authorization"] = f"Bearer {API_KEY}"
+
+        req = urllib.request.Request(url, data=wire, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as response:
+                answer = json.loads(response.read().decode("utf-8", "replace"))
+            if snap is not None and snap["kind"] == "anthropic":
+                answer = direct_backend.translate_nonstreaming(answer)
+            return memory_extractor.completion_text(answer)
+        except urllib.error.HTTPError as e:
+            detail = e.read(65537)[:65536] if hasattr(e, "read") else b""
+            self._send_json(502, {"error": _provider_error(detail) or f"provider: {e.code} {e.reason}"})
+        except (TimeoutError, socket.timeout):
+            self._send_json(504, {"error": f"{operation} timed out"})
+        except Exception as e:  # noqa: BLE001
+            self._send_json(502, {"error": f"{operation} failed: {e}"})
+        return None
 
     def _direct(self) -> None:
         """Proxy to the user's own provider, translating for Anthropic.

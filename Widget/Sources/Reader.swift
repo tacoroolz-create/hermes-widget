@@ -3,7 +3,7 @@ import AVFoundation
 
 /// Audiobook mode for the user's own text files.
 ///
-/// "Hey Hermes, read me widget notes" → reads ~/HermesReading/widget_notes.txt
+/// "Hey Mia, read me widget notes" → reads ~/HermesReading/widget_notes.txt
 /// paragraph by paragraph. Position is bookmarked so she can resume later.
 /// Independent of Voice: owns its own AVSpeechSynthesizer and reads the same
 /// `voice.id` setting, so it works regardless of the `voice.enabled` flag.

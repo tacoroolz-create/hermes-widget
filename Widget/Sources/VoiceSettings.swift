@@ -29,6 +29,8 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
                                        target: nil, action: nil)
     private let gap = NSSlider()
     private let gapLabel = NSTextField(labelWithString: "")
+    private let idle = NSSlider()
+    private let idleLabel = NSTextField(labelWithString: "")
     private let floor = NSSlider()
     private let floorLabel = NSTextField(labelWithString: "")
     private let sttLabel = NSTextField(wrappingLabelWithString: "")
@@ -108,6 +110,15 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
         gap.target = self
         gap.action = #selector(setGap)
 
+        // 0 = never; 13 ticks over 0–120s give whole 10s steps, with the left
+        // edge ("never") mirroring the thinking-gap knob's "off" stop.
+        idle.minValue = 0
+        idle.maxValue = 120
+        idle.numberOfTickMarks = 13
+        idle.allowsTickMarkValuesOnly = true
+        idle.target = self
+        idle.action = #selector(setIdle)
+
         transcript.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         transcript.textColor = .secondaryLabelColor
         transcript.lineBreakMode = .byTruncatingHead
@@ -125,7 +136,7 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
             let name = NSTextField(labelWithString: label)
             name.alignment = .right
             name.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-            name.widthAnchor.constraint(equalToConstant: 90).isActive = true
+            name.widthAnchor.constraint(equalToConstant: 130).isActive = true
             let stack = NSStackView(views: [name, control])
             stack.orientation = .horizontal
             stack.alignment = .firstBaseline
@@ -157,6 +168,8 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
             duckSwitch,
             row("Thinking gap", gap),
             gapLabel,
+            row("Conversation idle timeout", idle),
+            idleLabel,
             row("Noise gate", floor),
             floorLabel,
             NSBox(),
@@ -171,7 +184,7 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
         stack.alignment = .leading
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        for view in [meter, delay, floor, gap, microphone, wakeField, sttField, sttLabel,
+        for view in [meter, delay, floor, gap, idle, microphone, wakeField, sttField, sttLabel,
                      ttsField, ttsLabel, hint, transcript] {
             view.widthAnchor.constraint(equalToConstant: 250).isActive = true
         }
@@ -262,6 +275,8 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
         duckSwitch.state = voice.duckMedia ? .on : .off
         gap.doubleValue = voice.thinkingGap
         showGap()
+        idle.doubleValue = voice.conversationIdle
+        showIdle()
         floor.doubleValue = Self.decibels(voice.noiseFloor)
         showFloor()
         microphone.removeAllItems()
@@ -347,6 +362,17 @@ final class VoiceSettingsController: NSWindowController, NSWindowDelegate {
     @objc private func setGap() {
         voice.thinkingGap = gap.doubleValue
         showGap()
+    }
+
+    @objc private func setIdle() {
+        voice.conversationIdle = idle.doubleValue
+        showIdle()
+    }
+
+    private func showIdle() {
+        idleLabel.stringValue = idle.doubleValue <= 0
+            ? "Never — the conversation stays open until you say \"goodbye\"."
+            : String(format: "%.0fs of silence ends the conversation.", idle.doubleValue)
     }
 
     private func showGap() {

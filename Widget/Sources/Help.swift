@@ -86,7 +86,7 @@ final class HelpWindow: NSWindowController {
 
         **Voice**
 
-        **Voice Chat** turns listening on. Say *"Hey Hermes"* and whatever \
+        **Voice Chat** turns listening on. Say *"Hey Mia"* and whatever \
         follows is sent as a message; her reply is spoken back. **Voice \
         Settings…** is where to go when that does not work — it shows the \
         microphone level, the transcript, and whether the wake word matched, \
@@ -113,7 +113,7 @@ final class HelpWindow: NSWindowController {
         back to the system voice rather than going quiet.
         • **Endpoints…** is where those two addresses live alongside the \
         command that starts each server, and the model server's as well. A \
-        command typed there is run when she needs it and stopped when Hermes \
+        command typed there is run when she needs it and stopped when Vera Agent \
         quits, so nothing has to be started in a terminal first — and one \
         already listening on the address is left alone rather than started \
         twice.
@@ -142,7 +142,7 @@ final class HelpWindow: NSWindowController {
         **Spoken commands**
 
         Some phrases are menu actions and never reach the AI. They are matched \
-        after the wake word is stripped, so it is *"Hey Hermes, go quiet"*. \
+        after the wake word is stripped, so it is *"Hey Mia, go quiet"*. \
         Everything not listed here or below is sent as a message.
 
         • Windows: *"go quiet"* / *"hide"* / *"hide yourself"* puts the sprite \
@@ -303,7 +303,7 @@ final class HelpWindow: NSWindowController {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
                               styleMask: [.titled, .closable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Hermes Help"
+        window.title = "Vera Agent Help"
         self.init(window: window)
 
         let text = NSTextView()

@@ -152,9 +152,13 @@ function applyCharacter(name) {
   }
   root.setProperty('--sprite-idle', `url('${c.dir}/idle_strip.png')`);
   // A rendered character shows a mood with her body, so style.css drops the
-  // per-expression colour filters for her: tinting a flat-shaded model reads as
-  // her plastic changing colour rather than as light on it.
-  document.body.classList.toggle('rendered-character', !!c.react);
+  // per-expression colour filters for her: tinting flat artwork reads as her
+  // skin/plastic changing colour rather than as light on it. `react` means a
+  // PS1 reaction strip, not "has body artwork" — Vera/Mia/Pip/Mubaba have no
+  // react strip but are still rendered characters. The legacy body_sprites
+  // robot is the one that needs the tint.
+  const rendered = !!c.react || (!!c.dir && c.dir !== 'body_sprites');
+  document.body.classList.toggle('rendered-character', rendered);
   root.setProperty('--sprite-portrait', `url('${c.portrait}')`);
   // Same clear-then-set as the glow below: a wider strip left set behind would
   // slice the next character's 4 cells into eighths.
@@ -819,6 +823,9 @@ function toolLabel(name = '') {
 async function send(userText) {
   if (!userText.trim() || streaming) return;
 
+  // The native Swift host owns durable memory. This event carries the user
+  // turn without making the proxy or browser localStorage a second store.
+  toSprite({ event: 'memory-user', text: userText });
   history.push({ role: 'user', content: userText });
   saveHistory();
   appendMessage('user', userText);
@@ -927,7 +934,8 @@ async function send(userText) {
     setTimeout(() => setPortraitExpression('neutral', false), 2500);
     // The host decides whether this warrants a bubble — it knows whether the
     // chat window is on screen right now and this page does not.
-    toSprite({ event: 'reply', text: fullContent, mood: dominantExpression(fullContent) });
+    toSprite({ event: 'reply', text: fullContent, mood: dominantExpression(fullContent),
+               memoryUser: userText });
 
   } catch (err) {
     // An abort is the user cancelling — STOP, clearing, or switching backends.
@@ -1894,6 +1902,20 @@ const COMMANDS = [
     run: cmdClear,
   },
   {
+    name: 'remember',
+    aliases: [],
+    usage: '/remember <text>',
+    desc: 'Save an explicit memory in the native Swift app',
+    run: cmdRemember,
+  },
+  {
+    name: 'imagine',
+    aliases: ['image'],
+    usage: '/imagine <prompt>',
+    desc: 'Generate an image with the selected OpenRouter model',
+    run: cmdImagine,
+  },
+  {
     name: 'backend',
     aliases: [],
     usage: '/backend [hermes|claude]',
@@ -2006,6 +2028,26 @@ function commandAvailable(cmd) {
   return !cmd.backends || cmd.backends.includes(activeBackend);
 }
 
+function cmdRemember(args) {
+  const text = (args || '').trim();
+  if (!text) { appendSystemMsg('◆ Usage: /remember <what Vera should keep>'); return; }
+  if (!WIDGET) {
+    appendSystemMsg('◆ Durable memory belongs to the native Swift Vera Agent app.');
+    return;
+  }
+  toSprite({ event: 'memory-user', text: `/remember ${text}` });
+}
+
+function cmdImagine(args) {
+  const text = (args || '').trim();
+  if (!text) { appendSystemMsg('◆ Usage: /imagine <what to draw>'); return; }
+  if (!WIDGET) {
+    appendSystemMsg('◆ Image generation belongs to the native Swift Vera Agent app.');
+    return;
+  }
+  toSprite({ event: 'generate-image', text });
+}
+
 function cmdClear() {
   // Cancel anything still streaming before emptying the page under it.
   // Without this the in-flight reply keeps writing into a detached node and
@@ -2021,6 +2063,7 @@ function cmdClear() {
   setStatus('STANDBY', 'ready');
   showTranscript('Session cleared.');
   appendSystemMsg('◆ Session cleared.');
+  toSprite({ event: 'memory-new' });
 }
 
 async function cmdModel(args) {

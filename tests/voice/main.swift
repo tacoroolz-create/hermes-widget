@@ -24,6 +24,12 @@ assert(VoiceCommands.match("What's playing?") == .whatPlaying)
 assert(VoiceCommands.match("Stop the music.") == .pauseMedia)
 assert(VoiceCommands.match("Hey, stop the music please.") == .pauseMedia)
 assert(VoiceCommands.match("Play Kind of Blue on Spotify.") == .playSpotify("kind of blue"))
+assert(VoiceCommands.match("Spotify volume 50.") == .setSpotifyVolume(50))
+assert(VoiceCommands.match("Set Spotify volume to 25 percent.") == .setSpotifyVolume(25))
+assert(VoiceCommands.match("Generate an image of a glass forest.") == .generateImage("a glass forest"))
+assert(VoiceCommands.match("Draw me a picture of a tiny castle.") == .generateImage("a tiny castle"))
+assert(VoiceCommands.match("Generate that image.") == .generatePendingImage)
+assert(VoiceCommands.match("Draw me a conclusion.") == nil)
 assert(VoiceCommands.match("Set a timer for 10 minutes.") == .setAlarm("10 minutes"))
 
 // --- Dictionary: both question shapes, one word only ---
@@ -160,6 +166,25 @@ assert(Calc.answer(for: "what time is it in narnia") == nil)
 assert(VoiceCommands.match("What's 2 plus 2?") == .answer("That's 4."))
 assert(VoiceCommands.match("How many kilometers in 5 miles?")
        == .answer("5 miles is 8.05 kilometers."))
+
+// --- Conversation mode: open phrases match wake-word or not; end phrases only open ---
+assert(cmd("start a conversation") == .startConversation(""))
+assert(cmd("ongoing conversation") == .startConversation(""))
+assert(cmd("conversation mode") == .startConversation(""))
+assert(cmd("let's talk") == .startConversation(""))
+assert(cmd("let's talk about the weather") == .startConversation("about the weather"))
+// "conversation mode is broken" is a question, not the trigger.
+assert(cmd("conversation mode is broken") == nil)
+// End phrases are ordinary speech outside a session ("goodbye" → the AI)…
+assert(cmd("goodbye") == nil)
+assert(cmd("that's all") == nil)
+// …but the close signal while one is open.
+assert(VoiceCommands.match("goodbye", conversation: true) == .endConversation)
+assert(VoiceCommands.match("that's all", conversation: true) == .endConversation)
+assert(VoiceCommands.match("end the conversation", conversation: true) == .endConversation)
+assert(VoiceCommands.match("we're done", conversation: true) == .endConversation)
+// Still not a trigger when the session is open and the phrase is ambiguous.
+assert(VoiceCommands.match("goodbye cruel world", conversation: true) == nil)
 
 // --- isStop: every phrase a user would say to make her stop ---
 // The host bumps its interrupt epoch on these, which is what cancels a lookup

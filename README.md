@@ -159,6 +159,91 @@ The **VOICE** section below the cards picks the speech engine — System voices
 voice itself, and **PREVIEW** speaks a line through it via
 `POST /v1/audio/speech`.
 
+### Image generation and monthly budget
+
+**Agent ▸ Generation…** opens the native image settings. **Refresh Models** loads
+OpenRouter's current concrete image-output models; the editable combo box also
+accepts a model id manually. The default is `google/gemini-2.5-flash-image`, which
+is present in the live catalog. The monthly cap defaults to **$5**.
+
+If the native OpenRouter Keychain slot is empty, Vera reuses the existing
+`OPENROUTER_API_KEY` in `~/.hermes/.env`, imports it into the Keychain, and never
+logs it or copies it into UserDefaults or proxy settings.
+
+OpenRouter's `pricing.image` is token pricing, not a dependable whole-image
+estimate. Vera therefore uses the explicit **Reserve per image** setting (default
+**$0.50**) before every request, then reconciles completed requests with the
+actual `usage.cost`. Failed requests release their reservation; interrupted
+pending requests conservatively remain counted. The atomic ledger lives at
+`~/Library/Application Support/Hermes/Generation/ledger.json`, with restrictive
+permissions, and generated files stay under `Generation/Images`.
+
+Use **/imagine <prompt>** (also **/image**) or say **generate an image of…**.
+Vera opens a native image viewer when the file is ready. These explicit requests
+always obey the monthly cap but do not use the proactive cooldown.
+
+For conversational images, the existing memory-extraction sidecar can also return
+one structured image proposal, so a second post-reply model call is unnecessary.
+The hybrid lanes are:
+
+  * **generate** — only high-confidence (0.85+), concrete visual interpretations.
+    A 20-hour cooldown and one automatic image per calendar day apply.
+  * **offer** — optional/decorative ideas. Vera says “generate that image” to
+    accept; offers have a six-hour cooldown.
+  * **none** — coding, generic facts, sensitive/private/serious material, real
+    people, generic stock decoration, or insufficient visual detail.
+
+Native `GenerationPolicy`, not the model, makes the final frequency decision.
+Starting a new turn invalidates old offers and suppresses stale proactive image
+delivery. Disable conversational proposals with the Generation panel's checkbox;
+explicit image commands remain available.
+
+### Voice permissions and rebuilds
+
+Voice Chat requests Speech Recognition and Microphone access through the normal
+macOS APIs; the app cannot grant those permissions to itself. Grant each once,
+then leave Voice Chat enabled. The grant is remembered against the stable
+`Hermes Widget Dev` signing identity and should survive relaunches and rebuilds.
+
+`build.sh` must sign with `Widget/VeraAgent.entitlements`, including
+`com.apple.security.device.audio-input`. A missing entitlement file or a failed
+signature is a build failure; the fallback may drop hardened runtime for local
+development but must never drop the entitlements. Ad-hoc signing changes identity
+with the binary and causes repeated prompts, so `./tools_signing_setup.sh` is the
+one-time repair if no stable local identity is available.
+
+### Spotify output and Vera's native player
+
+Spotify search and remote Connect playback still work as before. **Agent ▸ Spotify
+Output** defaults to **Active Spotify Device**; **Vera (In-App)** is an explicit
+opt-in and never silently falls back to another device.
+
+For in-app playback, create or edit the Spotify developer app to enable Web API
+and Web Playback SDK, keep `hermes-widget://spotify-callback` as its redirect URI,
+then choose **Agent ▸ Spotify Login…** and reconnect. The `streaming` scope was
+added for the SDK, so older logins need this one re-authorization. Premium is
+required.
+
+The player window connects to Spotify's Web Playback SDK. Click **ENABLE AUDIO**
+once after it reports ready. Voice searches then target the SDK's `device_id`;
+if it is offline or not ready, Vera says so instead of starting playback on a
+phone. Closing the window hides the controls without intentionally disconnecting
+audio; switching back to Active Spotify Device disconnects it.
+
+Native playback commands are **pause/resume the music**, **next/previous track**,
+**what's playing**, and **Spotify volume 0–100**. The wake word ducks a playing
+SDK track while Vera listens and speaks. She resumes only if that wake actually
+caused the pause: deliberately saying **pause the music** cancels the pending
+resume, while next/previous commands serialize their SDK operations so resume
+cannot overtake the skip. Commands with no spoken reply use the same guarded
+release path through `endDuck()`.
+
+`SpotifyPlayerController.swift` owns the dedicated WKWebView and Keychain-backed
+token bridge. Tokens never enter HTML, localStorage, or logs. Player connection
+state is pure and tested in `SpotifyPlayerState.swift`; `test_spotify_player.js`
+checks first-token, refresh, ready, and activation events against a fake SDK.
+Actual audio still requires the user's Premium-account listening test.
+
 ### `.data/` — what the web panel persists
 
 Created beside `serve.py`; the static server refuses to hand any of it out.
@@ -240,6 +325,8 @@ Stable hooks, so you don't have to scrape the DOM by position:
 - `GET /api/voices` → `{voices, system: "client"}` — every engine in `.data/endpoints.json` probed for its voice list, plus the client/system sentinel that answers even with no endpoints file
 - `POST /api/direct/probe` with `{"provider": id, "key"?}` → try-before-save: checks the provider's `/models` with the typed key or the stored one, **saves nothing** (not memory, not disk). `200 {"ok": true, "models": n}`; failures keep their meaning — `401 {"ok": false, "error": …}` for a bad key (the provider's own words), `502` unreachable, `504` timeout, `404` unknown provider. Keys are never echoed back.
 - `POST /v1/audio/speech` with `{"input", "voice"?, "engine"}` → proxied to the speech server named for `engine` (`kokoro` / `voicebox`) in `.data/endpoints.json`; the audio bytes come back under the server's own content-type, and the server's own errors pass through with status intact (body capped at 64 KiB). With no `endpoints.json` — or no entry for that engine — the answer is always JSON, never an HTML error page: `503 {"error": "no speech server configured for engine '<name>' — set one in .data/endpoints.json"}`
+- `POST /api/memory/extract` → one stateless structured-extraction call for the native Swift app. Accepts `{user, assistant}` and returns `{memories: [...]}`; it never writes the memory database. Hermes uses an isolated session id. Claude Code returns 503 rather than borrowing its single visible conversation; explicit memories still work there.
+- `POST /api/memory/phrase` → stateless phrasing of one already-selected follow-up. Accepts `{question, summary, character, persona}` and returns `{text}` using the selected character's effective prompt. Selection and scheduling remain native and deterministic; failure falls back to the canonical question.
 - `POST /v1/chat/completions` → proxied to Hermes, OpenAI-compatible, SSE streaming
 
 **Config panel element ids** — every input has a stable `id` and a matching
@@ -359,6 +446,42 @@ the eight reaction sprites and the portrait are all derived from it, and so was
 the idle strip until the clip replaced it. The other intermediate sheets and
 tile dumps were deleted — they were byproducts of building it once, and git
 remembers them. The clip itself is not in the repo; `idle_strip.png` is.
+
+---
+
+## Native memory and follow-ups (Swift app)
+
+The macOS app owns an independent SQLite store at
+`~/Library/Application Support/Hermes/Memory/vera_memory.db`. It is not browser
+localStorage, a Hermes profile memory, or a file inside the replaceable app
+bundle. **Agent ▸ Memory…** inspects, edits, approves, resolves, snoozes,
+deletes, and exports it as JSON. `/remember <text>` saves an explicit memory
+without a model call.
+
+Completed exchanges on the direct and Hermes backends can also produce structured
+memory candidates through the bundled proxy. This makes one extra model call per
+reply and has an on/off checkbox in the Memory window; disabling it leaves
+explicit/manual memories and existing follow-ups working. Low-confidence or
+sensitive items stay **pending** and cannot speak until approved. Claude Code
+currently supports explicit memories and the Memory window, but not automatic
+background extraction.
+
+Follow-up eligibility is deterministic, not semantic-retrieval chance:
+
+- An explicitly dated follow-up becomes eligible on its due date.
+- An undated open loop waits two days.
+- Asking writes a three-day cooldown before the message is delivered.
+- Resolved items stay silent until reopened; snoozed items wait out their snooze.
+- Each launch or `/new` selects at most one eligible item. If none is due, Vera
+  does not force a memory into the greeting.
+- The selected opening is phrased through the active model using the selected
+  character's effective persona prompt. The canonical follow-up stays unchanged
+  in SQLite and is used verbatim if phrasing fails.
+
+`Widget/Sources/Memory.swift` owns storage, state transitions, and ranking;
+`MemoryEngine.swift` validates extraction; `MemoryWindow.swift` is the native UI.
+`memory_extractor.py` only builds and validates the stateless model response.
+`tests/memory/main.swift` and `test_memory_extractor.py` exercise both sides.
 
 ---
 

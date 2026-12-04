@@ -10,7 +10,7 @@ import Foundation
 enum Net {
     /// Public APIs ask to be told who is calling, and Wikipedia's will refuse a
     /// request that does not say. One string so there is one to change.
-    static let agent = "HermesWidget/1.0 (https://github.com/tacoroolz-create/hermes-widget)"
+    static let agent = "VeraAgent/1.0 (https://github.com/tacoroolz-create/hermes-widget)"
 
     /// GET `address`, parse the body, hand back the result on main. nil for
     /// anything that didn't arrive, didn't parse, or wasn't an answer.

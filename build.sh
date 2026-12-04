@@ -14,6 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$PWD"
 APP="$ROOT/build/HermesWidget.app"
+EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Widget/Info.plist)"
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
 
 echo "==> icons"
@@ -63,8 +64,11 @@ swiftc -O -wmo \
 	-target arm64-apple-macos13.0 \
 	-sdk "$SDK" \
 	"${SPARKLE_FLAGS[@]}" \
-	-o "$APP/Contents/MacOS/HermesWidget" \
+	-o "$APP/Contents/MacOS/$EXECUTABLE" \
 	Widget/Sources/*.swift
+# The display rename and the native filename must agree or LaunchServices says
+# "executable is missing" even after a perfectly successful swiftc run.
+test -x "$APP/Contents/MacOS/$EXECUTABLE"
 
 echo "==> bundling"
 cp Widget/Info.plist "$APP/Contents/Info.plist"
@@ -86,10 +90,11 @@ cp Widget/Resources/menubar.png Widget/Resources/menubar@2x.png "$APP/Contents/R
 # both the document root and the proxy.
 WEB="$APP/Contents/Resources/web"
 mkdir -p "$WEB/body_sprites"
-# direct_backend.py is imported by serve.py at module scope — leaving it out
-# does not degrade the bring-your-own-key path, it stops the proxy dead on
-# import and the chat window loads nothing at all.
-cp index.html app.js style.css serve.py direct_backend.py "$WEB/"
+# direct_backend.py, keyring_file.py and memory_extractor.py are imported by
+# serve.py at module scope — leaving one out stops the proxy dead on import.
+# The extractor is stateless; the Swift app owns the actual memory database.
+cp index.html app.js style.css spotify_player.html spotify_player.js \
+    serve.py direct_backend.py keyring_file.py memory_extractor.py "$WEB/"
 # The character builder ships too — "New Character from Image…" runs this exact
 # script, so the app can make a character without a checkout to run it from.
 cp tools_build_char.py "$WEB/"
@@ -161,8 +166,16 @@ if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
 		"$APP/Contents/Frameworks/Sparkle.framework" >/dev/null 2>&1 || true
 fi
 
+# Keep the renamed entitlement file explicit. A stale path must fail the build,
+# not silently become an unsigned permission configuration after the fallback.
+ENTITLEMENTS="Widget/VeraAgent.entitlements"
+if [ ! -f "$ENTITLEMENTS" ]; then
+	echo "!! missing entitlements file: $ENTITLEMENTS" >&2
+	exit 1
+fi
+
 if codesign --force --sign "$SIGN_ID" --timestamp=none \
-		--options runtime --entitlements Widget/Hermes.entitlements \
+		--options runtime --entitlements "$ENTITLEMENTS" \
 		"$APP" 2>/dev/null; then
 	if [ "$SIGN_ID" = "-" ]; then
 		echo "  ad-hoc — macOS will re-ask for the microphone after every build."
@@ -171,19 +184,19 @@ if codesign --force --sign "$SIGN_ID" --timestamp=none \
 		echo "  signed as \"$SIGN_ID\""
 	fi
 else
-	# --options runtime (the hardened runtime) is rejected by some ad-hoc and
-	# self-signed setups. It only matters for notarised distribution, so drop it
-	# rather than fail the build over it.
-	codesign --force --sign "$SIGN_ID" --timestamp=none "$APP" >/dev/null 2>&1 \
-		&& echo "  signed as \"$SIGN_ID\" (without hardened runtime)" \
-		|| echo "  (codesign failed — the app still runs, Launch at Login may not)"
+	# Hardened runtime is optional for local development; entitlements are not.
+	# Never drop audio-input in the fallback permission configuration.
+	codesign --force --sign "$SIGN_ID" --timestamp=none \
+		--entitlements "$ENTITLEMENTS" "$APP" >/dev/null 2>&1 \
+		&& echo "  signed as \"$SIGN_ID\" (without hardened runtime, entitlements kept)" \
+		|| { echo "!! codesign failed" >&2; exit 1; }
 fi
 
 SIZE=$(du -sh "$APP" | cut -f1)
 echo "==> built $APP  ($SIZE)"
 
 if [ "${1:-}" = "run" ]; then
-	pkill -f HermesWidget.app/Contents/MacOS/HermesWidget 2>/dev/null || true
+	pkill -f "$APP/Contents/MacOS/$EXECUTABLE" 2>/dev/null || true
 	open "$APP"
 	echo "==> launched — look for her in the menu bar"
 fi

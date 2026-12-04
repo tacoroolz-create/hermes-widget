@@ -25,10 +25,22 @@ final class SpotifyController: NSObject {
         let isPlaylist: Bool
     }
 
+    enum Output: String {
+        case activeDevice, vera
+
+        /// Remote remains the upgrade-safe default. In-app audio happens only
+        /// after an explicit choice and a real SDK `ready` device id.
+        static var saved: Output {
+            get { Output(rawValue: UserDefaults.standard.string(forKey: "spotify.output") ?? "") ?? .activeDevice }
+            set { UserDefaults.standard.set(newValue.rawValue, forKey: "spotify.output") }
+        }
+    }
+
     enum Failure: Error {
         case notConfigured       // no client ID set
         case notAuthorized       // user hasn't logged in yet
         case noActiveDevice       // Spotify isn't running anywhere
+        case playerNotReady       // Vera output selected, SDK not ready
         case noMatch
         case network
         case premiumRequired
@@ -47,8 +59,9 @@ final class SpotifyController: NSObject {
     static let redirectScheme = "hermes-widget"
     static let redirectURI = "hermes-widget://spotify-callback"
 
-    /// Scopes: search, read player state, control playback, read playlists.
-    static let scopes = "user-read-playback-state user-modify-playback-state user-read-private playlist-read-private"
+    /// Scopes: search, player control, playlists, and the Web Playback SDK's
+    /// required `streaming` scope. Existing tokens need one re-authorization.
+    static let scopes = "streaming user-read-playback-state user-modify-playback-state user-read-private playlist-read-private"
 
     /// The Spotify developer app's client ID, or nil when unset.
     static var clientID: String? {
@@ -103,7 +116,7 @@ final class SpotifyController: NSObject {
 
     /// Fetch (or reuse) a valid user access token. Uses the stored refresh
     /// token if the access token is expired. Completion runs on the main queue.
-    private func withToken(_ done: @escaping (String?) -> Void) {
+    func withToken(_ done: @escaping (String?) -> Void) {
         if let token, Date() < tokenExpires { return done(token) }
         guard let tokens = Self.storedTokens, !tokens.refreshToken.isEmpty,
               let clientID = Self.clientID
@@ -237,9 +250,13 @@ final class SpotifyController: NSObject {
 
     /// Find the best match for a spoken query and start it on the user's
     /// active Spotify device. Completion runs on the main queue.
-    func play(_ query: String, completion: @escaping (Swift.Result<Result, Failure>) -> Void) {
+    func play(_ query: String, deviceID: String? = nil,
+              completion: @escaping (Swift.Result<Result, Failure>) -> Void) {
         guard Self.isConfigured else { return completion(.failure(.notConfigured)) }
         guard Self.isAuthorized else { return completion(.failure(.notAuthorized)) }
+        if Output.saved == .vera && deviceID == nil {
+            return completion(.failure(.playerNotReady))
+        }
 
         withToken { [weak self] token in
             guard let self, let token else { return completion(.failure(.network)) }
@@ -247,13 +264,13 @@ final class SpotifyController: NSObject {
                 guard let hit else { return completion(.failure(.noMatch)) }
                 switch hit {
                 case .track(let name, let uri):
-                    self.startPlayback(uris: [uri], context: nil, token: token) { ok, err in
+                    self.startPlayback(uris: [uri], context: nil, deviceID: deviceID, token: token) { ok, err in
                         if !ok { return completion(.failure(err ?? .network)) }
                         self.startedPlayback = true
                         completion(.success(Result(name: name, isPlaylist: false)))
                     }
                 case .playlist(let name, let uri):
-                    self.startPlayback(uris: nil, context: uri, token: token) { ok, err in
+                    self.startPlayback(uris: nil, context: uri, deviceID: deviceID, token: token) { ok, err in
                         if !ok { return completion(.failure(err ?? .network)) }
                         self.startedPlayback = true
                         completion(.success(Result(name: name, isPlaylist: true)))
@@ -344,14 +361,11 @@ final class SpotifyController: NSObject {
 
     // MARK: - Web API playback
 
-    /// Start playback on the user's active device. If `context` is set it's an
-    /// album/playlist/artist URI; if `uris` is set it's a list of track URIs.
-    /// The Web API requires an active device (Spotify running somewhere and
-    /// connected to the same account) — `403 No active device` means the user
-    /// needs to open Spotify on their phone/desktop and start any track first.
-    private func startPlayback(uris: [String]?, context: String?, token: String,
+    /// Start playback on the selected output. A nil device id means the current
+    /// Spotify Connect device; Vera's in-app player always supplies its SDK id.
+    private func startPlayback(uris: [String]?, context: String?, deviceID: String?, token: String,
                                done: @escaping (Bool, Failure?) -> Void) {
-        guard let url = URL(string: "https://api.spotify.com/v1/me/player/play") else {
+        guard let url = Self.playbackURL(deviceID: deviceID) else {
             return done(false, .network)
         }
         var req = URLRequest(url: url)
@@ -382,6 +396,16 @@ final class SpotifyController: NSObject {
                 }
             }
         }.resume()
+    }
+
+    /// URL-building is separated for tests: losing Vera's device id in this
+    /// string is the difference between in-app audio and surprising phone audio.
+    static func playbackURL(deviceID: String?) -> URL? {
+        var components = URLComponents(string: "https://api.spotify.com/v1/me/player/play")
+        if let deviceID, !deviceID.isEmpty {
+            components?.queryItems = [.init(name: "device_id", value: deviceID)]
+        }
+        return components?.url
     }
 
     // MARK: - Crypto helpers for PKCE

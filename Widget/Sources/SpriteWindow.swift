@@ -222,7 +222,7 @@ private final class SpriteView: NSView {
         bodyLayer.removeAllAnimations()
 
         let reaction = Sprite.reaction(expression)
-        bodyLayer.filters = reaction?.filter ?? []
+        bodyLayer.filters = Sprite.usesReactionTint ? (reaction?.filter ?? []) : []
 
         glowLayer.isHidden = Sprite.glow == nil
         if Sprite.glow != nil {

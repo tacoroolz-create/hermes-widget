@@ -15,6 +15,13 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     /// worth a speech bubble — the page cannot see whether it is on screen — and
     /// whether to read it out loud.
     var onReply: ((String, String?) -> Void)?
+    /// A real model-bound user turn, and then the completed pair. These feed
+    /// Vera's native memory rather than creating a second store in the page.
+    var onMemoryUser: ((String) -> Void)?
+    var onMemoryTurn: ((String, String) -> Void)?
+    var onMemoryNew: (() -> Void)?
+    /// Explicit /imagine from the page. Proactive proposals use MemoryEngine.
+    var onGenerateImage: ((String) -> Void)?
 
     private let web: WKWebView
     private var retries = 0
@@ -102,6 +109,21 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
         guard let json = try? JSONSerialization.data(withJSONObject: [text]),
               let literal = String(data: json, encoding: .utf8) else { return }
         web.evaluateJavaScript("window.hermesPush && window.hermesPush(\(literal)[0])")
+    }
+
+    /// Run only when the page is loaded and no model reply is streaming. A
+    /// memory opening is a conversation start, not an interruption that should
+    /// interleave itself with an answer already on its way.
+    func ifReadyForOpening(_ done: @escaping (Bool) -> Void) {
+        web.evaluateJavaScript("""
+          (function () {
+            return document.readyState === 'complete'
+              && typeof window.hermesPush === 'function'
+              && document.getElementById('send-btn')?.textContent !== 'STOP';
+          })()
+        """) { result, _ in
+            DispatchQueue.main.async { done(result as? Bool == true) }
+        }
     }
 
     /// Point the page at another character, keeping its portrait in step with
@@ -287,7 +309,17 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
             onExpression?(expr)
         }
         switch payload["event"] as? String {
-        case "reply": onReply?(payload["text"] as? String ?? "", payload["mood"] as? String)
+        case "reply":
+            let text = payload["text"] as? String ?? ""
+            onReply?(text, payload["mood"] as? String)
+            if let user = payload["memoryUser"] as? String {
+                onMemoryTurn?(user, text)
+            }
+        case "memory-user":
+            if let text = payload["text"] as? String { onMemoryUser?(text) }
+        case "memory-new": onMemoryNew?()
+        case "generate-image":
+            if let prompt = payload["text"] as? String { onGenerateImage?(prompt) }
         case "error": NSLog("chat page error: %@", payload["text"] as? String ?? "")
         default: break
         }
