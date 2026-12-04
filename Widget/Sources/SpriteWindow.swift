@@ -113,6 +113,28 @@ final class SpriteWindowController: NSWindowController {
         spriteView.play(expression: expression)
     }
 
+    var isFocusing: Bool { spriteView.isFocusing }
+    var isFidgeting: Bool { spriteView.isFidgeting }
+    /// Empty until the first pose. `"neutral"` is the standing idle.
+    var currentExpression: String { spriteView.currentExpression }
+
+    /// Fired when a pose is applied. `"neutral"` means she is back on the
+    /// idle strip and a fidget may be scheduled.
+    var onPose: ((String) -> Void)? {
+        get { spriteView.onPose }
+        set { spriteView.onPose = newValue }
+    }
+
+    /// One fidget clip, then back to the idle strip. No-op while focusing
+    /// or when none of the frames decode.
+    func playFidget(urls: [URL], fps: Double) {
+        spriteView.playFidget(urls: urls, fps: fps)
+    }
+
+    func cancelFidget() {
+        spriteView.stopFidget(restoreIdle: true)
+    }
+
     /// Countdown text during a focus session. Nil hides it.
     func setFocusCountdown(_ text: String?) {
         spriteView.setFocusCountdown(text)
@@ -180,8 +202,14 @@ private final class SpriteView: NSView {
     /// mm:ss, drawn over the sprite for the length of a focus session.
     private let countdownLayer = CATextLayer()
     private var expression = ""
+    var onPose: ((String) -> Void)?
+    var currentExpression: String { expression }
     /// While set, chat expressions must not replace the focus frames.
     private(set) var isFocusing = false
+    /// A one-shot fidget is on the body layer. A new pose or focus cancels it.
+    private(set) var isFidgeting = false
+    private var fidgetFrames: [CGImage] = []
+    private let fidgetDone = FocusAnimationStop()
     private var focusIntro: [CGImage] = []
     private var focusLoop: [CGImage] = []
     private var focusOutro: [CGImage] = []
@@ -272,12 +300,21 @@ private final class SpriteView: NSView {
 
     func play(expression: String) {
         let changed = expression != self.expression
+        let wasFidget = isFidgeting
+        if wasFidget {
+            isFidgeting = false
+            fidgetDone.handler = nil
+            fidgetFrames = []
+        }
         self.expression = expression
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        bodyLayer.contents = Sprite.image(expression)
         bodyLayer.removeAllAnimations()
+        // After the fidget frames. The idle strip's rest cell is ~15px left of
+        // neutral, which these clips match, so the return fades.
+        if wasFidget, expression == "neutral" { crossfade() }
+        bodyLayer.contents = Sprite.image(expression)
 
         let reaction = Sprite.reaction(expression)
         bodyLayer.filters = Sprite.usesReactionTint ? (reaction?.filter ?? []) : []
@@ -301,6 +338,7 @@ private final class SpriteView: NSView {
             bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         }
         CATransaction.commit()
+        onPose?(expression)
 
         // One-shot reactions fire on the change, not on every streamed chunk.
         guard changed, !Sprite.reduceMotion, let reaction, expression != "neutral" else { return }
@@ -311,6 +349,55 @@ private final class SpriteView: NSView {
         a.duration = reaction.duration
         a.timingFunction = CAMediaTimingFunction(name: reaction.timing)
         bodyLayer.add(a, forKey: "reaction")
+    }
+
+    // MARK: Fidgets
+
+    func playFidget(urls: [URL], fps: Double) {
+        guard !isFocusing else { return }
+        let images = Self.images(urls)
+        guard !images.isEmpty else { return }
+        isFidgeting = true
+        fidgetFrames = images
+        bodyLayer.removeAnimation(forKey: "idle")
+        bodyLayer.removeAnimation(forKey: "reaction")
+        bodyLayer.removeAnimation(forKey: "fidget")
+        // Same 15px offset as focus: the strip's rest cell is left of neutral,
+        // and these frames sit on neutral's outline.
+        crossfade()
+        guard let first = images.first else { return }
+        bodyLayer.contents = first
+        bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = images
+        animation.duration = Double(images.count) / max(fps, 1)
+        animation.calculationMode = .discrete
+        animation.repeatCount = 1
+        animation.isRemovedOnCompletion = false
+        animation.fillMode = .forwards
+        fidgetDone.handler = { [weak self] in
+            guard let self, self.isFidgeting else { return }
+            self.fidgetFrames = []
+            // Leave isFidgeting set so play fades back onto the idle strip.
+            self.play(expression: "neutral")
+        }
+        animation.delegate = fidgetDone
+        bodyLayer.add(animation, forKey: "fidget")
+    }
+
+    /// Drop a fidget. `restoreIdle` fades back to the strip; a pose that is
+    /// about to replace her passes false and draws itself.
+    func stopFidget(restoreIdle: Bool) {
+        guard isFidgeting else { return }
+        fidgetDone.handler = nil
+        fidgetFrames = []
+        bodyLayer.removeAnimation(forKey: "fidget")
+        if restoreIdle {
+            // isFidgeting stays set until play() fades onto the idle strip.
+            play(expression: "neutral")
+        } else {
+            isFidgeting = false
+        }
     }
 
     // MARK: Focus
@@ -325,6 +412,7 @@ private final class SpriteView: NSView {
     }
 
     func beginFocus(artwork: URL?) {
+        stopFidget(restoreIdle: false)
         isFocusing = true
         let clip = artwork.map { FocusFrames.load(artwork: $0) } ?? .empty
         focusFPS = clip.fps

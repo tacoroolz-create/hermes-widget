@@ -287,7 +287,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Between the wake word and the end of the sentence is a second and a
         // half of nothing. Say she heard it, or the only way to know is to
         // finish talking and wait.
+        voice.onBecameBusy = { [weak self] in
+            self?.sprite?.cancelFidget()
+            self?.disarmFidget()
+        }
         voice.onWake = { [weak self, weak sprite] in
+            // A fidget in progress has to get out of the way before the
+            // surprised face. Background mode skips that face, so cancel here
+            // too rather than only inside the pose change.
+            self?.sprite?.cancelFidget()
+            self?.disarmFidget()
             // Pause music/podcasts so she can hear the command and be heard
             // over the reply. The media key is a toggle, so it only fires
             // when ducking is on — resume happens in `onDoneSpeaking`.
@@ -325,6 +334,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.radio.unduckVolume()
             self?.radio.resume()
             self?.resumeWakePausedReading()
+            self?.armFidget()
+        }
+        sprite.onPose = { [weak self] pose in
+            if pose == "neutral" { self?.armFidget() }
+            else { self?.disarmFidget() }
         }
 
         // A schedule entry came due: ring, speak, or ask the AI. The AI path
@@ -379,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         buildStatusItem(sprite: sprite)
         sprite.showWindow(nil)
+        armFidget()
 
         // ponytail: fixed at ⌥Space. Making it configurable means a recorder
         // control and a preferences window, and the menu already shows what it
@@ -1381,6 +1396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .startFocus(let seconds, let activity):
             focus.start(seconds: seconds, activity: activity)
             sprite?.beginFocus()
+            disarmFidget()
             voice.speak("Nice. Let's do it.", force: true)
             unduckForFocus()
         case .stopFocus:
@@ -1552,7 +1568,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func ensureReader() -> Reader {
         if let reader { return reader }
         let r = Reader()
-        r.onSpeaking = { [weak self] on in self?.voice.externallySpeaking = on }
+        r.onSpeaking = { [weak self] on in
+            self?.voice.externallySpeaking = on
+            if on {
+                self?.sprite?.cancelFidget()
+                self?.disarmFidget()
+            } else {
+                self?.armFidget()
+            }
+        }
         reader = r
         return r
     }
@@ -1566,6 +1590,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if spotify { spotifyPlayer?.unduck() }
         radio.resume()
         resumeWakePausedReading()
+    }
+
+    /// How long she stands before a fidget. `fidget.gap.min` and
+    /// `fidget.gap.max` in the defaults database override these, in seconds.
+    private var fidgetGapMin: Double {
+        let saved = UserDefaults.standard.double(forKey: "fidget.gap.min")
+        return saved > 0 ? saved : IdleFidgets.defaultGapMin
+    }
+    private var fidgetGapMax: Double {
+        let saved = UserDefaults.standard.double(forKey: "fidget.gap.max")
+        return saved > 0 ? saved : IdleFidgets.defaultGapMax
+    }
+    private var fidgetTimer: Timer?
+    private var lastFidget: String?
+
+    private var allowsFidget: Bool {
+        if Sprite.reduceMotion { return false }
+        guard let sprite, sprite.isVisible, !sprite.isFocusing, !sprite.isFidgeting else { return false }
+        if sprite.currentExpression != "neutral" { return false }
+        if voice.isOccupied || voice.externallySpeaking { return false }
+        if reader?.isReading == true { return false }
+        return true
+    }
+
+    /// Wait, then play one clip if she is still just standing there.
+    private func armFidget() {
+        disarmFidget()
+        guard allowsFidget else { return }
+        let wait = IdleFidgets.delay(min: fidgetGapMin, max: fidgetGapMax,
+                                     unit: Double.random(in: 0...1))
+        fidgetTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+            self?.playIdleFidget()
+        }
+    }
+
+    private func disarmFidget() {
+        fidgetTimer?.invalidate()
+        fidgetTimer = nil
+    }
+
+    private func playIdleFidget() {
+        fidgetTimer = nil
+        guard allowsFidget, let artwork = Sprite.directory else {
+            // She was busy when the timer fired. Look again shortly, unless a
+            // clip is already on screen — that one reschedules when it ends.
+            guard sprite?.isFidgeting != true else { return }
+            fidgetTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+                self?.playIdleFidget()
+            }
+            return
+        }
+        let ready = IdleFidgets.load(artwork: artwork)
+        guard let name = IdleFidgets.pick(from: ready.map(\.name), avoiding: lastFidget,
+                                          random: { Int.random(in: 0..<$0) }),
+              let clip = ready.first(where: { $0.name == name }) else { return }
+        lastFidget = name
+        sprite?.playFidget(urls: clip.urls, fps: clip.fps)
     }
 
     /// Music and radio only. A focus session does not pick the book back up.

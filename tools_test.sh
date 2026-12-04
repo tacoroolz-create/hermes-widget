@@ -63,6 +63,10 @@ if command -v swiftc >/dev/null 2>&1; then
 		tests/focus/main.swift \
 		Widget/Sources/FocusTime.swift \
 		Widget/Sources/SpeechMatch.swift && build/focus_test"
+	run "idle fidgets" "swiftc -o build/fidget_test \
+		tests/fidget/main.swift \
+		Widget/Sources/IdleFidgets.swift \
+		Widget/Sources/FocusTime.swift && build/fidget_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"

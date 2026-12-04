@@ -1,0 +1,71 @@
+{
+  "character": "vera",
+  "cell": [
+    296,
+    444
+  ],
+  "fps": 12,
+  "framing": "same as characters/vera/neutral.png drawn into the 2:3 sprite box (contain, center bottom); first and last frame of every clip match neutral's bbox (93,129)-(203,433) exactly, alpha IoU vs neutral >= 0.976",
+  "clips": {
+    "look_around": {
+      "frames": 49,
+      "seconds": 4.08,
+      "loop": false,
+      "starts_on_neutral": true,
+      "ends_on_neutral": true,
+      "optional": false,
+      "description": "glances left, then right with a slight curious lean, back to center",
+      "source": "source/look_around_v1.mp4"
+    },
+    "chin_rub": {
+      "frames": 49,
+      "seconds": 4.08,
+      "loop": false,
+      "starts_on_neutral": true,
+      "ends_on_neutral": true,
+      "optional": false,
+      "description": "brings hand up to chin, rubs it with a thoughtful head tilt, lowers it",
+      "source": "source/chin_rub_v2.mp4"
+    },
+    "dress_straighten": {
+      "frames": 49,
+      "seconds": 4.08,
+      "loop": false,
+      "starts_on_neutral": true,
+      "ends_on_neutral": true,
+      "optional": false,
+      "description": "both hands smooth the front of the dress, small skirt flare, back to hand-on-hip",
+      "source": "source/dress_straighten_v1.mp4"
+    },
+    "stretch": {
+      "frames": 61,
+      "seconds": 5.08,
+      "loop": false,
+      "starts_on_neutral": true,
+      "ends_on_neutral": true,
+      "optional": false,
+      "description": "free arm goes up overhead in a slow side stretch, eyes closed, back down",
+      "source": "source/stretch_v2.mp4"
+    },
+    "nail_check": {
+      "frames": 49,
+      "seconds": 4.08,
+      "loop": false,
+      "starts_on_neutral": true,
+      "ends_on_neutral": true,
+      "optional": true,
+      "description": "(optional extra) lifts hand near shoulder, glances at her nails, lowers it",
+      "source": "source/nail_check_v2.mp4"
+    },
+    "yawn": {
+      "frames": 49,
+      "seconds": 4.08,
+      "loop": false,
+      "starts_on_neutral": true,
+      "ends_on_neutral": true,
+      "optional": true,
+      "description": "(optional extra) covers a small yawn, eyes shut, lowers hand",
+      "source": "source/yawn_v2.mp4"
+    }
+  }
+}

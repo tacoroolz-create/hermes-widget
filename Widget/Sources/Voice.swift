@@ -32,6 +32,11 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// face and sound follow the spoken words, not the words as they streamed
     /// in. Nil for replies that carry no mood (push, alarms, radio).
     var onExpression: ((String) -> Void)?
+    /// She started a reply. Fidgets stop so they do not play over her talking.
+    var onBecameBusy: (() -> Void)?
+    /// True while a reply is in flight or a wake-word command is still being
+    /// collected. Read on the main queue.
+    var isOccupied: Bool { speaking || pending != nil }
 
     private let synth = AVSpeechSynthesizer()
     /// Only used when a specific output device is chosen — see `route`.
@@ -457,6 +462,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         followUpGen += 1
         conversationIdleTimer?.invalidate()
         pendingExpression = expression
+        onBecameBusy?()
         liveUtterance = nil
         replacingUtterance = true
         synth.stopSpeaking(at: .immediate)

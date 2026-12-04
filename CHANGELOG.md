@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-04
+- Vera plays a short fidget while she is just standing idle: look around, chin rub, straighten her dress, stretch, check her nails, or yawn. The gap is a random 20–60s (`fidget.gap.min` / `fidget.gap.max`), and the same clip does not play twice in a row. Speaking, the wake word, a reaction, focus mode, or reading aloud cancels the clip. Frames are `characters/vera/idles/<name>/` listed in that folder's `manifest.json`; a missing clip is skipped. The handoff fades, same as focus, because the idle strip sits left of `neutral.png`.
 - A station response whose Content-Type is `audio/*`, or that carries ICY headers, is audio even when the URL ends in `.m3u`. The extension only marks a playlist when the type is missing or generic (`application/octet-stream`, `text/plain`). `audio/x-mpegurl` and `audio/x-scpls` stay playlists.
 - SpeechMatch spells `Swift.Character`. The app's `enum Character` is in the same module and an unqualified `Character` is that roster type, so the Mac build failed. `tests/shadow/main.swift` compiles SpeechMatch next to an enum of the same name, and the Mac unit build compiles it next to `Character.swift`.
 - Playlist paths are resolved against the folder that contains the `.m3u`, not with `URL(string:relativeTo:)`. On Apple's Foundation that call does not replace the last path segment of a file URL, so `alt.mp3` beside `stations/jazz.m3u` was not `stations/alt.mp3`.
