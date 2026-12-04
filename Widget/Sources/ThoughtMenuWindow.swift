@@ -518,8 +518,22 @@ final class ThoughtMenuController {
     private func enableReachableItems(_ menu: NSMenu) {
         for item in menu.deepItems {
             guard let action = item.action else { continue }
-            let target = (item.target as? NSObject) ?? (NSApp.delegate as? NSObject) ?? NSApp
-            if target.responds(to: action) { item.isEnabled = true }
+            // `?? NSApp` stays optional: NSApp is an implicitly unwrapped
+            // optional, so the chain's type is NSObject? and `responds` will
+            // not compile. Resolve a real object, then ask it.
+            let resolved: NSObject?
+            if let aimed = item.target as? NSObject {
+                resolved = aimed
+            } else if let delegate = NSApp.delegate as? NSObject {
+                resolved = delegate
+            } else {
+                resolved = nil
+            }
+            if let resolved {
+                if resolved.responds(to: action) { item.isEnabled = true }
+            } else if NSApp.responds(to: action) {
+                item.isEnabled = true
+            }
         }
     }
 
