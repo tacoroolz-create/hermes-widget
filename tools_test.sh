@@ -83,6 +83,8 @@ if command -v swiftc >/dev/null 2>&1; then
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"
+	# Sprite.swift names IdleCycle. Leave it off this list and the Mac
+	# unit build stops with "cannot find type IdleCycle".
 	run "swift units" "swiftc -o build/voice_test \
 		Widget/Sources/Voice.swift \
 		Widget/Sources/AudioDevice.swift \
@@ -91,6 +93,7 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/Character.swift \
 		Widget/Sources/CharacterSettings.swift \
 		Widget/Sources/Sprite.swift \
+		Widget/Sources/IdleCycle.swift \
 		Widget/Sources/LocalServer.swift \
 		Widget/Sources/Support.swift \
 		Widget/Sources/CharacterPipeline.swift \

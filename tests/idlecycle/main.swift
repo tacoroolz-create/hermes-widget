@@ -28,6 +28,14 @@ near(cycle.waitUntilRest(from: cellOne + 0.01), untilRest - 0.01, "partial frame
 assert(cycle.cell(at: 10 - frame / 2) == 0, "cycle ends on rest")
 assert(cycle.cell(at: 10) == 0, "wraps")
 assert(cycle.cell(at: 10 + cellOne) == 1, "second cycle")
+// Adding a whole number of cycles must not change the cell, including on
+// a step boundary, where truncatingRemainder can land an ulp early.
+for sample in [0.0, 8.24, cellOne, 9.9, 10 - frame / 2] {
+    assert(cycle.cell(at: sample) == cycle.cell(at: sample + cycle.duration),
+           "wrap \(sample)")
+    assert(cycle.cell(at: sample) == cycle.cell(at: sample + cycle.duration * 2),
+           "wrap twice \(sample)")
+}
 
 // A cycle shorter than the gesture drops the opening hold and keeps the motion.
 let crowded = IdleCycle.pingPong(fps: 12, seconds: 1, play: (0, 2),

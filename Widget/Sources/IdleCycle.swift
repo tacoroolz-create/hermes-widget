@@ -62,10 +62,18 @@ struct IdleCycle: Equatable {
         return IdleCycle(steps: steps, restCell: 0)
     }
 
+    /// Far below one frame (1/12 s is about 0.08). `truncatingRemainder`
+    /// can land a couple of ulps short of a boundary once `elapsed` has
+    /// wrapped, and a strict `<` would then report the previous cell.
+    private static let boundarySlop = 1e-9
+
     func phase(_ elapsed: Double) -> Double {
         guard duration > 0 else { return 0 }
         var t = elapsed.truncatingRemainder(dividingBy: duration)
         if t < 0 { t += duration }
+        // A remainder of exactly `duration`, or a hair under it, is the
+        // start of the next cycle, not the last cell.
+        if t >= duration || duration - t <= Self.boundarySlop { return 0 }
         return t
     }
 
@@ -95,7 +103,11 @@ struct IdleCycle: Equatable {
         var cursor = 0.0
         for (index, step) in steps.enumerated() {
             let end = cursor + step.hold
-            if t < end || index == steps.count - 1 {
+            // `t < end` is the half-open step. A wrapped timestamp can sit
+            // an ulp below `end` when it is mathematically on the boundary,
+            // which belongs to the next cell.
+            let stillInside = t + Self.boundarySlop < end
+            if stillInside || index == steps.count - 1 {
                 return (index, cursor, step)
             }
             cursor = end

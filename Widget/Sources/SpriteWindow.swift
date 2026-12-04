@@ -368,11 +368,12 @@ private final class SpriteView: NSView {
         let clock = Sprite.idleClock()
         let phase = clock.phase(offset)
         bodyLayer.contentsRect = Sprite.contentsRect(forCell: clock.cell(at: phase))
-        idleEpoch = layerNow() - phase
+        let started = layerNow() - phase
+        idleEpoch = started
         guard !Sprite.reduceMotion else { return }
         let anim = Sprite.idleAnimation()
         if phase > 0.0001 {
-            anim.beginTime = idleEpoch
+            anim.beginTime = started
         }
         bodyLayer.add(anim, forKey: "idle")
     }
