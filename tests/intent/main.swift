@@ -2,7 +2,7 @@
 //
 //   swiftc -o /tmp/test_intent tests/intent/main.swift \
 //       Widget/Sources/VoiceCommands.swift Widget/Sources/SpeechMatch.swift \
-//       && /tmp/test_intent
+//       Widget/Sources/FocusTime.swift && /tmp/test_intent
 //
 // Every phrase registered on a capability has to come back as an action.
 // That is the check that adding a command did not drop an old one.
@@ -44,6 +44,16 @@ expectAct("Play jazz radio.", .playRadio("jazz"))
 expectAct("What's playing?", .whatPlaying)
 expectAct("Play Kind of Blue on Spotify.", .playSpotify("kind of blue"))
 expectAct("Set a timer for 10 minutes.", .setAlarm("10 minutes"))
+expectAct("focus for 25 minutes", .startFocus(25 * 60, nil))
+expectAct("I need to spend 20 minutes reading", .startFocus(20 * 60, "reading"))
+expectAct("I need to study for half an hour", .startFocus(30 * 60, "study"))
+expectAct("let's do a 45 minute focus session", .startFocus(45 * 60, nil))
+expectAct("stop focus", .stopFocus)
+expectAct("pause focus", .pauseFocus)
+expectAct("how much time is left", .focusLeft)
+expectConfirm("set a timer for 20 minutes of focus", .startFocus(20 * 60, nil))
+expectConfirm("focus timer for 20 minutes", .startFocus(20 * 60, nil))
+expectNone("the meeting is 20 minutes long")
 expectNone("what do you think about jazz")
 expectNone("restart")
 expectNone("help me think this through")

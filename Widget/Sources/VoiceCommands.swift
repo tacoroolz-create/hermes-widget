@@ -77,6 +77,12 @@ enum VoiceCommand: Equatable {
     // already the answer: `Calc` works it out while matching, since it needs
     // nothing but the phrase and cannot fail halfway.
     case answer(String)
+    // Focus session. seconds is the length; activity is optional ("reading").
+    case startFocus(Int, String?)
+    case stopFocus
+    case pauseFocus
+    case resumeFocus
+    case focusLeft
 
     /// Whether this command means "stop".
     ///
@@ -192,6 +198,19 @@ enum VoiceCommands {
             "what alarms do i have": .listAlarms,
             "what's scheduled": .listAlarms,
             "what is scheduled": .listAlarms,
+            "stop focus": .stopFocus,
+            "stop the focus": .stopFocus,
+            "end focus": .stopFocus,
+            "cancel focus": .stopFocus,
+            "pause focus": .pauseFocus,
+            "pause the focus": .pauseFocus,
+            "resume focus": .resumeFocus,
+            "resume the focus": .resumeFocus,
+            "continue focus": .resumeFocus,
+            "how much time is left": .focusLeft,
+            "how much time left": .focusLeft,
+            "how's my focus": .focusLeft,
+            "how much focus is left": .focusLeft,
             // --- Quotes ---
             "i need inspiration": .inspireMe,
             "i need some inspiration": .inspireMe,
@@ -399,6 +418,8 @@ enum VoiceCommands {
             }
         }
 
+        if let focus = parseFocus(s) { return focus }
+
         // --- Questions, last of all ---
         // These four match on a word rather than on a whole phrase — "weather",
         // "who is" — so they run after every command that names itself, or
@@ -414,6 +435,24 @@ enum VoiceCommands {
         if let subject = lookUpSubject(s) { return .lookUp(subject) }
 
         return nil
+    }
+
+    private static func parseFocus(_ s: String) -> VoiceCommand? {
+        if s.contains("stop focus") || s.contains("stop the focus")
+            || s.contains("end focus") || s.contains("end the focus")
+            || s.contains("cancel focus") || s.contains("cancel the focus")
+            || s == "i'm done focusing" || s == "im done focusing" {
+            return .stopFocus
+        }
+        if s.contains("pause focus") || s.contains("pause the focus") { return .pauseFocus }
+        if s.contains("resume focus") || s.contains("continue focus")
+            || s.contains("resume the focus") { return .resumeFocus }
+        if s.contains("how much time is left") || s.contains("how much time left")
+            || s.contains("how's my focus") || s.contains("how much focus is left") {
+            return .focusLeft
+        }
+        guard let request = FocusTime.request(in: s) else { return nil }
+        return .startFocus(request.seconds, request.activity)
     }
 
     /// Triggers that open a follow-up session. Longer phrases first so
@@ -677,6 +716,8 @@ enum VoiceCommands {
             return "weather"
         case .answer:
             return "calc"
+        case .startFocus, .stopFocus, .pauseFocus, .resumeFocus, .focusLeft:
+            return "focus"
         }
     }
 
@@ -687,10 +728,18 @@ enum VoiceCommands {
     static func resolve(_ text: String) -> IntentResolution? {
         let s = prepare(text)
         if let cmd = match(s) {
+            if case .setAlarm = cmd, let clash = FocusTime.conflict(in: s) {
+                return confirm(.startFocus(clash.seconds, clash.activity),
+                               FocusTime.confirmPrompt(seconds: clash.seconds))
+            }
             return IntentResolution(decision: .act, command: cmd, prompt: "",
                                     capability: capability(of: cmd))
         }
         if let fuzzy = fuzzyPhrase(s) { return fuzzy }
+        if let clash = FocusTime.conflict(in: s) {
+            return confirm(.startFocus(clash.seconds, clash.activity),
+                           FocusTime.confirmPrompt(seconds: clash.seconds))
+        }
         return fuzzyTemplate(s)
     }
 
@@ -883,6 +932,19 @@ enum VoiceCommands {
         ("scheduler", "what alarms do i have", .listAlarms),
         ("scheduler", "what's scheduled", .listAlarms),
         ("scheduler", "what is scheduled", .listAlarms),
+        ("focus", "stop focus", .stopFocus),
+        ("focus", "stop the focus", .stopFocus),
+        ("focus", "end focus", .stopFocus),
+        ("focus", "cancel focus", .stopFocus),
+        ("focus", "pause focus", .pauseFocus),
+        ("focus", "pause the focus", .pauseFocus),
+        ("focus", "resume focus", .resumeFocus),
+        ("focus", "resume the focus", .resumeFocus),
+        ("focus", "continue focus", .resumeFocus),
+        ("focus", "how much time is left", .focusLeft),
+        ("focus", "how much time left", .focusLeft),
+        ("focus", "how's my focus", .focusLeft),
+        ("focus", "how much focus is left", .focusLeft),
         ("quotes", "i need inspiration", .inspireMe),
         ("quotes", "i need some inspiration", .inspireMe),
         ("quotes", "inspire me", .inspireMe),

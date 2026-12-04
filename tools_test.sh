@@ -52,12 +52,17 @@ if command -v swiftc >/dev/null 2>&1; then
 	run "intent harness" "swiftc -o build/intent_test \
 		tests/intent/main.swift \
 		Widget/Sources/VoiceCommands.swift \
-		Widget/Sources/SpeechMatch.swift && build/intent_test"
+		Widget/Sources/SpeechMatch.swift \
+		Widget/Sources/FocusTime.swift && build/intent_test"
 	# `enum Character` in this file is the app's roster type. Compiling it
 	# beside SpeechMatch is what catches an unqualified Swift.Character.
 	run "character shadow" "swiftc -o build/shadow_test \
 		tests/shadow/main.swift \
 		Widget/Sources/SpeechMatch.swift && build/shadow_test"
+	run "focus clock" "swiftc -o build/focus_test \
+		tests/focus/main.swift \
+		Widget/Sources/FocusTime.swift \
+		Widget/Sources/SpeechMatch.swift && build/focus_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"
@@ -116,7 +121,8 @@ run "voice commands" "swiftc -o build/voice_cmds \
 	Widget/Sources/Quotes.swift \
 	Widget/Sources/Wiki.swift \
 	Widget/Sources/Weather.swift \
-	Widget/Sources/Calc.swift && build/voice_cmds"
+	Widget/Sources/Calc.swift \
+	Widget/Sources/FocusTime.swift && build/voice_cmds"
 
 # Podcast feed parsing (the enclosure, the show title, a body cut mid-character)
 # and the saved list that holds stations and podcasts together.

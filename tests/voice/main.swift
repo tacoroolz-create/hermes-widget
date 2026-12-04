@@ -5,7 +5,7 @@
 //       Widget/Sources/Define.swift Widget/Sources/Quotes.swift \
 //       Widget/Sources/Calc.swift Widget/Sources/Wiki.swift \
 //       Widget/Sources/Weather.swift Widget/Sources/Net.swift \
-//       && /tmp/test_voice
+//       Widget/Sources/FocusTime.swift && /tmp/test_voice
 //
 // Pure functions only. stripEndPhrase lives in Voice.swift, which drags in
 // AppKit/Speech, so it is re-checked by hand here rather than compiled in.
