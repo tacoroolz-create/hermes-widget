@@ -230,6 +230,13 @@ def flag(args: list[str], name: str, default=None):
     return args[args.index(name) + 1] if name in args else default
 
 
+def walk(start: int, end: int) -> list[int]:
+    """Cells from `start` through `end`, in that order. A descending pair
+    walks down. `range(57, 52)` does not."""
+    step = 1 if end >= start else -1
+    return list(range(start, end + step, step))
+
+
 def timeline(idle: dict) -> list[tuple[float, int]]:
     """A ping-pong idle manifest expanded to its (percent, cell) steps.
 
@@ -251,12 +258,16 @@ def timeline(idle: dict) -> list[tuple[float, int]]:
     first, last = idle["play"]
     shut, open_ = idle["blink"]
     frame = 1 / fps
-    steps = [(c, frame) for c in range(first, last + 1)]
+    # Written order, either direction. [57, 51] leaves 57, runs down to 51
+    # and comes back; range(57, 52) is empty and used to drop that blink.
+    gesture = walk(first, last)
+    blink = walk(shut, open_)
+    steps = [(c, frame) for c in gesture]
     for _ in range(idle.get("blinks", 1)):
-        steps.append((last, idle.get("hold", 3)))
-        steps += [(c, frame) for c in range(shut, open_ + 1)]
-        steps += [(c, frame) for c in range(open_ - 1, shut - 1, -1)]
-    steps += [(c, frame) for c in range(last, first - 1, -1)]
+        steps.append((gesture[-1], idle.get("hold", 3)))
+        steps += [(c, frame) for c in blink]
+        steps += [(c, frame) for c in reversed(blink[:-1])]
+    steps += [(c, frame) for c in reversed(gesture)]
     motion = sum(d for _, d in steps)
     # A cycle shorter than the motion would run the keyframes past 100%, which
     # Core Animation rejects outright; the manifest is the thing to fix, but

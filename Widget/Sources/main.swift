@@ -259,13 +259,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // His matcher owns the session flag and every command. A close
             // mishearing that it does not claim asks once, then stops.
-            if let cmd = VoiceCommands.match(text, conversation: self?.voice.conversationOpen ?? false) {
-                if cmd != .generatePendingImage { self?.generation?.noteNewUserTurn() }
-                self?.executeVoiceCommand(cmd)
+            if let cmd = VoiceCommands.match(text, conversation: self.voice.conversationOpen) {
+                if cmd != .generatePendingImage { self.generation?.noteNewUserTurn() }
+                self.executeVoiceCommand(cmd)
                 return
             }
             if let resolution = VoiceCommands.resolve(text), resolution.decision == .confirm {
-                self?.ask(resolution.prompt, .command(resolution.command))
+                self.ask(resolution.prompt, .command(resolution.command))
                 return
             }
             // Showing the chat is not politeness. WebKit suspends a page whose
@@ -278,8 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 self.showChat()
             }
-            self?.generation?.noteNewUserTurn()
-            self?.chat?.send(text)
+            self.generation?.noteNewUserTurn()
+            self.chat?.send(text)
         }
         // Opening or closing the follow-up session (by voice, menu, or the idle
         // timeout) is announced in the chat so the silent state change has a

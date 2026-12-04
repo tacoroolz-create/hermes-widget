@@ -24,18 +24,28 @@ struct IdleCycle: Equatable {
     static func pingPong(fps: Double, seconds: Double, play: (Int, Int),
                          blink: (Int, Int)?, blinks: Int, hold: Double) -> IdleCycle {
         let frame = 1 / fps
-        var steps = (play.0...play.1).map { Step(cell: $0, hold: frame) }
+        let gesture = walk(play.0, play.1)
+        var steps = gesture.map { Step(cell: $0, hold: frame) }
+        let far = gesture.last ?? play.1
         for _ in 0..<max(blinks, 1) {
-            steps.append(Step(cell: play.1, hold: hold))
+            steps.append(Step(cell: far, hold: hold))
             if let blink {
-                steps += (blink.0...blink.1).map { Step(cell: $0, hold: frame) }
-                steps += (blink.0..<blink.1).reversed().map { Step(cell: $0, hold: frame) }
+                let out = walk(blink.0, blink.1)
+                steps += out.map { Step(cell: $0, hold: frame) }
+                steps += out.dropLast().reversed().map { Step(cell: $0, hold: frame) }
             }
         }
-        steps += (play.0...play.1).reversed().map { Step(cell: $0, hold: frame) }
+        steps += gesture.reversed().map { Step(cell: $0, hold: frame) }
         let motion = steps.reduce(0) { $0 + $1.hold }
         steps.insert(Step(cell: play.0, hold: max(0, seconds - motion)), at: 0)
         return IdleCycle(steps: steps, restCell: play.0)
+    }
+
+    /// Cells from `from` through `to`, in that order. A descending pair
+    /// walks down; `57...51` is not a range Swift will build.
+    private static func walk(_ from: Int, _ to: Int) -> [Int] {
+        if from <= to { return Array(from...to) }
+        return Array(stride(from: from, through: to, by: -1))
     }
 
     /// One pass through the strip, last cell held for the rest of the cycle.

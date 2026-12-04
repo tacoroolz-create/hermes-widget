@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-04
+- The command closure uses `self` after it has already unwrapped it. Vera's blink range is walked in the order it is written, so [57, 51] runs down from the held pose and back; the idle keyframes and the Swift clock follow that, and the intent harness compiles `Calc.swift` with the matcher.
 - Radio checks the stream before calling it playing: a PLS/M3U is opened, a dead station is skipped, and she tries up to five in that list, then says so. A saved station or a directory name that only sound-alikes what was said asks "did you mean" first; his substring ranking still plays when it hits. Spotify does the same for a weak catalog match, and yes starts it on his Web API player.
 - The status menu opens under the icon that was clicked. With a menu bar on every display, AppKit's automatic status menu was mirrored onto the other screen. The menu is popped up from the button's window, converted to screen coordinates, and clamped to that window's screen. Her right-click bubble uses her window's screen the same way.
 - The idle clock treats a wrapped timestamp that lands an ulp short of a step boundary as the next cell, so `cell(at: t + duration)` matches `cell(at: t)`. The idle animation's `beginTime` is a plain `CFTimeInterval`, not the optional epoch. The Mac unit build compiles `IdleCycle.swift` next to `Sprite.swift`.

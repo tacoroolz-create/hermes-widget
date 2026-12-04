@@ -109,8 +109,11 @@ enum Sprite {
         init?(_ json: [String: Any]?) {
             guard let json, let cells = json["cells"] as? Int, cells > 0 else { return nil }
             func pair(_ key: String) -> (Int, Int)? {
-                guard let v = json[key] as? [Int], v.count == 2, v[0] <= v[1],
-                      v[0] >= 0, v[1] < cells else { return nil }
+                // Order is the walk order. [57, 51] is a blink that leaves 57
+                // and runs down to 51; requiring the first number to be lower
+                // dropped that range and the blink never played.
+                guard let v = json[key] as? [Int], v.count == 2,
+                      v[0] >= 0, v[0] < cells, v[1] >= 0, v[1] < cells else { return nil }
                 return (v[0], v[1])
             }
             self.cells = cells
