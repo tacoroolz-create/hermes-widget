@@ -100,8 +100,13 @@ enum FocusTime {
     // MARK: - Intent
 
     private static func mentionsFocus(_ text: String) -> Bool {
-        tokens(text).contains { $0 == "focus" || $0 == "focusing" || $0 == "pomodoro"
-            || SpeechMatch.sameSound($0, "focus") }
+        for token in tokens(text) {
+            if token == "focus" { return true }
+            if token == "focusing" { return true }
+            if token == "pomodoro" { return true }
+            if SpeechMatch.sameSound(token, "focus") { return true }
+        }
+        return false
     }
 
     private static func isFocusIntent(_ text: String) -> Bool {

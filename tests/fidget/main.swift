@@ -3,7 +3,7 @@
 //
 //   swiftc -o /tmp/test_fidget tests/fidget/main.swift \
 //       Widget/Sources/IdleFidgets.swift Widget/Sources/FocusTime.swift \
-//       && /tmp/test_fidget
+//       Widget/Sources/SpeechMatch.swift && /tmp/test_fidget
 import Foundation
 
 assert(IdleFidgets.delay(min: 20, max: 60, unit: 0) == 20)
