@@ -16,44 +16,64 @@ enum StreamList {
         case inconclusive
     }
 
-    /// Headers first, then a short body prefix when the type is missing.
-    /// `icy` is the Shoutcast header pair (`icy-name` / `icy-metaint`).
+    /// What the response is.
+    ///
+    /// An ICY header or an explicit `audio/*` type wins over the URL. A
+    /// `.m3u` address often redirects to the stream itself and the server
+    /// says `audio/mpeg`; treating the extension as a playlist would try to
+    /// parse audio bytes. The extension decides only when the type is missing
+    /// or generic (`application/octet-stream`, `text/plain`). Playlist types
+    /// such as `audio/x-mpegurl` and `audio/x-scpls` are still playlists.
     static func classify(status: Int, contentType: String?, icy: Bool,
                          url: URL, body: Data) -> Finding {
         if status >= 400 { return .reject }
         if icy { return .audio }
-        if isPlaylist(contentType: contentType, url: url, body: body) { return .playlist }
-        if isAudio(contentType: contentType) { return .audio }
-        if isDocument(contentType: contentType) { return .reject }
+        let type = mediaType(contentType)
+        if isPlaylistType(type) { return .playlist }
+        if type.hasPrefix("audio/") { return .audio }
+        if isDocument(contentType: type) { return .reject }
+        if isPlaylistExtension(url), type.isEmpty || isGeneric(type) { return .playlist }
         if body.isEmpty { return .inconclusive }
-        let prefix = String(decoding: body.prefix(64), as: UTF8.self).lowercased()
+        let prefix = String(decoding: body.prefix(80), as: UTF8.self).lowercased()
         if prefix.contains("<html") || prefix.contains("<!doctype") { return .reject }
         if prefix.contains("#extm3u") || prefix.contains("[playlist]") { return .playlist }
         return .audio
     }
 
+    /// True when the response should be read as a playlist. Same precedence
+    /// as `classify`: a declared audio type is not a playlist.
     static func isPlaylist(contentType: String?, url: URL, body: Data) -> Bool {
-        let type = (contentType ?? "").lowercased()
-        if type.contains("mpegurl") || type.contains("scpls")
-            || type.contains("x-pls") || type.contains("playlist") {
-            return true
-        }
+        classify(status: 200, contentType: contentType, icy: false, url: url, body: body) == .playlist
+    }
+
+    /// The type, without parameters (`audio/mpeg; charset=binary` → `audio/mpeg`).
+    private static func mediaType(_ contentType: String?) -> String {
+        (contentType ?? "")
+            .split(separator: ";", maxSplits: 1)
+            .first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+    }
+
+    private static func isPlaylistType(_ type: String) -> Bool {
+        type.contains("mpegurl") || type.contains("scpls")
+            || type.contains("x-pls") || type.contains("playlist")
+    }
+
+    private static func isPlaylistExtension(_ url: URL) -> Bool {
         let path = url.path.lowercased()
-        if path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".pls") {
-            return true
-        }
-        let prefix = String(decoding: body.prefix(80), as: UTF8.self).lowercased()
-        return prefix.contains("#extm3u") || prefix.contains("[playlist]")
+        return path.hasSuffix(".m3u") || path.hasSuffix(".m3u8") || path.hasSuffix(".pls")
+    }
+
+    /// No opinion. The path or the body has to decide.
+    private static func isGeneric(_ type: String) -> Bool {
+        type == "application/octet-stream" || type == "binary/octet-stream"
+            || type == "text/plain" || type == "application/binary"
     }
 
     static func isAudio(contentType: String?) -> Bool {
-        let type = (contentType ?? "").lowercased()
-        if type.hasPrefix("audio/") { return true }
-        if type.contains("ogg") || type.contains("mpeg") || type.contains("aac")
-            || type.contains("flac") {
-            return true
-        }
-        return type == "application/octet-stream"
+        let type = mediaType(contentType)
+        if isPlaylistType(type) { return false }
+        return type.hasPrefix("audio/")
     }
 
     static func isDocument(contentType: String?) -> Bool {

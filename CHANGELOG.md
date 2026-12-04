@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-04
+- A station response whose Content-Type is `audio/*`, or that carries ICY headers, is audio even when the URL ends in `.m3u`. The extension only marks a playlist when the type is missing or generic (`application/octet-stream`, `text/plain`). `audio/x-mpegurl` and `audio/x-scpls` stay playlists.
 - SpeechMatch spells `Swift.Character`. The app's `enum Character` is in the same module and an unqualified `Character` is that roster type, so the Mac build failed. `tests/shadow/main.swift` compiles SpeechMatch next to an enum of the same name, and the Mac unit build compiles it next to `Character.swift`.
 - Playlist paths are resolved against the folder that contains the `.m3u`, not with `URL(string:relativeTo:)`. On Apple's Foundation that call does not replace the last path segment of a file URL, so `alt.mp3` beside `stations/jazz.m3u` was not `stations/alt.mp3`.
 

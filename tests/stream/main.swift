@@ -40,6 +40,15 @@ assert(StreamList.resolve("../live.mp3", base: base)?.absoluteString
 
 assert(StreamList.classify(status: 200, contentType: "audio/mpeg", icy: false,
                            url: base, body: Data()) == .audio)
+// The address ends in .m3u. An explicit audio type, including one with
+// parameters, and an ICY header still mean a stream. The extension is only
+// the answer when the type is missing or generic.
+assert(StreamList.classify(status: 200, contentType: "audio/mpeg; charset=binary",
+                           icy: false, url: base, body: Data()) == .audio)
+assert(StreamList.classify(status: 200, contentType: nil, icy: true,
+                           url: base, body: Data()) == .audio)
+assert(StreamList.classify(status: 200, contentType: "application/octet-stream",
+                           icy: false, url: base, body: Data()) == .playlist)
 assert(StreamList.classify(status: 200, contentType: "audio/x-scpls", icy: false,
                            url: base, body: Data()) == .playlist)
 assert(StreamList.classify(status: 200, contentType: nil, icy: true,
