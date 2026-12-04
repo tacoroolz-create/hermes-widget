@@ -31,6 +31,7 @@ run "claude lifecycle"    "python3 test_claude_lifecycle.py"
 run "character builder"   "python3 test_build_char.py"
 run "idle strip"          "python3 test_idle_strip.py"
 run "memory extraction"   "python3 test_memory_extractor.py"
+run "idle anchor"         "python3 test_idle_anchor.py"
 
 if command -v node >/dev/null 2>&1; then
 	run "slash commands"  "node test_commands.js"
@@ -75,9 +76,15 @@ if command -v swiftc >/dev/null 2>&1; then
 	run "thought menu" "swiftc -o build/thought_test \
 		tests/thought/main.swift \
 		Widget/Sources/ThoughtLayout.swift && build/thought_test"
+	# Foundation only. The app's Character enum is not in this compile.
+	run "idle cycle" "swiftc -o build/idlecycle_test \
+		tests/idlecycle/main.swift \
+		Widget/Sources/IdleCycle.swift && build/idlecycle_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"
+	# Sprite.swift names IdleCycle. Leave it off this list and the Mac
+	# unit build stops with "cannot find type IdleCycle".
 	run "swift units" "swiftc -o build/voice_test \
 		Widget/Sources/Voice.swift \
 		Widget/Sources/AudioDevice.swift \
@@ -86,6 +93,7 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/Character.swift \
 		Widget/Sources/CharacterSettings.swift \
 		Widget/Sources/Sprite.swift \
+		Widget/Sources/IdleCycle.swift \
 		Widget/Sources/LocalServer.swift \
 		Widget/Sources/Support.swift \
 		Widget/Sources/CharacterPipeline.swift \

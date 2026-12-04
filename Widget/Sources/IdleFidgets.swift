@@ -9,9 +9,9 @@ import Foundation
 ///     characters/vera/idles/look_around/look_around_000.png
 ///
 /// Cells are 296×444, the same size as one idle-strip cell, framed like
-/// `neutral.png` (contain, center bottom). They are not the idle strip:
-/// strip cell 0 sits about 15px left of `neutral.png`, and these frames
-/// line up with `neutral.png`. The sprite fades across that gap.
+/// `neutral.png` (contain, center bottom). The strip's cells are shifted
+/// so its rest pose sits on that same anchor, and a fidget only starts
+/// while that rest cell is showing.
 ///
 /// A clip whose folder is missing or empty is skipped. The rest still play.
 enum IdleFidgets {

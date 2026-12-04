@@ -1654,6 +1654,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        // Only on the rest cell. Cutting in mid weight-shift, then restarting
+        // the strip at time zero, is what made that loop look broken.
+        if sprite?.isIdleResting() != true {
+            let wait = max(0.05, sprite?.timeUntilIdleRest() ?? 0.25)
+            fidgetTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+                self?.playIdleFidget()
+            }
+            return
+        }
         let ready = IdleFidgets.load(artwork: artwork)
         guard let name = IdleFidgets.pick(from: ready.map(\.name), avoiding: lastFidget,
                                           random: { Int.random(in: 0..<$0) }),
