@@ -43,6 +43,14 @@ let crowded = IdleCycle.pingPong(fps: 12, seconds: 1, play: (0, 2),
 near(crowded.duration, 1.75, "motion wins")
 assert(crowded.cell(at: 0) == 0, "still starts at rest")
 
+// A blink written high-to-low is walked that way. [3, 1] leaves 3, runs
+// down to 1 and comes back to 3. Vera's blink is [57, 51], the same shape;
+// `57...51` is not a range, and rejecting it dropped the blink entirely.
+let down = IdleCycle.pingPong(fps: 10, seconds: 100, play: (0, 3),
+                             blink: (3, 1), blinks: 1, hold: 1)
+assert(down.steps.map(\.cell) == [0, 0, 1, 2, 3, 3, 3, 2, 1, 2, 3, 3, 2, 1, 0],
+       "\(down.steps.map(\.cell))")
+
 let eyes = IdleCycle.eyeSwap(seconds: 8)
 near(eyes.duration, 8, "eye swap")
 assert(eyes.cell(at: 0) == 0, "eyes open")

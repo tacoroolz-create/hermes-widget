@@ -54,7 +54,8 @@ if command -v swiftc >/dev/null 2>&1; then
 		tests/intent/main.swift \
 		Widget/Sources/VoiceCommands.swift \
 		Widget/Sources/SpeechMatch.swift \
-		Widget/Sources/FocusTime.swift && build/intent_test"
+		Widget/Sources/FocusTime.swift \
+		Widget/Sources/Calc.swift && build/intent_test"
 	# `enum Character` in this file is the app's roster type. Compiling it
 	# beside SpeechMatch is what catches an unqualified Swift.Character.
 	run "character shadow" "swiftc -o build/shadow_test \
@@ -131,6 +132,7 @@ run "generation policy" "swiftc -o build/generation_policy_test \
 run "spotify player" "swiftc -o build/spotify_test \
 	Widget/Sources/SpotifyController.swift \
 	Widget/Sources/SpotifyPlayerState.swift \
+	Widget/Sources/SpeechMatch.swift \
 	Widget/Sources/Keychain.swift \
 	tests/spotify/main.swift && build/spotify_test"
 
@@ -158,6 +160,8 @@ run "podcast feeds" "swiftc -o build/podcast_test \
 run "radio + favorites" "swiftc -o build/radio_test \
 	tests/radio/main.swift \
 	Widget/Sources/RadioController.swift \
+	Widget/Sources/SpeechMatch.swift \
+	Widget/Sources/StreamList.swift \
 	Widget/Sources/Podcast.swift \
 	Widget/Sources/Net.swift && build/radio_test"
 
