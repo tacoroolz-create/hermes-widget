@@ -108,8 +108,29 @@ final class SpriteWindowController: NSWindowController {
     // MARK: - Expression
 
     func set(expression: String) {
+        guard !spriteView.isFocusing else { return }
         guard Sprite.file[expression] != nil else { return set(expression: "neutral") }
         spriteView.play(expression: expression)
+    }
+
+    /// Countdown text during a focus session. Nil hides it.
+    func setFocusCountdown(_ text: String?) {
+        spriteView.setFocusCountdown(text)
+    }
+
+    /// Intro once, then the idle loop, if those frames are next to the
+    /// character. Missing art leaves the pose she already has.
+    func beginFocus() {
+        spriteView.beginFocus(artwork: Sprite.directory)
+    }
+
+    func pauseFocusAnimation() { spriteView.freezeFocus() }
+
+    func resumeFocusAnimation() { spriteView.unfreezeFocus() }
+
+    /// Outro once, then her ordinary idle. Safe to call when no art loaded.
+    func endFocus() {
+        spriteView.endFocus()
     }
 
     /// Redraw whatever is showing. Called after the character changes: the
@@ -124,6 +145,19 @@ final class SpriteWindowController: NSWindowController {
 }
 
 // MARK: - Window
+
+/// One-shot focus sequences need a delegate, and the view cannot be one
+/// without inheriting NSObject twice. The handler is replaced per clip.
+private final class FocusAnimationStop: NSObject, CAAnimationDelegate {
+    var handler: (() -> Void)?
+    func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
+        // A clip removed early reports finished == false. Leave `handler`
+        // alone so the sequence that replaced it still gets its callback.
+        guard flag, let done = handler else { return }
+        handler = nil
+        done()
+    }
+}
 
 /// Borderless windows refuse key status by default, which is what we want: the
 /// sprite must never steal focus from the chat's text field when clicked.
@@ -143,7 +177,16 @@ private final class SpriteView: NSView {
     /// #body-glow. A sublayer of the body, not a sibling, so it rides the
     /// reaction transforms instead of detaching from the face mid-bounce.
     private let glowLayer = CAGradientLayer()
+    /// mm:ss, drawn over the sprite for the length of a focus session.
+    private let countdownLayer = CATextLayer()
     private var expression = ""
+    /// While set, chat expressions must not replace the focus frames.
+    private(set) var isFocusing = false
+    private var focusIntro: [CGImage] = []
+    private var focusLoop: [CGImage] = []
+    private var focusOutro: [CGImage] = []
+    private var focusFPS = FocusFrames.fps
+    private let focusDone = FocusAnimationStop()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -168,7 +211,18 @@ private final class SpriteView: NSView {
         glowLayer.isHidden = true
         bodyLayer.addSublayer(glowLayer)
 
+        countdownLayer.alignmentMode = .center
+        countdownLayer.font = NSFont.monospacedSystemFont(ofSize: 16, weight: .semibold)
+        countdownLayer.fontSize = 16
+        countdownLayer.foregroundColor = NSColor.white.cgColor
+        countdownLayer.shadowColor = NSColor.black.cgColor
+        countdownLayer.shadowOpacity = 1
+        countdownLayer.shadowRadius = 2
+        countdownLayer.shadowOffset = CGSize(width: 0, height: -1)
+        countdownLayer.contentsScale = 2
+        countdownLayer.isHidden = true
         layer?.addSublayer(bodyLayer)
+        layer?.addSublayer(countdownLayer)
 
         registerForDraggedTypes([.fileURL])
     }
@@ -187,6 +241,10 @@ private final class SpriteView: NSView {
         CATransaction.setDisableActions(true)  // never animate a resize or a move
         bodyLayer.bounds = CGRect(origin: .zero, size: bounds.size)
         bodyLayer.position = CGPoint(x: bounds.midX, y: 0)
+        countdownLayer.frame = CGRect(x: 8, y: bounds.height - 28 * scale,
+                                      width: max(0, bounds.width - 16), height: 22 * scale)
+        countdownLayer.fontSize = 16 * scale
+        countdownLayer.contentsScale = window?.backingScaleFactor ?? 2
         if let g = Sprite.glow {
             // Design-box px into the body layer's own (y-up, feet-at-zero) space.
             glowLayer.bounds = CGRect(x: 0, y: 0, width: g.size * scale, height: g.size * scale)
@@ -253,6 +311,143 @@ private final class SpriteView: NSView {
         a.duration = reaction.duration
         a.timingFunction = CAMediaTimingFunction(name: reaction.timing)
         bodyLayer.add(a, forKey: "reaction")
+    }
+
+    // MARK: Focus
+
+    func setFocusCountdown(_ text: String?) {
+        if let text {
+            countdownLayer.string = text
+            countdownLayer.isHidden = false
+        } else {
+            countdownLayer.isHidden = true
+        }
+    }
+
+    func beginFocus(artwork: URL?) {
+        isFocusing = true
+        let clip = artwork.map { FocusFrames.load(artwork: $0) } ?? .empty
+        focusFPS = clip.fps
+        focusIntro = Self.images(clip.intro)
+        focusLoop = Self.images(clip.loop)
+        focusOutro = Self.images(clip.outro)
+        unfreezeFocus()
+        bodyLayer.removeAnimation(forKey: "idle")
+        bodyLayer.removeAnimation(forKey: "reaction")
+        bodyLayer.removeAnimation(forKey: "focus")
+        // No art, or none of it decoded: stay in the ordinary pose and let
+        // the countdown be the whole session.
+        guard !focusIntro.isEmpty || !focusLoop.isEmpty || !focusOutro.isEmpty else {
+            play(expression: "neutral")
+            isFocusing = true
+            return
+        }
+        // Idle cell 0 sits ~15px left of neutral.png. These frames are lined
+        // up with neutral.png, so the handoff fades instead of jumping.
+        crossfade()
+        if focusIntro.isEmpty {
+            showFocusLoop()
+        } else {
+            playFrames(focusIntro, looping: false) { [weak self] in
+                self?.showFocusLoop()
+            }
+        }
+    }
+
+    func endFocus() {
+        guard isFocusing else { return }
+        unfreezeFocus()
+        bodyLayer.removeAnimation(forKey: "focus")
+        guard !focusOutro.isEmpty else {
+            finishFocus()
+            return
+        }
+        playFrames(focusOutro, looping: false) { [weak self] in
+            self?.finishFocus()
+        }
+    }
+
+    /// Pause the frame clock without leaving the session. A missing strip
+    /// has nothing to freeze, and the countdown is the controller's.
+    func freezeFocus() {
+        guard isFocusing, bodyLayer.speed != 0 else { return }
+        let paused = bodyLayer.convertTime(CACurrentMediaTime(), from: nil)
+        bodyLayer.speed = 0
+        bodyLayer.timeOffset = paused
+    }
+
+    func unfreezeFocus() {
+        guard bodyLayer.speed == 0 else { return }
+        let paused = bodyLayer.timeOffset
+        bodyLayer.speed = 1
+        bodyLayer.timeOffset = 0
+        bodyLayer.beginTime = 0
+        bodyLayer.beginTime = bodyLayer.convertTime(CACurrentMediaTime(), from: nil) - paused
+    }
+
+    private func showFocusLoop() {
+        guard isFocusing else { return }
+        if focusLoop.isEmpty {
+            if let last = focusIntro.last ?? focusOutro.last {
+                bodyLayer.contents = last
+                bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            }
+            return
+        }
+        // intro's last cell is loop's first, so starting at 0 does not pop.
+        playFrames(focusLoop, looping: true, done: nil)
+    }
+
+    private func finishFocus() {
+        isFocusing = false
+        countdownLayer.isHidden = true
+        focusIntro = []
+        focusLoop = []
+        focusOutro = []
+        // outro_060 is the neutral pose. The idle strip's rest cell is not,
+        // so this return fades rather than sliding her sideways.
+        crossfade()
+        play(expression: "neutral")
+    }
+
+    /// The lounge fills the cell (about x=30…287 of 296). The cell and the
+    /// sprite box are both 2:3, and `resizeAspect` shows the whole cell, so
+    /// that width stays inside the window.
+    private func crossfade() {
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.35
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        bodyLayer.add(fade, forKey: "focus-fade")
+    }
+
+    private func playFrames(_ images: [CGImage], looping: Bool, done: (() -> Void)?) {
+        guard let first = images.first else {
+            done?()
+            return
+        }
+        bodyLayer.contents = first
+        bodyLayer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = images
+        animation.duration = Double(images.count) / focusFPS
+        animation.calculationMode = .discrete
+        animation.repeatCount = looping ? .infinity : 1
+        animation.isRemovedOnCompletion = false
+        animation.fillMode = .forwards
+        if let done, !looping {
+            focusDone.handler = done
+            animation.delegate = focusDone
+        }
+        bodyLayer.add(animation, forKey: "focus")
+    }
+
+    private static func images(_ urls: [URL]) -> [CGImage] {
+        urls.compactMap { url in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+            return image
+        }
     }
 
     // MARK: Mouse

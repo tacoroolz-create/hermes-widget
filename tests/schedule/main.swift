@@ -2,7 +2,8 @@
 //
 //   swiftc -o /tmp/test_schedule tests/schedule/main.swift \
 //       Widget/Sources/Scheduler.swift Widget/Sources/VoiceCommands.swift \
-//       Widget/Sources/SpeechMatch.swift && /tmp/test_schedule
+//       Widget/Sources/SpeechMatch.swift Widget/Sources/FocusTime.swift \
+//       && /tmp/test_schedule
 //
 // No framework: asserts and a main, the same as the Python tests next door.
 // It lives in its own directory because top-level code only compiles in a

@@ -212,6 +212,18 @@ final class HelpWindow: NSWindowController {
         A name she isn't sure of — a saved station, a Spotify result — is a \
         *"did you mean…"* question; *"yes"* plays it and *"no"* drops it.
 
+        **Focus**
+
+        *"Focus for 25 minutes"*, *"I need to spend 20 minutes reading"*, \
+        *"I need to study for half an hour"*, *"let's do a 45 minute focus \
+        session"*. She says "Nice. Let's do it.", a countdown appears on her, \
+        and she lies down with a book. When \
+        the time is up there is no alarm: she says how long it has been and \
+        gets up to stretch. *"Pause focus"*, *"resume focus"*, *"how much time \
+        is left"*, *"stop focus"*. A phrase that could also be a timer — \
+        *"set a timer for 20 minutes of focus"* — she asks about first. \
+        *"Set a timer for 10 minutes"* is still a timer.
+
         *"play sleep with me podcast"* — podcasts live in the same saved list \
         as radio stations, and *play X podcast* checks that list before it \
         searches anywhere. Add one under **Voice → Stations & Podcasts…** by \

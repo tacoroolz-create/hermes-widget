@@ -1,0 +1,12 @@
+{
+  "character": "vera",
+  "cell": [296, 444],
+  "framing": "Same as characters/vera/neutral.png drawn into the 2:3 sprite box (background-size: contain, center bottom), i.e. tools_build_char.fit_cell(neutral.png, (296,444)). Feet line y=432-433, intro_000 and outro_060 overlay neutral.png's bbox (93,129)-(202,433) within 1px.",
+  "fps": 12,
+  "sequences": {
+    "intro": {"frames": 73, "seconds": 6.08, "loop": false, "note": "chaise appears, headphones pop on, she reclines and opens the book; last frame == loop_000"},
+    "loop":  {"frames": 60, "seconds": 5.0,  "loop": true,  "note": "reading on the lounge; loop_059 -> loop_000 is seamless"},
+    "outro": {"frames": 61, "seconds": 5.08, "loop": false, "note": "book vanishes, stands, stretches, chaise fades, headphones vanish, ends on neutral pose"}
+  },
+  "source": "Grok Imagine 720x1088 @24fps on flat magenta, keyed with min(r,b)-g, edge despill, premultiplied Lanczos downscale (same as tools_build_video_idle.py), every 2nd frame"
+}

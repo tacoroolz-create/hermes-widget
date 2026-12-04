@@ -83,6 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// entries load from disk at launch and must tick whether or not anything
     /// has spoken to it yet.
     private let scheduler = Scheduler()
+    /// Timed focus session. No alarm tone — she speaks when it ends.
+    private let focus = FocusController()
     /// Audiobook reader — created lazily on first "read me X" command.
     private var reader: Reader?
     /// The wake word paused a reading, so it resumes once she has replied.
@@ -125,6 +127,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let chat = ChatWindowController(url: proxy.url)
         self.sprite = sprite
         self.chat = chat
+
+        focus.onTick = { [weak self] text in
+            self?.sprite?.setFocusCountdown(text)
+        }
+        focus.onFinished = { [weak self] seconds in
+            guard let self else { return }
+            self.voice.speak("It's been \(FocusTime.spoken(seconds: seconds)). Let's get up and stretch.",
+                             force: true)
+            self.sprite?.endFocus()
+            self.unduckForFocus()
+        }
 
         // Clicking her toggles the chat. If she is mid-bubble, the click is
         // answering the bubble — dismiss it rather than leaving it hanging over
@@ -1361,6 +1374,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endDuck()
         case .listAlarms:
             voice.speak(scheduler.summary(), force: true)
+        // --- Focus ---
+        // Music and radio come back. The audiobook stays paused: a focus
+        // session is her going quiet, not her narrating over it. The wake
+        // word's duck must not outlive the sentence that started the session.
+        case .startFocus(let seconds, let activity):
+            focus.start(seconds: seconds, activity: activity)
+            sprite?.beginFocus()
+            voice.speak("Nice. Let's do it.", force: true)
+            unduckForFocus()
+        case .stopFocus:
+            if focus.isActive {
+                focus.cancel()
+                sprite?.endFocus()
+                voice.speak("Okay. We'll stop.", force: true)
+            } else {
+                voice.speak("You're not in a focus session.", force: true)
+            }
+            unduckForFocus()
+        case .pauseFocus:
+            if focus.pause() {
+                sprite?.pauseFocusAnimation()
+                voice.speak("Paused.", force: true)
+            } else if focus.isActive {
+                voice.speak("It's already paused.", force: true)
+            } else {
+                voice.speak("You're not in a focus session.", force: true)
+            }
+            unduckForFocus()
+        case .resumeFocus:
+            if focus.resume() {
+                sprite?.resumeFocusAnimation()
+                voice.speak("Back to it.", force: true)
+            } else if focus.isActive {
+                voice.speak("You're already in it.", force: true)
+            } else {
+                voice.speak("You're not in a focus session.", force: true)
+            }
+            unduckForFocus()
+        case .focusLeft:
+            voice.speak(focus.statusLine(), force: true)
+            unduckForFocus()
         // --- Dictionary ---
         case .define(let word):
             Define.look(up: word) { [weak self] definition in
@@ -1512,6 +1566,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if spotify { spotifyPlayer?.unduck() }
         radio.resume()
         resumeWakePausedReading()
+    }
+
+    /// Music and radio only. A focus session does not pick the book back up.
+    private func unduckForFocus() {
+        media.resume()
+        radio.resume()
+        pausedReadingOnWake = false
     }
 
     /// Stop everything she is doing out loud, at once.
