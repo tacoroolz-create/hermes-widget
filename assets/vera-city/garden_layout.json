@@ -1,0 +1,322 @@
+{
+  "version": 1,
+  "units": "meters",
+  "coordinateSystem": {
+    "upAxis": "Y",
+    "handedness": "right",
+    "note": "SceneKit Y-up. Positions are [x, y, z]. rotationY is radians about +Y, applied to the asset as exported (glTF orientation preserved). Positive rotationY follows the right-hand rule and equals the Blender Z rotation used during assembly. rotationY 0: garden chair faces +Z, radio dial faces +Z, chaise head is at the -Z end, Vera faces +Z."
+  },
+  "reference": {
+    "veraHeightMeters": 1.7,
+    "veraPosition": [
+      -0.95,
+      0.0,
+      1.55
+    ],
+    "veraRotationY": 0.0
+  },
+  "camera": {
+    "name": "establishing_three_quarter",
+    "position": [
+      4.6,
+      5.4,
+      9.2
+    ],
+    "lookAt": [
+      -0.2,
+      0.55,
+      -0.1
+    ],
+    "fovDegrees": 50.7,
+    "note": "Matches the establishing panel of garden_assembly_preview.png (Blender 38 mm lens on a 36 mm sensor)."
+  },
+  "props": [
+    {
+      "id": "garden_stage",
+      "asset": "usdz/garden_stage.usdz",
+      "sourceGlb": "tea-garden-stage.glb",
+      "position": [
+        0.0,
+        -0.8125,
+        -0.0
+      ],
+      "rotationY": 0.0,
+      "scale": 5.0,
+      "note": "Scaled 5x (9.98 m x 9.75 m) and lowered 0.8125 m so the lawn surface sits at Y=0."
+    },
+    {
+      "id": "prop_tea_table",
+      "asset": "usdz/prop_tea_table.usdz",
+      "sourceGlb": "prop-tea-table.glb",
+      "position": [
+        -1.75,
+        0.0,
+        -0.3
+      ],
+      "rotationY": 0.0,
+      "scale": 0.40513
+    },
+    {
+      "id": "chair_vera",
+      "asset": "usdz/prop_garden_chair.usdz",
+      "sourceGlb": "prop-garden-chair.glb",
+      "position": [
+        -2.75,
+        0.0,
+        -0.3
+      ],
+      "rotationY": 1.570796,
+      "scale": 0.43478,
+      "note": "West of the tea table, faces +X toward the table."
+    },
+    {
+      "id": "chair_guest",
+      "asset": "usdz/prop_garden_chair.usdz",
+      "sourceGlb": "prop-garden-chair.glb",
+      "position": [
+        -0.75,
+        0.0,
+        -0.3
+      ],
+      "rotationY": -1.570796,
+      "scale": 0.43478,
+      "note": "East of the tea table, faces -X toward the table."
+    },
+    {
+      "id": "prop_chaise_lounge",
+      "asset": "usdz/prop_chaise_lounge.usdz",
+      "sourceGlb": "prop-chaise-lounge.glb",
+      "position": [
+        2.35,
+        0.0,
+        -0.55
+      ],
+      "rotationY": 0.0,
+      "scale": 0.85957,
+      "note": "Length along Z; head/back at -Z end, foot at +Z end."
+    },
+    {
+      "id": "prop_side_stool",
+      "asset": "usdz/prop_side_stool.usdz",
+      "sourceGlb": "prop-side-stool.glb",
+      "position": [
+        3.18,
+        0.0,
+        -1.02
+      ],
+      "rotationY": 0.0,
+      "scale": 0.23531
+    },
+    {
+      "id": "prop_vintage_radio",
+      "asset": "usdz/prop_vintage_radio.usdz",
+      "sourceGlb": "prop-vintage-radio.glb",
+      "position": [
+        -1.77,
+        0.72,
+        -0.47
+      ],
+      "rotationY": 0.0,
+      "scale": 0.14039,
+      "note": "On the tabletop, dial faces +Z (front of garden)."
+    },
+    {
+      "id": "prop_teapot",
+      "asset": "usdz/prop_teapot.usdz",
+      "sourceGlb": "prop-teapot.glb",
+      "position": [
+        -1.92,
+        0.72,
+        -0.17
+      ],
+      "rotationY": 3.490659,
+      "scale": 0.12601
+    },
+    {
+      "id": "prop_teacup",
+      "asset": "usdz/prop_teacup.usdz",
+      "sourceGlb": "prop-teacup.glb",
+      "position": [
+        -1.56,
+        0.72,
+        -0.16
+      ],
+      "rotationY": -1.047198,
+      "scale": 0.04921
+    },
+    {
+      "id": "prop_hinged_book",
+      "asset": "usdz/prop_hinged_book.usdz",
+      "sourceGlb": "prop-book-hinged.glb",
+      "position": [
+        3.1126,
+        0.47,
+        -1.02
+      ],
+      "rotationY": 0.0,
+      "scale": 1.01852,
+      "note": "Closed, resting on the side stool. Origin is at the spine, so it is offset from the stool center."
+    }
+  ],
+  "anchors": {
+    "chair_seat": {
+      "position": [
+        -2.75,
+        0.458,
+        -0.3
+      ],
+      "rotationY": 1.570796,
+      "seatHeight": 0.458,
+      "facing": "+X, toward the tea table",
+      "chair": "chair_vera",
+      "note": "Vera seated in chair_vera. rotationY is the yaw to apply to Vera (default facing +Z)."
+    },
+    "radio_stand": {
+      "position": [
+        -1.75,
+        0.0,
+        0.85
+      ],
+      "rotationY": 3.141593,
+      "facing": "-Z, toward the tea table and radio dial",
+      "note": "Vera standing on the front (+Z) side of the tea table to reach the radio dial."
+    },
+    "lounge_seat": {
+      "position": [
+        2.35,
+        0.446,
+        -0.6
+      ],
+      "rotationY": 0.0,
+      "seatHeight": 0.446,
+      "facing": "+Z, toward the foot of the chaise",
+      "note": "Vera reclined on the chaise; head toward the backrest (-Z), feet toward +Z. Seat cushion top is 0.446 m; the folded blanket over the foot end rises to about 0.49 m."
+    },
+    "teacup_rest": {
+      "position": [
+        -1.56,
+        0.72,
+        -0.16
+      ],
+      "rotationY": -1.047198,
+      "scale": 0.04921,
+      "note": "Tabletop resting transform of prop_teacup (origin at bottom center)."
+    },
+    "book_rest": {
+      "position": [
+        3.1126,
+        0.47,
+        -1.02
+      ],
+      "rotationY": 0.0,
+      "scale": 1.01852,
+      "note": "Resting transform of prop_hinged_book on the side stool. Origin is the BookRoot spine; the book is closed."
+    }
+  },
+  "waypoints": {
+    "nodes": [
+      {
+        "id": "wp_center",
+        "position": [
+          -0.95,
+          0.0,
+          1.55
+        ]
+      },
+      {
+        "id": "wp_chair",
+        "position": [
+          -2.75,
+          0.0,
+          0.95
+        ]
+      },
+      {
+        "id": "wp_radio",
+        "position": [
+          -1.75,
+          0.0,
+          1.0
+        ]
+      },
+      {
+        "id": "wp_lounge",
+        "position": [
+          1.4,
+          0.0,
+          -0.2
+        ]
+      },
+      {
+        "id": "wp_flowers",
+        "position": [
+          -2.9,
+          0.0,
+          2.3
+        ]
+      },
+      {
+        "id": "wp_path",
+        "position": [
+          0.3,
+          0.0,
+          0.2
+        ]
+      }
+    ],
+    "edges": [
+      [
+        "wp_center",
+        "wp_chair"
+      ],
+      [
+        "wp_center",
+        "wp_radio"
+      ],
+      [
+        "wp_center",
+        "wp_lounge"
+      ],
+      [
+        "wp_center",
+        "wp_flowers"
+      ],
+      [
+        "wp_center",
+        "wp_path"
+      ],
+      [
+        "wp_chair",
+        "wp_radio"
+      ],
+      [
+        "wp_chair",
+        "wp_flowers"
+      ],
+      [
+        "wp_radio",
+        "wp_path"
+      ],
+      [
+        "wp_lounge",
+        "wp_path"
+      ]
+    ]
+  },
+  "measured": {
+    "gardenStageSizeMeters": [
+      9.981,
+      3.764,
+      9.749
+    ],
+    "teaTableTopHeight": 0.72,
+    "chairSeatHeight": 0.458,
+    "chaiseLength": 1.72,
+    "chaiseSeatHeight": 0.446,
+    "sideStoolTopHeight": 0.47,
+    "radioWidth": 0.28,
+    "teapotHeight": 0.17,
+    "teacupHeight": 0.065,
+    "bookLength": 0.22
+  }
+}

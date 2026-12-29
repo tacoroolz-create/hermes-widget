@@ -36,7 +36,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 DIST="$ROOT/dist"
-APP="$ROOT/build/HermesWidget.app"
+APP="$ROOT/build/VeraCity.app"
 DMG="$DIST/Hermes-$VERSION.dmg"
 
 # ── Version ───────────────────────────────────────────────────────────────────

@@ -1,0 +1,154 @@
+// Garden layout, waypoint routing, state machine, and 24-hour lighting.
+// Foundation only — no AppKit, no SceneKit.
+//
+//   swiftc -o build/garden_test tests/garden/main.swift \
+//       Widget/Sources/GardenMath.swift Widget/Sources/GardenLayout.swift \
+//       Widget/Sources/GardenPath.swift Widget/Sources/GardenLighting.swift \
+//       Widget/Sources/GardenStateMachine.swift Widget/Sources/GardenAssetPaths.swift \
+//       && build/garden_test
+import Foundation
+
+func fail(_ message: String) -> Never {
+    fputs("garden test failed: \(message)\n", stderr)
+    exit(1)
+}
+
+func expect(_ cond: Bool, _ message: String) {
+    if !cond { fail(message) }
+}
+
+let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+guard let layoutURL = GardenAssetPaths.layoutURL(bundleResource: nil, cwd: cwd) else {
+    fail("garden_layout.json not found under assets/vera-city/")
+}
+let layout: GardenLayout
+do {
+    layout = try GardenLayout.load(from: layoutURL)
+} catch {
+    fail("parse: \(error)")
+}
+
+let issues = layout.validate()
+expect(issues.isEmpty, "layout issues: \(issues.joined(separator: "; "))")
+expect(layout.props.count >= 10, "expected stage + 8 props (two chairs), got \(layout.props.count)")
+expect(layout.prop(id: "chair_vera") != nil && layout.prop(id: "chair_guest") != nil, "two garden chairs")
+expect(layout.anchors.count >= 5, "five anchors")
+for id in GardenLayout.requiredAnchors {
+    expect(layout.anchors[id] != nil, "anchor \(id)")
+}
+for id in GardenLayout.requiredWaypoints {
+    expect(layout.waypoints[id] != nil, "waypoint \(id)")
+}
+expect(layout.edges.count >= 8, "waypoint edges")
+expect(layout.camera.fovDegrees > 40 && layout.camera.fovDegrees < 60, "camera fov")
+expect(abs(layout.anchors["chair_seat"]!.position.x + 2.75) < 0.001, "chair_seat x")
+expect(abs(layout.anchors["teacup_rest"]!.position.y - 0.72) < 0.001, "teacup_rest y")
+expect(abs(layout.veraHeightMeters - 1.7) < 0.001, "vera height")
+
+let graph = GardenPath.adjacency(waypoints: Array(layout.waypoints.keys), edges: layout.edges)
+for a in GardenPath.Station.allCases {
+    for b in GardenPath.Station.allCases {
+        let path = GardenPath.route(from: a, to: b, layout: layout)
+        expect(!path.isEmpty, "no path \(a.rawValue) -> \(b.rawValue)")
+        expect(path.first == a.waypoint, "path starts at \(a.waypoint)")
+        expect(path.last == b.waypoint, "path ends at \(b.waypoint)")
+        for i in 0..<(path.count - 1) {
+            let here = path[i], next = path[i + 1]
+            expect((graph[here] ?? []).contains(next), "missing edge \(here)-\(next)")
+        }
+    }
+}
+let chairToLounge = GardenPath.route(from: .chat, to: .focus, layout: layout)
+expect(chairToLounge.contains("wp_chair") && chairToLounge.contains("wp_lounge"), "chair to lounge")
+expect(GardenPath.shortest(from: "wp_flowers", to: "wp_lounge", graph: graph).first == "wp_flowers",
+       "flowers path starts at flowers")
+
+var machine = GardenStateMachine()
+expect(machine.snapshot.activity == .roam, "starts roaming")
+expect(machine.snapshot.teacupOnRest && !machine.snapshot.teacupAttached, "cup starts on the table")
+expect(!machine.snapshot.radioGlow, "radio starts dark")
+
+var cues = machine.apply(GardenIntent(chatting: true))
+expect(cues.contains(.walk(to: "wp_chair")), "chat walks to the chair")
+expect(machine.snapshot.activity == .chat, "chat activity")
+cues = machine.noteArrived(at: "wp_chair")
+expect(cues.contains(.attachTeacup), "chat picks up the cup")
+expect(cues.contains(.occupy(anchor: "chair_seat")), "chat sits")
+expect(machine.snapshot.teacupAttached && !machine.snapshot.teacupOnRest, "cup in hand")
+expect(machine.snapshot.clip == "sit_chair_tea", "tea clip")
+expect(machine.snapshot.hold == .teacup, "holding tea")
+
+cues = machine.apply(GardenIntent(chatting: false))
+expect(cues.contains(.releaseTeacup), "idle chat puts the cup back")
+expect(machine.snapshot.teacupOnRest && !machine.snapshot.teacupAttached, "cup restored")
+expect(machine.snapshot.activity == .roam, "returns to roam")
+
+cues = machine.apply(GardenIntent(musicPlaying: true))
+expect(cues.contains(.radioGlow(true)), "music lights the radio")
+expect(cues.contains(.walk(to: "wp_radio")), "music walks to the radio")
+expect(machine.snapshot.radioGlow, "glow state on")
+cues = machine.noteArrived(at: "wp_radio")
+expect(cues.contains(.play(clip: "turn_radio")), "turns the radio")
+expect(cues.contains(.occupy(anchor: "radio_stand")), "stands at the radio")
+cues = machine.noteClipFinished("turn_radio")
+expect(machine.snapshot.activity == .roam, "roams after tuning")
+expect(machine.snapshot.radioGlow, "glow stays while music plays")
+cues = machine.apply(GardenIntent(musicPlaying: true))
+expect(!cues.contains(.walk(to: "wp_radio")), "does not retune while still playing")
+cues = machine.apply(GardenIntent(musicPlaying: false))
+expect(cues.contains(.radioGlow(false)), "glow off when music stops")
+expect(!machine.snapshot.radioGlow, "radio dark")
+
+cues = machine.apply(GardenIntent(focusActive: true))
+expect(cues.contains(.walk(to: "wp_lounge")), "focus walks to the lounge")
+cues = machine.noteArrived(at: "wp_lounge")
+expect(cues.contains(.pickBook) && cues.contains(.openBook), "picks up and opens the book")
+expect(machine.snapshot.bookOpen && !machine.snapshot.bookOnRest, "book open in hand")
+expect(machine.snapshot.clip == "sit_lounge_read", "reading clip")
+cues = machine.apply(GardenIntent(focusActive: false, focusFinished: true))
+expect(cues.contains(.closeBook) && cues.contains(.releaseBook), "puts the book back")
+expect(cues.contains(.play(clip: "stretch")), "stretch after focus")
+expect(machine.snapshot.activity == .stretch, "stretch activity")
+expect(machine.snapshot.bookOnRest && !machine.snapshot.bookOpen, "book closed on the stool")
+cues = machine.noteClipFinished("stretch")
+expect(machine.snapshot.activity == .roam, "roam after stretch")
+
+cues = machine.apply(GardenIntent(listening: true, musicPlaying: true))
+expect(machine.snapshot.activity == .chat, "listening wins over a fresh radio visit")
+expect(machine.snapshot.radioGlow, "radio can glow during chat")
+
+for hour in 0..<24 {
+    let sample = GardenLighting.sample(hour: hour, minute: 0)
+    expect(sample.hour >= 0 && sample.hour < 24, "hour \(hour) in range")
+    expect(sample.sunIntensity > 0 && sample.ambientIntensity > 0, "hour \(hour) lit")
+    expect(sample.sunColor.r >= 0 && sample.sunColor.r <= 1.01, "hour \(hour) sun r")
+    expect(sample.sky.b >= 0 && sample.sky.b <= 1.01, "hour \(hour) sky")
+    let named = GardenLighting.period(hour: hour)
+    expect(sample.period == named, "hour \(hour) period \(sample.period) != \(named)")
+    switch named {
+    case .morning: expect(hour >= 6 && hour < 10, "morning hours")
+    case .day: expect(hour >= 10 && hour < 16, "day hours")
+    case .sunset: expect(hour >= 16 && hour < 20, "sunset hours")
+    case .night: expect(hour >= 20 || hour < 6, "night hours")
+    case .auto: fail("period should never be auto")
+    }
+}
+let noon = GardenLighting.sample(hour: 12, minute: 0)
+let midnight = GardenLighting.sample(hour: 0, minute: 0)
+expect(noon.sunIntensity > midnight.sunIntensity, "noon brighter than midnight")
+expect(midnight.lantern && !noon.lantern, "lantern at night only")
+expect(GardenLighting.sample(hour: 8, minute: 0, mode: .morning).period == .morning, "override morning")
+expect(GardenLighting.sample(hour: 8, minute: 0, mode: .night).lantern, "override night lantern")
+let dusk = GardenLighting.sample(hour: 19, minute: 30)
+expect(dusk.radioGlowAllowed, "radio glow allowed at dusk")
+let blended = GardenLighting.sample(hour: 9, minute: 30)
+expect(blended.sunIntensity > GardenLighting.sample(hour: 6, minute: 0).sunIntensity, "morning warms toward noon")
+expect(GardenLighting.Mode.auto.menuTitle.contains("Real-Time"), "auto menu title")
+
+expect(GardenAssetPaths.sceneFiles.count == 9, "nine scene usdz names")
+expect(GardenAssetPaths.animationFiles.count == 6, "six animation clips")
+let roots = GardenAssetPaths.candidateRoots(bundleResource: URL(fileURLWithPath: "/Bundle/Resources"), cwd: cwd)
+expect(roots.first?.lastPathComponent == "vera-city", "bundle root first")
+expect(GardenAssetPaths.resolveUSDZ("usdz/missing.usdz", root: cwd) == nil, "missing usdz is nil")
+
+print("garden tests passed")

@@ -22,6 +22,10 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     var onMemoryNew: (() -> Void)?
     /// Explicit /imagine from the page. Proactive proposals use MemoryEngine.
     var onGenerateImage: ((String) -> Void)?
+    /// Native Vera City transcript. The web page stays loaded as the
+    /// conversation engine; these lines are what the split window shows.
+    var onUserLine: ((String) -> Void)?
+    var onSystemLine: ((String) -> Void)?
 
     private let web: WKWebView
     private var retries = 0
@@ -197,6 +201,7 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
     /// same channel `/backend` and `/character` report through, reused so a
     /// change made from the menu reads identically to one made by command.
     func system(_ text: String) {
+        onSystemLine?(text)
         guard let json = try? JSONSerialization.data(withJSONObject: [text]),
               let literal = String(data: json, encoding: .utf8) else { return }
         web.evaluateJavaScript("window.appendSystemMsg && appendSystemMsg(\(literal)[0])")
@@ -323,7 +328,10 @@ final class ChatWindowController: NSWindowController, WKScriptMessageHandler,
                 onMemoryTurn?(user, text)
             }
         case "memory-user":
-            if let text = payload["text"] as? String { onMemoryUser?(text) }
+            if let text = payload["text"] as? String {
+                onUserLine?(text)
+                onMemoryUser?(text)
+            }
         case "memory-new": onMemoryNew?()
         case "generate-image":
             if let prompt = payload["text"] as? String { onGenerateImage?(prompt) }

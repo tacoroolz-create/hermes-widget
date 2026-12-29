@@ -19,6 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var proxy: ProxyProcess?
     private var sprite: SpriteWindowController?
     private var chat: ChatWindowController?
+    private var veraCity: VeraCityWindowController?
+    /// Chat pose stays until this time after the last typed or spoken turn.
+    private var chatHoldUntil = Date.distantPast
+    private var gardenListening = false
+    private var gardenHopping = false
+    private var gardenIntentTimer: Timer?
     private let bubble = BubbleWindowController()
     private var push: PushClient?
     /// Lazy so the microphone is not touched before the app is up — creating it
@@ -130,8 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let sprite = SpriteWindowController()
         let chat = ChatWindowController(url: proxy.url)
+        let veraCity = VeraCityWindowController()
+        veraCity.host = self
         self.sprite = sprite
         self.chat = chat
+        self.veraCity = veraCity
 
         focus.onTick = { [weak self] text in
             self?.sprite?.setFocusCountdown(text)
@@ -142,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                              force: true)
             self.sprite?.endFocus()
             self.unduckForFocus()
+            self.veraCity?.apply(intent: GardenIntent(focusFinished: true))
+            self.refreshGarden()
         }
 
         // Clicking her toggles the chat. If she is mid-bubble, the click is
@@ -169,9 +180,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.voice.playExpression($0)
         }
         chat.onReply = { [weak self] text, mood in
+            self?.veraCity?.appendVera(text)
+            self?.holdChatPose()
             self?.voice.speak(text, expression: mood)
             self?.messageArrived()
         }
+        chat.onUserLine = { [weak self] text in
+            self?.veraCity?.appendUser(text)
+            self?.holdChatPose()
+        }
+        chat.onSystemLine = { [weak self] text in
+            self?.veraCity?.appendSystem(text)
+        }
+        veraCity.onHidden = { [weak self] in self?.cityDidHide() }
+        veraCity.onShown = { [weak self] in self?.cityDidShow() }
 
         do {
             let store = try MemoryStore()
@@ -229,6 +251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         voice.onCommand = { [weak self] text in
             guard let self else { return }
+            self.veraCity?.appendUser(text)
+            self.holdChatPose()
             // A pending "did you mean" is answered before anything else, so
             // "yes" is not sent to the model and "stop" is not taken as the book.
             if let pending = self.awaiting, Date() < self.awaitingUntil {
@@ -271,6 +295,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Showing the chat is not politeness. WebKit suspends a page whose
             // window has never been on screen (see PushClient), and a suspended
             // page would queue the message instead of sending it.
+            self.veraCity?.appendUser(text)
+            self.holdChatPose()
             if self.voice.backgroundMode {
                 // Background mode: don't pop the chat. But wake the page once
                 // so the JS runs — a never-shown page stays suspended.
@@ -321,6 +347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Background mode: no sprite reaction — she listens without moving.
             guard self?.voice.backgroundMode != true else { return }
             sprite?.set(expression: "surprised")
+            self?.gardenListening = true
+            self?.refreshGarden()
         }
 
         // She finished speaking a reply — resume whatever was paused on wake.
@@ -340,6 +368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.radio.resume()
             self?.resumeWakePausedReading()
             self?.armFidget()
+            self?.gardenListening = false
+            self?.refreshGarden()
         }
         sprite.onPose = { [weak self] pose in
             if pose == "neutral" { self?.armFidget() }
@@ -391,6 +421,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         buildStatusItem(sprite: sprite)
         sprite.showWindow(nil)
+        sprite.setVisible(false)
+        chat.wake()
+        veraCity.showGarden()
+        startGardenIntentTimer()
         armFidget()
 
         // ponytail: fixed at ⌥Space. Making it configurable means a recorder
@@ -505,22 +539,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func toggleChat() {
         bubble.hide()
-        guard let chat, let frame = sprite?.window?.frame else { return }
-        chat.toggle(besideSprite: frame)
+        if veraCity?.isShown == true {
+            veraCity?.hideGarden()
+        } else {
+            showChat()
+        }
     }
 
     private func showChat() {
         bubble.hide()
-        guard let chat, let frame = sprite?.window?.frame else { return }
-        chat.show(besideSprite: frame)
+        chat?.wake()
+        veraCity?.showGarden()
+    }
+
+    private func holdChatPose() {
+        chatHoldUntil = Date().addingTimeInterval(25)
+        refreshGarden()
+    }
+
+    private func startGardenIntentTimer() {
+        gardenIntentTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.refreshGarden()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        gardenIntentTimer = timer
+        refreshGarden()
+    }
+
+    private func refreshGarden() {
+        let chatting = voice.conversationOpen || Date() < chatHoldUntil
+        let music = radio.isPlaying || (spotifyPlayer?.isPlaying ?? false)
+        veraCity?.apply(intent: GardenIntent(
+            chatting: chatting,
+            listening: gardenListening,
+            musicPlaying: music,
+            focusActive: focus.isActive,
+            focusFinished: false))
+    }
+
+    private func cityDidHide() {
+        guard let sprite, !gardenHopping else { return }
+        gardenHopping = true
+        DesktopHopTransition.hopOut(sprite: sprite) { [weak self] in
+            self?.gardenHopping = false
+        }
+    }
+
+    private func cityDidShow() {
+        guard let sprite else { return }
+        gardenHopping = true
+        DesktopHopTransition.hopIn(sprite: sprite) { [weak self] in
+            self?.gardenHopping = false
+        }
     }
 
     /// The hotkey's toggle. Deliberately not `toggleChat()`: the chat floats, so
     /// it can be visible while another app is frontmost, and hiding it there
     /// would be the opposite of what the key was pressed for.
     private func summon() {
-        if chat?.isShown == true && NSApp.isActive {
-            chat?.hide()
+        if veraCity?.isShown == true && NSApp.isActive {
+            veraCity?.hideGarden()
         } else {
             showChat()
         }
@@ -538,8 +617,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         showChat()
-        chat?.insert(urls.map { $0.path.contains(" ") ? "\"\($0.path)\"" : $0.path }
-            .joined(separator: " "))
+        let dropped = urls.map { $0.path.contains(" ") ? "\"\($0.path)\"" : $0.path }
+            .joined(separator: " ")
+        chat?.insert(dropped)
+        veraCity?.insert(dropped)
     }
 
     /// Tell serve.py where the agent may work, and remember it for next launch.
@@ -574,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func messageArrived() {
         // Background mode: no bubble. The reply is in the chat log for later.
         guard !voice.backgroundMode else { return }
-        guard let chat, !chat.isShown, let sprite, sprite.isVisible else { return }
+        guard let chat, veraCity?.isShown != true, let sprite, sprite.isVisible else { return }
         bubble.show(at: sprite.headAnchor)
     }
 
@@ -596,7 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             item.button?.title = "H"
         }
-        item.button?.toolTip = "Hermes"
+        item.button?.toolTip = "Vera City"
         item.button?.target = self
         item.button?.action = #selector(openStatusMenu(_:))
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -606,7 +687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the top level.
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(withTitle: "Show Chat", action: #selector(menuToggleChat), keyEquivalent: "").tag = Tag.chat
+        menu.addItem(withTitle: "Show Vera City", action: #selector(menuToggleChat), keyEquivalent: "").tag = Tag.chat
         menu.addItem(withTitle: "Show Sprite", action: #selector(menuToggleSprite), keyEquivalent: "").tag = Tag.sprite
         menu.addItem(.separator())
 
@@ -2267,11 +2348,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func fatal(_ message: String) {
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Vera Agent could not start"
+        alert.messageText = "Vera City could not start"
         alert.informativeText = message
         alert.runModal()
         NSApp.terminate(nil)
     }
+}
+
+extension AppDelegate: VeraCityHost {
+    func veraCitySubmit(_ text: String) {
+        veraCity?.appendUser(text)
+        holdChatPose()
+        if let pending = awaiting, Date() < awaitingUntil {
+            if VoiceCommands.isYes(text) {
+                awaiting = nil
+                runAwaiting(pending)
+                return
+            }
+            if VoiceCommands.isNo(text) {
+                awaiting = nil
+                voice.speak("Okay.", force: true)
+                return
+            }
+            awaiting = nil
+        }
+        if let cmd = VoiceCommands.match(text, conversation: voice.conversationOpen) {
+            if cmd != .generatePendingImage { generation?.noteNewUserTurn() }
+            executeVoiceCommand(cmd)
+            return
+        }
+        if let resolution = VoiceCommands.resolve(text), resolution.decision == .confirm {
+            ask(resolution.prompt, .command(resolution.command))
+            return
+        }
+        chat?.wake()
+        generation?.noteNewUserTurn()
+        chat?.send(text)
+    }
+
+    func veraCityMic() {
+        if voice.enabled {
+            voice.enabled = false
+        } else {
+            voice.enabled = true
+        }
+        veraCity?.appendSystem(voice.enabled ? "◆ Voice chat on" : "◆ Voice chat off")
+    }
+
+    func veraCityChip(_ name: String) {
+        switch name {
+        case "chat":
+            showChat()
+            holdChatPose()
+            executeVoiceCommand(.startConversation(""))
+        case "radio":
+            executeVoiceCommand(.playRadio(""))
+        case "focus":
+            executeVoiceCommand(.startFocus(20 * 60, "focus"))
+        case "roam":
+            chatHoldUntil = .distantPast
+            gardenListening = false
+            veraCity?.garden.requestRoam()
+            refreshGarden()
+        default:
+            break
+        }
+    }
+
+    func veraCityNowPlayingPause() { executeVoiceCommand(.pauseMedia) }
+    func veraCityNowPlayingStop() { executeVoiceCommand(.stopRadio) }
+    func veraCityNowPlayingSkip() { executeVoiceCommand(.nextTrack) }
+
+    func veraCitySetBackend(_ id: String) {
+        Backend.select(id, proxy: proxy) { [weak self] ok, changed in
+            guard ok, changed else { return }
+            self?.chat?.reload()
+        }
+    }
+
+    func veraCityOpenSchedule() { menuSchedule() }
+    func veraCityOpenMemory() { menuMemory() }
+    func veraCityOpenModelSetup() { menuSetUpModel() }
+    func veraCityOpenSettings() { menuFeatures() }
+    func veraCityOpenStations() { menuStations() }
+    func veraCitySetLighting(_ mode: GardenLighting.Mode) {
+        veraCity?.setLighting(mode)
+    }
+
+    func veraCityNowPlaying() -> (title: String, active: Bool) {
+        if radio.isPlaying, let station = radio.current {
+            if station.kind == .podcast, let episode = radio.currentEpisode {
+                return (episode.title, true)
+            }
+            return (station.name, true)
+        }
+        if let player = spotifyPlayer, player.isPlaying {
+            return (player.displayTrack ?? "Spotify", true)
+        }
+        return ("Nothing playing", false)
+    }
+
+    func veraCityFocusText() -> String? {
+        guard focus.isActive else { return nil }
+        return focus.statusLine()
+    }
+
+    func veraCityVoiceEnabled() -> Bool { voice.enabled }
+    func veraCityBackendTitle() -> String { Backend.saved }
 }
 
 // The menu nests, but the state refreshed on open still lives under one flat
@@ -2297,7 +2480,7 @@ extension AppDelegate: NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         if let item = menu.deepItem(withTag: Tag.chat) {
-            item.title = (chat?.isShown ?? false) ? "Hide Chat" : "Show Chat"
+            item.title = (veraCity?.isShown ?? false) ? "Hide Vera City" : "Show Vera City"
             // Advertised only when it registered — another launcher may own
             // ⌥Space, and a menu promising a key that does nothing is worse
             // than one that promises nothing.

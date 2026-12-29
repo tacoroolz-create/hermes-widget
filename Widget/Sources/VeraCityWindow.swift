@@ -1,0 +1,353 @@
+import AppKit
+import SceneKit
+
+/// Callbacks the Vera City chrome needs from the existing app delegate.
+protocol VeraCityHost: AnyObject {
+    func veraCitySubmit(_ text: String)
+    func veraCityMic()
+    func veraCityChip(_ name: String)
+    func veraCityNowPlayingPause()
+    func veraCityNowPlayingStop()
+    func veraCityNowPlayingSkip()
+    func veraCitySetBackend(_ id: String)
+    func veraCityOpenSchedule()
+    func veraCityOpenMemory()
+    func veraCityOpenModelSetup()
+    func veraCityOpenSettings()
+    func veraCityOpenStations()
+    func veraCitySetLighting(_ mode: GardenLighting.Mode)
+    func veraCityNowPlaying() -> (title: String, active: Bool)
+    func veraCityFocusText() -> String?
+    func veraCityVoiceEnabled() -> Bool
+    func veraCityBackendTitle() -> String
+}
+
+/// Split window: SceneKit garden on the left, status + chat on the right.
+final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
+    weak var host: VeraCityHost?
+    let garden = GardenSceneController()
+    private let scnView = SCNView()
+    private let split = NSSplitView()
+    private let transcript = NSTextView()
+    private let input = NSTextField()
+    private let nowPlaying = NSTextField(labelWithString: "Nothing playing")
+    private let focusLabel = NSTextField(labelWithString: "")
+    private let voiceDot = NSView()
+    private let menuStack = NSStackView()
+    private var menuOpen = false
+    private var statusTimer: Timer?
+    var onHidden: (() -> Void)?
+    var onShown: (() -> Void)?
+
+    init() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
+        window.title = "Vera City"
+        window.minSize = NSSize(width: 900, height: 560)
+        window.isReleasedWhenClosed = false
+        window.setFrameAutosaveName("VeraCityWindow")
+        super.init(window: window)
+        window.delegate = self
+        window.contentView = build()
+        startStatusTimer()
+        garden.onSnapshot = { _ in }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    var isShown: Bool { window?.isVisible == true && window?.isMiniaturized == false }
+
+    func showGarden() {
+        scnView.isPlaying = true
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        onShown?()
+        refreshStatus()
+    }
+
+    func hideGarden() {
+        scnView.isPlaying = false
+        window?.orderOut(nil)
+        onHidden?()
+    }
+
+    func apply(intent: GardenIntent) {
+        garden.apply(intent: intent)
+    }
+
+    func appendUser(_ text: String) {
+        let line = "You: \(text)"
+        if transcript.string.hasSuffix(line) { return }
+        append(prefix: "You", text: text)
+    }
+    func appendVera(_ text: String) { append(prefix: "Vera", text: text) }
+    func appendSystem(_ text: String) { append(prefix: nil, text: text) }
+
+    func insert(_ text: String) {
+        input.stringValue = input.stringValue.isEmpty ? text : input.stringValue + " " + text
+        window?.makeFirstResponder(input)
+    }
+
+    func setLighting(_ mode: GardenLighting.Mode) {
+        garden.lighting.setMode(mode)
+    }
+
+    // MARK: - Layout
+
+    private func build() -> NSView {
+        split.isVertical = true
+        split.dividerStyle = .thin
+
+        scnView.scene = garden.scene
+        scnView.pointOfView = garden.cameraNode
+        scnView.allowsCameraControl = true
+        scnView.preferredFramesPerSecond = 30
+        scnView.antialiasingMode = .multisampling4X
+        scnView.isPlaying = true
+        scnView.loops = true
+        scnView.backgroundColor = NSColor(calibratedRed: 0.62, green: 0.80, blue: 0.95, alpha: 1)
+
+        let right = buildRightPane()
+        split.addArrangedSubview(scnView)
+        split.addArrangedSubview(right)
+        split.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+        split.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let width = self.window?.contentView?.bounds.width else { return }
+            self.split.setPosition(width * 0.68, ofDividerAt: 0)
+        }
+        return split
+    }
+
+    private func buildRightPane() -> NSView {
+        let pane = NSView()
+        pane.wantsLayer = true
+        pane.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.94, blue: 0.90, alpha: 1).cgColor
+
+        let title = NSTextField(labelWithString: "Vera City")
+        title.font = NSFont.systemFont(ofSize: 18, weight: .semibold)
+        voiceDot.wantsLayer = true
+        voiceDot.layer?.cornerRadius = 5
+        voiceDot.layer?.backgroundColor = NSColor.systemGray.cgColor
+        voiceDot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            voiceDot.widthAnchor.constraint(equalToConstant: 10),
+            voiceDot.heightAnchor.constraint(equalToConstant: 10),
+        ])
+        let burger = NSButton(title: "☰", target: self, action: #selector(toggleMenu))
+        burger.bezelStyle = .rounded
+        burger.setButtonType(.momentaryPushIn)
+
+        let header = NSStackView(views: [title, NSView(), voiceDot, burger])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 8
+
+        menuStack.orientation = .vertical
+        menuStack.alignment = .leading
+        menuStack.spacing = 6
+        menuStack.isHidden = true
+        fillMenu()
+
+        nowPlaying.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        nowPlaying.lineBreakMode = .byTruncatingTail
+        focusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+        let pause = NSButton(title: "Pause", target: self, action: #selector(pausePressed))
+        let stop = NSButton(title: "Stop", target: self, action: #selector(stopPressed))
+        let skip = NSButton(title: "Skip", target: self, action: #selector(skipPressed))
+        let transport = NSStackView(views: [pause, stop, skip])
+        transport.spacing = 6
+
+        let chips = NSStackView(views: [
+            chip("Chat", #selector(chipChat)),
+            chip("Radio", #selector(chipRadio)),
+            chip("Focus 20m", #selector(chipFocus)),
+            chip("Roam", #selector(chipRoam)),
+        ])
+        chips.spacing = 6
+
+        let status = NSStackView(views: [nowPlaying, transport, focusLabel, chips])
+        status.orientation = .vertical
+        status.alignment = .leading
+        status.spacing = 8
+
+        transcript.isEditable = false
+        transcript.isRichText = false
+        transcript.font = NSFont.systemFont(ofSize: 12)
+        transcript.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.7)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.documentView = transcript
+        scroll.borderType = .bezelBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        input.placeholderString = "Talk to Vera…"
+        input.delegate = self
+        input.target = self
+        input.action = #selector(sendPressed)
+        let send = NSButton(title: "Send", target: self, action: #selector(sendPressed))
+        let mic = NSButton(title: "Mic", target: self, action: #selector(micPressed))
+        let composer = NSStackView(views: [input, send, mic])
+        composer.spacing = 6
+        input.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let root = NSStackView(views: [header, menuStack, status, scroll, composer])
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 10
+        root.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        pane.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            root.topAnchor.constraint(equalTo: pane.topAnchor),
+            root.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
+            pane.widthAnchor.constraint(greaterThanOrEqualToConstant: 320),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            scroll.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
+            composer.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
+            header.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
+        ])
+        return pane
+    }
+
+    private func fillMenu() {
+        menuStack.addArrangedSubview(label("Backend"))
+        let backends = NSStackView()
+        backends.spacing = 4
+        for (title, id) in Backend.all {
+            let b = NSButton(title: title, target: self, action: #selector(backendPressed(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(id)
+            backends.addArrangedSubview(b)
+        }
+        menuStack.addArrangedSubview(backends)
+        menuStack.addArrangedSubview(button("Stations & Podcasts…", #selector(stationsPressed)))
+        menuStack.addArrangedSubview(button("Schedule…", #selector(schedulePressed)))
+        menuStack.addArrangedSubview(button("Memory…", #selector(memoryPressed)))
+        menuStack.addArrangedSubview(button("Focus 20m", #selector(chipFocus)))
+        menuStack.addArrangedSubview(label("Lighting"))
+        for mode in GardenLighting.Mode.allCases {
+            let b = NSButton(title: mode.menuTitle, target: self, action: #selector(lightingPressed(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(mode.rawValue)
+            menuStack.addArrangedSubview(b)
+        }
+        menuStack.addArrangedSubview(button("Set Up Model…", #selector(modelPressed)))
+        menuStack.addArrangedSubview(button("Settings…", #selector(settingsPressed)))
+    }
+
+    private func chip(_ title: String, _ sel: Selector) -> NSButton {
+        let b = NSButton(title: title, target: self, action: sel)
+        b.bezelStyle = .rounded
+        return b
+    }
+
+    private func button(_ title: String, _ sel: Selector) -> NSButton {
+        NSButton(title: title, target: self, action: sel)
+    }
+
+    private func label(_ text: String) -> NSTextField {
+        let f = NSTextField(labelWithString: text)
+        f.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        f.textColor = .secondaryLabelColor
+        return f
+    }
+
+    // MARK: - Status
+
+    private func startStatusTimer() {
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.refreshStatus()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        statusTimer = timer
+    }
+
+    private func refreshStatus() {
+        let playing = host?.veraCityNowPlaying() ?? (title: "Nothing playing", active: false)
+        nowPlaying.stringValue = playing.active ? "Now Playing · \(playing.title)" : "Nothing playing"
+        if let focus = host?.veraCityFocusText() {
+            focusLabel.stringValue = focus
+            focusLabel.isHidden = false
+        } else {
+            focusLabel.stringValue = ""
+            focusLabel.isHidden = true
+        }
+        let voiceOn = host?.veraCityVoiceEnabled() ?? false
+        voiceDot.layer?.backgroundColor = (voiceOn ? NSColor.systemGreen : NSColor.systemGray).cgColor
+    }
+
+    private func append(prefix: String?, text: String) {
+        let line = prefix.map { "\($0): \(text)" } ?? text
+        let existing = transcript.string
+        transcript.string = existing.isEmpty ? line : existing + "\n" + line
+        transcript.scrollToEndOfDocument(nil)
+    }
+
+    // MARK: - Actions
+
+    @objc private func toggleMenu() {
+        menuOpen.toggle()
+        menuStack.isHidden = !menuOpen
+    }
+
+    @objc private func sendPressed() {
+        let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        input.stringValue = ""
+        host?.veraCitySubmit(text)
+    }
+
+    @objc private func micPressed() { host?.veraCityMic() }
+    @objc private func chipChat() { host?.veraCityChip("chat") }
+    @objc private func chipRadio() { host?.veraCityChip("radio") }
+    @objc private func chipFocus() { host?.veraCityChip("focus") }
+    @objc private func chipRoam() { host?.veraCityChip("roam") }
+    @objc private func pausePressed() { host?.veraCityNowPlayingPause() }
+    @objc private func stopPressed() { host?.veraCityNowPlayingStop() }
+    @objc private func skipPressed() { host?.veraCityNowPlayingSkip() }
+    @objc private func stationsPressed() { host?.veraCityOpenStations() }
+    @objc private func schedulePressed() { host?.veraCityOpenSchedule() }
+    @objc private func memoryPressed() { host?.veraCityOpenMemory() }
+    @objc private func settingsPressed() { host?.veraCityOpenSettings() }
+    @objc private func modelPressed() { host?.veraCityOpenModelSetup() }
+
+    @objc private func backendPressed(_ sender: NSButton) {
+        if let id = sender.identifier?.rawValue { host?.veraCitySetBackend(id) }
+    }
+
+    @objc private func lightingPressed(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let mode = GardenLighting.Mode(rawValue: raw) else { return }
+        setLighting(mode)
+        host?.veraCitySetLighting(mode)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(insertNewline(_:)) {
+            sendPressed()
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Window
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        hideGarden()
+        return false
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        scnView.isPlaying = false
+        onHidden?()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        scnView.isPlaying = true
+        onShown?()
+    }
+}

@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Vera Agent</string>
+	<string>Vera City</string>
 	<key>CFBundleDisplayName</key>
-	<string>Vera Agent</string>
+	<string>Vera City</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.clockworkwellness.hermes-widget</string>
 	<key>CFBundleExecutable</key>

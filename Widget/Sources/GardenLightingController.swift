@@ -1,0 +1,128 @@
+import AppKit
+import SceneKit
+
+/// Drives the garden sun, fill, sky, lantern and radio dial from the Mac clock
+/// or from a hamburger-menu override.
+final class GardenLightingController {
+    private(set) var mode: GardenLighting.Mode = .auto
+    private let sunNode = SCNNode()
+    private let ambientNode = SCNNode()
+    private let lanternNode = SCNNode()
+    private let radioGlowNode = SCNNode()
+    private weak var scene: SCNScene?
+    private var timer: Timer?
+    private var wakeObserver: NSObjectProtocol?
+    private var musicPlaying = false
+
+    func attach(to scene: SCNScene, radioPosition: GardenVec3) {
+        self.scene = scene
+        let sun = SCNLight()
+        sun.type = .directional
+        sun.castsShadow = true
+        sun.shadowMode = .deferred
+        sun.shadowSampleCount = 8
+        sun.shadowRadius = 4
+        sunNode.light = sun
+        sunNode.name = "GardenSun"
+        scene.rootNode.addChildNode(sunNode)
+
+        let amb = SCNLight()
+        amb.type = .ambient
+        ambientNode.light = amb
+        ambientNode.name = "GardenAmbient"
+        scene.rootNode.addChildNode(ambientNode)
+
+        let lantern = SCNLight()
+        lantern.type = .omni
+        lantern.color = NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.45, alpha: 1)
+        lantern.intensity = 0
+        lantern.attenuationEndDistance = 8
+        lanternNode.light = lantern
+        lanternNode.position = SCNVector3(0.2, 2.1, 0.4)
+        lanternNode.name = "GardenLantern"
+        scene.rootNode.addChildNode(lanternNode)
+
+        let radio = SCNLight()
+        radio.type = .omni
+        radio.color = NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.32, alpha: 1)
+        radio.intensity = 0
+        radio.attenuationEndDistance = 1.6
+        radioGlowNode.light = radio
+        radioGlowNode.position = SCNVector3(radioPosition.x, radioPosition.y + 0.04, radioPosition.z + 0.06)
+        radioGlowNode.name = "RadioDialGlow"
+        scene.rootNode.addChildNode(radioGlowNode)
+
+        apply(animated: false)
+        startClock()
+    }
+
+    func setMode(_ mode: GardenLighting.Mode) {
+        self.mode = mode
+        apply(animated: true)
+    }
+
+    func setMusicPlaying(_ playing: Bool) {
+        musicPlaying = playing
+        applyRadioGlow(animated: true)
+    }
+
+    func startClock() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            self?.apply(animated: true)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.apply(animated: true)
+            }
+        }
+    }
+
+    func stopClock() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func apply(animated: Bool) {
+        let now = Date()
+        let cal = Calendar.current
+        let hour = cal.component(.hour, from: now)
+        let minute = cal.component(.minute, from: now)
+        let sample = GardenLighting.sample(hour: hour, minute: minute, mode: mode)
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = animated ? 0.8 : 0
+        sunNode.light?.color = color(sample.sunColor)
+        sunNode.light?.intensity = CGFloat(sample.sunIntensity)
+        let elev = CGFloat(sample.sunElevation) * .pi / 180
+        let azim = CGFloat(sample.sunAzimuth) * .pi / 180
+        sunNode.eulerAngles = SCNVector3(-elev, azim, 0)
+        ambientNode.light?.color = color(sample.ambientColor)
+        ambientNode.light?.intensity = CGFloat(sample.ambientIntensity)
+        scene?.background.contents = color(sample.sky)
+        lanternNode.light?.intensity = sample.lantern ? 280 : 0
+        SCNTransaction.commit()
+        applyRadioGlow(animated: animated, sample: sample)
+    }
+
+    private func applyRadioGlow(animated: Bool, sample: GardenLighting.Sample? = nil) {
+        let now = Date()
+        let cal = Calendar.current
+        let resolved = sample ?? GardenLighting.sample(
+            hour: cal.component(.hour, from: now),
+            minute: cal.component(.minute, from: now),
+            mode: mode)
+        let on = musicPlaying && (resolved.radioGlowAllowed || resolved.period == .sunset || resolved.period == .night || mode == .night || mode == .sunset)
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = animated ? 0.35 : 0
+        radioGlowNode.light?.intensity = on ? 420 : 0
+        SCNTransaction.commit()
+    }
+
+    private func color(_ rgb: GardenLighting.RGB) -> NSColor {
+        NSColor(calibratedRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1)
+    }
+}

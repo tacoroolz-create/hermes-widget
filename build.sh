@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 #
-# Build HermesWidget.app.
+# Build VeraCity.app.
 #
 # No Xcode project and no xcodebuild — this is one binary and a folder of
 # resources, which swiftc and cp already know how to make. Command Line Tools
 # are enough.
 #
-#   ./build.sh          build into build/HermesWidget.app
+#   ./build.sh          build into build/VeraCity.app
 #   ./build.sh run      build, then launch it
 #
 set -euo pipefail
 
 cd "$(dirname "$0")"
 ROOT="$PWD"
-APP="$ROOT/build/HermesWidget.app"
+APP="$ROOT/build/VeraCity.app"
 EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Widget/Info.plist)"
 SDK="$(xcrun --show-sdk-path --sdk macosx)"
 
@@ -84,6 +84,19 @@ if [ -d Widget/Resources/AppIcon.iconset ]; then
 	iconutil -c icns Widget/Resources/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 fi
 cp Widget/Resources/menubar.png Widget/Resources/menubar@2x.png "$APP/Contents/Resources/"
+
+# Vera City garden. The layout JSON is always copied. The ~105 MB USDZ drop
+# stays off git and is copied only when it is present on this Mac.
+VERA_CITY="$APP/Contents/Resources/vera-city"
+mkdir -p "$VERA_CITY"
+if [ -f assets/vera-city/garden_layout.json ]; then
+	cp assets/vera-city/garden_layout.json "$VERA_CITY/"
+fi
+if [ -d assets/vera-city/usdz ]; then
+	echo "==> bundling Vera City assets"
+	cp -R assets/vera-city/. "$VERA_CITY/"
+	find "$VERA_CITY" -name '.gitkeep' -delete
+fi
 
 # The web UI, verbatim — the widget loads the same index.html the browser does,
 # with ?widget=1. serve.py serves whatever sits next to it, so this directory is

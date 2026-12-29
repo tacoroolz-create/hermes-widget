@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-29
+- Vera City replaces the PS1 chat window with a SceneKit tea garden, a native transcript, real-time lighting, and a desktop-pet hop when the window hides. The existing voice, radio, Spotify, memory, schedule, and focus backends stay in place. USDZ meshes stay off git and are bundled from `assets/vera-city/usdz/` when that folder is on the Mac.
+
 ## 2026-12-04
 - The command closure uses `self` after it has already unwrapped it. Vera's blink range is walked in the order it is written, so [57, 51] runs down from the held pose and back; the idle keyframes and the Swift clock follow that, and the intent harness compiles `Calc.swift` with the matcher.
 - Radio checks the stream before calling it playing: a PLS/M3U is opened, a dead station is skipped, and she tries up to five in that list, then says so. A saved station or a directory name that only sound-alikes what was said asks "did you mean" first; his substring ranking still plays when it hits. Spotify does the same for a weak catalog match, and yes starts it on his Web API player.
