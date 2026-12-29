@@ -17,6 +17,7 @@ final class GardenSceneController {
     private var bookNode: SCNNode?
     private var rightHand: SCNNode?
     private var walkTimer: Timer?
+    private var standLockTimer: Timer?
     private var roamTimer: Timer?
     private var clipFinishWork: DispatchWorkItem?
     private var walkPath: [GardenVec3] = []
@@ -25,6 +26,9 @@ final class GardenSceneController {
     private var occupyAnchor: String?
     private var yaw: Double = 0
     private var roamPick = 0
+    private var plantedPosition = SCNVector3Zero
+    private var importedRoot: SCNNode?
+    private var importedRootRest = SCNVector3Zero
     var onSnapshot: ((GardenSnapshot) -> Void)?
 
     var snapshot: GardenSnapshot { machine.snapshot }
@@ -100,7 +104,8 @@ final class GardenSceneController {
         cameraNode.name = "GardenCamera"
         scene.rootNode.addChildNode(cameraNode)
 
-        veraRoot.position = scn(layout.veraPosition)
+        veraRoot.position = SCNVector3(layout.veraPosition.x, 0, layout.veraPosition.z)
+        plantedPosition = veraRoot.position
         yaw = layout.veraRotationY
         veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
         play(clip: "idle")
@@ -115,6 +120,8 @@ final class GardenSceneController {
         }
         for child in idle.childNodes { veraRoot.addChildNode(child) }
         if veraRoot.childNodes.isEmpty { veraRoot.addChildNode(idle) }
+        importedRoot = veraRoot.childNodes.first
+        importedRootRest = importedRoot?.position ?? SCNVector3Zero
         scene.rootNode.addChildNode(veraRoot)
 
         attachPlayers(from: veraRoot, clip: "idle")
@@ -197,6 +204,7 @@ final class GardenSceneController {
 
     private func walk(to waypoint: String) {
         occupyAnchor = nil
+        stopStandLock()
         let startID = GardenPath.nearestWaypoint(
             to: GardenVec3(x: Double(veraRoot.position.x),
                            y: 0,
@@ -211,6 +219,7 @@ final class GardenSceneController {
         walkPath = points
         walkIndex = 0
         walkGoal = waypoint
+        // Start the walk clip first so she never glides in an idle pose.
         play(clip: "walk")
         startWalkTimer()
     }
@@ -225,6 +234,10 @@ final class GardenSceneController {
     }
 
     private func stepWalk() {
+        guard GardenLocomotion.translatesRoot(clip: currentClip) else {
+            stopWalking(plant: true)
+            return
+        }
         guard walkIndex < walkPath.count else {
             finishWalk()
             return
@@ -236,6 +249,7 @@ final class GardenSceneController {
         let step = speed / 30.0
         if dist <= step {
             veraRoot.position = SCNVector3(target.x, 0, target.z)
+            plantedPosition = veraRoot.position
             walkIndex += 1
             if walkIndex >= walkPath.count { finishWalk() }
             return
@@ -245,14 +259,14 @@ final class GardenSceneController {
         let desiredYaw = here.yaw(toward: target)
         yaw = GardenMath.lerpAngle(from: yaw, to: desiredYaw, t: 0.25)
         veraRoot.position = SCNVector3(next.x, 0, next.z)
+        plantedPosition = veraRoot.position
         veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
     }
 
     private func finishWalk() {
-        walkTimer?.invalidate()
-        walkTimer = nil
         let goal = walkGoal ?? machine.snapshot.waypoint
         walkGoal = nil
+        stopWalking(plant: true)
         let cues = machine.noteArrived(at: goal)
         run(cues)
         onSnapshot?(machine.snapshot)
@@ -265,16 +279,19 @@ final class GardenSceneController {
     private func occupy(_ anchorID: String) {
         occupyAnchor = anchorID
         guard let anchor = layout.anchors[anchorID] else { return }
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = 0.35
+        stopWalking(plant: false)
         veraRoot.position = SCNVector3(anchor.position.x, 0, anchor.position.z)
+        plantedPosition = veraRoot.position
         yaw = anchor.rotationY
         veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
-        SCNTransaction.commit()
+        lockStanding()
     }
 
     private func play(clip: String) {
         currentClip = clip
+        if GardenLocomotion.shouldCancelWalk(playing: clip) {
+            stopWalking(plant: true)
+        }
         SCNTransaction.begin()
         SCNTransaction.animationDuration = 0.25
         for (name, players) in clipPlayers {
@@ -282,9 +299,49 @@ final class GardenSceneController {
             for player in players { player.blendFactor = on }
         }
         SCNTransaction.commit()
-        if clipPlayers[clip] == nil || clipPlayers[clip]?.isEmpty == true {
-            // Placeholder Vera has no skeleton; keep her facing the action.
+        if GardenLocomotion.shouldCancelWalk(playing: clip) {
+            lockStanding()
+            startStandLock()
         }
+    }
+
+    /// Cancel any in-flight translation and pin her to the lawn.
+    private func stopWalking(plant: Bool) {
+        walkTimer?.invalidate()
+        walkTimer = nil
+        walkPath = []
+        walkIndex = 0
+        veraRoot.removeAllActions()
+        if plant { lockStanding() }
+    }
+
+    private func lockStanding() {
+        veraRoot.removeAllActions()
+        var planted = plantedPosition
+        planted.y = 0
+        veraRoot.position = planted
+        importedRoot?.position = importedRootRest
+        var euler = veraRoot.eulerAngles
+        euler.x = 0
+        euler.z = 0
+        veraRoot.eulerAngles = euler
+    }
+
+    private func startStandLock() {
+        standLockTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            guard GardenLocomotion.shouldCancelWalk(playing: self.currentClip) else { return }
+            self.lockStanding()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        standLockTimer = timer
+    }
+
+    private func stopStandLock() {
+        standLockTimer?.invalidate()
+        standLockTimer = nil
+        plantedPosition = SCNVector3(veraRoot.position.x, 0, veraRoot.position.z)
     }
 
     private func scheduleClipFinish(_ clip: String, after delay: TimeInterval) {

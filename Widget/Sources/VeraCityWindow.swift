@@ -36,8 +36,8 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let voiceDot = NSView()
     private let menuStack = NSStackView()
     private let menuPanel = NSView()
-    private let evenLightBarButton = NSButton(title: "Even Light", target: nil, action: nil)
-    private let evenLightMenuButton = NSButton(title: "Even Light: Off", target: nil, action: nil)
+    private let evenLightBarButton = VeraCityControlButton(title: "Even Light", target: nil, action: nil)
+    private let evenLightMenuButton = VeraCityControlButton(title: "Even Light: Off", target: nil, action: nil)
     private var menuOpen = false
     private var statusTimer: Timer?
     var onHidden: (() -> Void)?
@@ -54,6 +54,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         window.setFrameAutosaveName("VeraCityWindow")
         super.init(window: window)
         window.delegate = self
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = build()
         startStatusTimer()
         garden.onSnapshot = { _ in }
@@ -135,11 +136,13 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func buildRightPane() -> NSView {
         let pane = NSView()
         pane.wantsLayer = true
-        pane.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.94, blue: 0.90, alpha: 1).cgColor
+        pane.appearance = NSAppearance(named: .aqua)
+        pane.layer?.backgroundColor = Self.beige.cgColor
 
         let title = NSTextField(labelWithString: "Vera City")
-        title.font = NSFont.systemFont(ofSize: 18, weight: .semibold)
+        title.font = Self.serif(22, weight: .semibold)
         title.textColor = Self.ink
+        title.drawsBackground = false
         voiceDot.wantsLayer = true
         voiceDot.layer?.cornerRadius = 5
         voiceDot.layer?.backgroundColor = NSColor.systemGray.cgColor
@@ -148,13 +151,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             voiceDot.widthAnchor.constraint(equalToConstant: 10),
             voiceDot.heightAnchor.constraint(equalToConstant: 10),
         ])
-        styleBarButton(evenLightBarButton, title: "Even Light")
+        styleControl(evenLightBarButton, title: "Even Light")
         evenLightBarButton.target = self
         evenLightBarButton.action = #selector(evenLightPressed)
         evenLightBarButton.setButtonType(.toggle)
-        let burger = NSButton(title: "☰", target: self, action: #selector(toggleMenu))
-        burger.bezelStyle = .rounded
-        burger.setButtonType(.momentaryPushIn)
+        let burger = styledButton("☰", #selector(toggleMenu))
 
         let header = NSStackView(views: [title, NSView(), evenLightBarButton, voiceDot, burger])
         header.orientation = .horizontal
@@ -167,22 +168,24 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         fillMenu()
         styleMenuPanel()
 
-        nowPlaying.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        nowPlaying.font = Self.sans(13, weight: .medium)
         nowPlaying.textColor = Self.ink
+        nowPlaying.drawsBackground = false
         nowPlaying.lineBreakMode = .byTruncatingTail
-        focusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+        focusLabel.font = Self.sans(22, weight: .medium)
         focusLabel.textColor = Self.ink
-        let pause = NSButton(title: "Pause", target: self, action: #selector(pausePressed))
-        let stop = NSButton(title: "Stop", target: self, action: #selector(stopPressed))
-        let skip = NSButton(title: "Skip", target: self, action: #selector(skipPressed))
+        focusLabel.drawsBackground = false
+        let pause = styledButton("Pause", #selector(pausePressed))
+        let stop = styledButton("Stop", #selector(stopPressed))
+        let skip = styledButton("Skip", #selector(skipPressed))
         let transport = NSStackView(views: [pause, stop, skip])
         transport.spacing = 6
 
         let chips = NSStackView(views: [
-            chip("Chat", #selector(chipChat)),
-            chip("Radio", #selector(chipRadio)),
-            chip("Focus 20m", #selector(chipFocus)),
-            chip("Roam", #selector(chipRoam)),
+            styledButton("Chat", #selector(chipChat)),
+            styledButton("Radio", #selector(chipRadio)),
+            styledButton("Focus 20m", #selector(chipFocus)),
+            styledButton("Roam", #selector(chipRoam)),
         ])
         chips.spacing = 6
 
@@ -193,22 +196,33 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         transcript.isEditable = false
         transcript.isRichText = false
-        transcript.font = NSFont.systemFont(ofSize: 12)
+        transcript.font = Self.sans(13, weight: .regular)
         transcript.textColor = Self.ink
         transcript.backgroundColor = NSColor(srgbRed: 1, green: 0.99, blue: 0.96, alpha: 1)
         transcript.insertionPointColor = Self.ink
+        transcript.appearance = NSAppearance(named: .aqua)
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.documentView = transcript
         scroll.borderType = .bezelBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
-        input.placeholderString = "Talk to Vera…"
+        input.placeholderAttributedString = NSAttributedString(
+            string: "Talk to Vera…",
+            attributes: [
+                .foregroundColor: NSColor(srgbRed: 0.35, green: 0.32, blue: 0.28, alpha: 1),
+                .font: Self.sans(13, weight: .regular),
+            ])
+        input.font = Self.sans(13, weight: .regular)
+        input.textColor = Self.ink
+        input.backgroundColor = NSColor(srgbRed: 1, green: 0.99, blue: 0.96, alpha: 1)
+        input.drawsBackground = true
+        input.appearance = NSAppearance(named: .aqua)
         input.delegate = self
         input.target = self
         input.action = #selector(sendPressed)
-        let send = NSButton(title: "Send", target: self, action: #selector(sendPressed))
-        let mic = NSButton(title: "Mic", target: self, action: #selector(micPressed))
+        let send = styledButton("Send", #selector(sendPressed))
+        let mic = styledButton("Mic", #selector(micPressed))
         let composer = NSStackView(views: [input, send, mic])
         composer.spacing = 6
         input.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -240,9 +254,8 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         let backends = NSStackView()
         backends.spacing = 4
         for (title, id) in Backend.all {
-            let b = NSButton(title: title, target: self, action: #selector(backendPressed(_:)))
+            let b = styledButton(title, #selector(backendPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(id)
-            styleMenuButton(b, title: title)
             backends.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(backends)
@@ -257,9 +270,8 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         styleMenuButton(evenLightMenuButton, title: "Even Light: Off")
         menuStack.addArrangedSubview(evenLightMenuButton)
         for mode in GardenLighting.Mode.allCases {
-            let b = NSButton(title: mode.menuTitle, target: self, action: #selector(lightingPressed(_:)))
+            let b = styledButton(mode.menuTitle, #selector(lightingPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(mode.rawValue)
-            styleMenuButton(b, title: mode.menuTitle)
             menuStack.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(button("Set Up Model…", #selector(modelPressed)))
@@ -285,65 +297,81 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         ])
     }
 
-    private func chip(_ title: String, _ sel: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: sel)
-        b.bezelStyle = .rounded
+    private func styledButton(_ title: String, _ sel: Selector) -> NSButton {
+        let b = VeraCityControlButton(title: title, target: self, action: sel)
+        styleControl(b, title: title)
         return b
     }
 
     private func button(_ title: String, _ sel: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: sel)
-        styleMenuButton(b, title: title)
-        return b
+        styledButton(title, sel)
     }
 
     private func label(_ text: String) -> NSTextField {
         let f = NSTextField(labelWithString: text)
-        f.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        f.font = Self.serif(13, weight: .semibold)
         f.textColor = Self.ink
         f.drawsBackground = false
         return f
     }
 
     private func styleMenuButton(_ button: NSButton, title: String) {
-        button.bezelStyle = .rounded
-        button.appearance = NSAppearance(named: .aqua)
-        button.attributedTitle = NSAttributedString(string: title, attributes: [
-            .foregroundColor: Self.ink,
-            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-        ])
-        button.wantsLayer = true
-        button.layer?.backgroundColor = Self.beigeButton.cgColor
-        button.layer?.cornerRadius = 5
-        button.layer?.borderWidth = 1
-        button.layer?.borderColor = Self.warmBorder.cgColor
+        styleControl(button, title: title)
     }
 
-    private func styleBarButton(_ button: NSButton, title: String) {
-        button.bezelStyle = .rounded
+    private func styleControl(_ button: NSButton, title: String, active: Bool = false) {
         button.appearance = NSAppearance(named: .aqua)
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.contentTintColor = Self.ink
         button.attributedTitle = NSAttributedString(string: title, attributes: [
             .foregroundColor: Self.ink,
-            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .font: Self.sans(12, weight: .medium),
         ])
+        button.wantsLayer = true
+        button.layer?.backgroundColor = (active ? Self.sage : Self.parchment).cgColor
+        button.layer?.cornerRadius = 6
+        button.layer?.borderWidth = 1
+        button.layer?.borderColor = Self.warmBorder.cgColor
+        if let custom = button as? VeraCityControlButton {
+            custom.activeFill = active
+            custom.refreshChrome()
+        }
     }
 
     private func refreshEvenLightButtons() {
         let on = garden.lighting.evenLight
         evenLightBarButton.state = on ? .on : .off
         evenLightMenuButton.state = on ? .on : .off
-        styleBarButton(evenLightBarButton, title: on ? "Even Light: On" : "Even Light")
-        styleMenuButton(evenLightMenuButton, title: on ? "Even Light: On" : "Even Light: Off")
+        styleControl(evenLightBarButton, title: on ? "Even Light: On" : "Even Light", active: on)
+        styleControl(evenLightMenuButton, title: on ? "Even Light: On" : "Even Light: Off", active: on)
         evenLightBarButton.target = self
         evenLightBarButton.action = #selector(evenLightPressed)
         evenLightMenuButton.target = self
         evenLightMenuButton.action = #selector(evenLightPressed)
     }
 
-    private static let beige = NSColor(srgbRed: 0.95, green: 0.91, blue: 0.84, alpha: 1)
-    private static let beigeButton = NSColor(srgbRed: 0.98, green: 0.95, blue: 0.90, alpha: 1)
-    private static let ink = NSColor(srgbRed: 0.10, green: 0.10, blue: 0.10, alpha: 1)
-    private static let warmBorder = NSColor(srgbRed: 0.72, green: 0.66, blue: 0.56, alpha: 1)
+    static func serif(_ size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        NSFont(name: "Georgia", size: size)
+            ?? NSFont(name: "New York", size: size)
+            ?? NSFont.systemFont(ofSize: size, weight: weight)
+    }
+
+    static func sans(_ size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let name: String
+        switch weight {
+        case .medium, .semibold, .bold: name = "AvenirNext-Medium"
+        default: name = "AvenirNext-Regular"
+        }
+        return NSFont(name: name, size: size) ?? NSFont.systemFont(ofSize: size, weight: weight)
+    }
+
+    static let beige = NSColor(srgbRed: 0.95, green: 0.91, blue: 0.84, alpha: 1)
+    static let parchment = NSColor(srgbRed: 0.898, green: 0.843, blue: 0.745, alpha: 1) // #E5D7BE
+    static let parchmentHover = NSColor(srgbRed: 0.847, green: 0.776, blue: 0.659, alpha: 1) // #D8C6A8
+    static let sage = NSColor(srgbRed: 0.812, green: 0.878, blue: 0.800, alpha: 1) // #CFE0CC
+    static let ink = NSColor(srgbRed: 0.102, green: 0.102, blue: 0.102, alpha: 1) // #1A1A1A
+    static let warmBorder = NSColor(srgbRed: 0.725, green: 0.663, blue: 0.557, alpha: 1) // #B9A98E
 
     // MARK: - Status
 
@@ -443,5 +471,90 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     func windowDidDeminiaturize(_ notification: Notification) {
         scnView.isPlaying = true
         onShown?()
+    }
+}
+
+/// Borderless parchment button. System bezels paint Dark Mode white titles
+/// on the beige pane, so this control draws its own fill and charcoal label.
+private final class VeraCityControlButton: NSButton {
+    var activeFill = false
+    private var hovering = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    convenience init(title: String, target: AnyObject?, action: Selector?) {
+        self.init(frame: .zero)
+        self.title = title
+        self.target = target
+        self.action = action
+        refreshChrome()
+    }
+
+    private func setup() {
+        isBordered = false
+        bezelStyle = .regularSquare
+        appearance = NSAppearance(named: .aqua)
+        wantsLayer = true
+        setButtonType(.momentaryPushIn)
+        contentTintColor = VeraCityWindowController.ink
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        refreshChrome()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        refreshChrome()
+    }
+
+    override var state: NSControl.StateValue {
+        didSet { refreshChrome() }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        var size = super.intrinsicContentSize
+        size.width += 18
+        size.height = max(size.height, 26)
+        return size
+    }
+
+    func refreshChrome() {
+        let fill: NSColor
+        if activeFill || state == .on {
+            fill = VeraCityWindowController.sage
+        } else if hovering || isHighlighted {
+            fill = VeraCityWindowController.parchmentHover
+        } else {
+            fill = VeraCityWindowController.parchment
+        }
+        layer?.backgroundColor = fill.cgColor
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1
+        layer?.borderColor = VeraCityWindowController.warmBorder.cgColor
+        contentTintColor = VeraCityWindowController.ink
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .foregroundColor: VeraCityWindowController.ink,
+            .font: VeraCityWindowController.sans(12, weight: .medium),
+        ])
     }
 }

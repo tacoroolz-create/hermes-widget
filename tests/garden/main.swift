@@ -157,6 +157,15 @@ expect(GardenLighting.sample(hour: 22, minute: 0, mode: .night, evenLight: true)
 expect(GardenLighting.sample(hour: 22, minute: 0, mode: .night, evenLight: false).period == .night,
        "even light off restores the preset")
 
+expect(GardenLocomotion.translatesRoot(clip: "walk"), "only walk translates the root")
+expect(!GardenLocomotion.translatesRoot(clip: "idle"), "idle stays planted")
+expect(!GardenLocomotion.translatesRoot(clip: "sit_chair_tea"), "sit stays planted")
+expect(!GardenLocomotion.translatesRoot(clip: "turn_radio"), "radio stays planted")
+expect(!GardenLocomotion.translatesRoot(clip: "sit_lounge_read"), "read stays planted")
+expect(!GardenLocomotion.translatesRoot(clip: "stretch"), "stretch stays planted")
+expect(GardenLocomotion.shouldCancelWalk(playing: "idle"), "idle cancels a leftover walk")
+expect(!GardenLocomotion.shouldCancelWalk(playing: "walk"), "walk keeps translating")
+
 expect(GardenAssetPaths.sceneFiles.count == 9, "nine scene usdz names")
 expect(GardenAssetPaths.animationFiles.count == 6, "six animation clips")
 let roots = GardenAssetPaths.candidateRoots(bundleResource: URL(fileURLWithPath: "/Bundle/Resources"), cwd: cwd)
