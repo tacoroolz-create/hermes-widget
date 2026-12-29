@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-29
+- Added Vera City tea-garden source `.glb` assets under `assets/vera-city/` (stage plus eight props) with a short README covering sizes, origin convention, `TeaLiquid`, and the hinged-book node hierarchy.
+
 ## 2026-11-14
 - **Phase 4 image generation.** Native OpenRouter image generation with a live editable model catalog, `/imagine` and explicit voice commands, a native result viewer, and an atomic monthly-cost ledger. The existing post-reply sidecar now shares memory extraction with conservative generate/offer/null image proposals; native confidence, daily, cooldown, stale-turn, and budget gates make the final decision. Default model is the currently listed Gemini 2.5 Flash Image. Token pricing is not misused as per-request cost: an explicit $0.50 reservation precedes each request and reconciles to actual usage, under a default $5 monthly cap. Offline service/ledger/policy tests and live fake-sidecar tests pass. Native generation also reuses an existing `OPENROUTER_API_KEY` from `~/.hermes/.env` by importing it into the Keychain when the native provider slot is empty. A real user-approved image completed successfully, with actual cost reconciled in the ledger and the failed key attempt counting zero.
 - **Persistent voice-permission signing.** Fixed the build's stale `Widget/Hermes.entitlements` reference to use the renamed `Widget/VeraAgent.entitlements`. Signing now includes microphone input and library-validation entitlements, succeeds with the stable local identity and hardened runtime, and fails loudly if entitlements disappear instead of silently signing a permission-less app. macOS still requires the user's explicit grant, but it can now persist against the intended signed identity.
