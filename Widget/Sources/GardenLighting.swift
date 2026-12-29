@@ -59,9 +59,9 @@ enum GardenLighting {
 
     private static let keys: [Key] = [
         Key(hour: 0, period: .night, elev: 55, azim: 30,
-            sun: RGB(r: 0.55, g: 0.65, b: 0.95), sunI: 220,
-            amb: RGB(r: 0.22, g: 0.27, b: 0.45), ambI: 160,
-            sky: RGB(r: 0.07, g: 0.09, b: 0.20), lantern: true),
+            sun: RGB(r: 0.62, g: 0.70, b: 0.95), sunI: 380,
+            amb: RGB(r: 0.40, g: 0.43, b: 0.55), ambI: 340,
+            sky: RGB(r: 0.12, g: 0.14, b: 0.26), lantern: true),
         Key(hour: 6, period: .morning, elev: 15, azim: -70,
             sun: RGB(r: 1.0, g: 0.82, b: 0.62), sunI: 750,
             amb: RGB(r: 0.75, g: 0.72, b: 0.72), ambI: 350,
@@ -75,13 +75,13 @@ enum GardenLighting {
             amb: RGB(r: 0.62, g: 0.45, b: 0.45), ambI: 280,
             sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: false),
         Key(hour: 20, period: .night, elev: 55, azim: 30,
-            sun: RGB(r: 0.55, g: 0.65, b: 0.95), sunI: 220,
-            amb: RGB(r: 0.22, g: 0.27, b: 0.45), ambI: 160,
-            sky: RGB(r: 0.07, g: 0.09, b: 0.20), lantern: true),
+            sun: RGB(r: 0.62, g: 0.70, b: 0.95), sunI: 380,
+            amb: RGB(r: 0.40, g: 0.43, b: 0.55), ambI: 340,
+            sky: RGB(r: 0.12, g: 0.14, b: 0.26), lantern: true),
         Key(hour: 24, period: .night, elev: 55, azim: 30,
-            sun: RGB(r: 0.55, g: 0.65, b: 0.95), sunI: 220,
-            amb: RGB(r: 0.22, g: 0.27, b: 0.45), ambI: 160,
-            sky: RGB(r: 0.07, g: 0.09, b: 0.20), lantern: true),
+            sun: RGB(r: 0.62, g: 0.70, b: 0.95), sunI: 380,
+            amb: RGB(r: 0.40, g: 0.43, b: 0.55), ambI: 340,
+            sky: RGB(r: 0.12, g: 0.14, b: 0.26), lantern: true),
     ]
 
     static func period(hour: Int) -> Mode {
@@ -98,19 +98,56 @@ enum GardenLighting {
         Double(((hour % 24) + 24) % 24) + Double(max(0, min(59, minute))) / 60.0
     }
 
-    static func sample(hour: Int, minute: Int, mode: Mode = .auto) -> Sample {
+    /// Bright, soft studio daylight. Used when Even Light is on, regardless of
+    /// the clock or the selected time-of-day preset.
+    static let evenStudio = Sample(
+        hour: 13,
+        period: .day,
+        sunElevation: 68,
+        sunAzimuth: -18,
+        sunColor: RGB(r: 1.0, g: 0.99, b: 0.96),
+        sunIntensity: 980,
+        ambientColor: RGB(r: 0.93, g: 0.94, b: 0.96),
+        ambientIntensity: 820,
+        sky: RGB(r: 0.74, g: 0.85, b: 0.95),
+        lantern: false,
+        radioGlowAllowed: false)
+
+    static func sample(hour: Int, minute: Int, mode: Mode = .auto, evenLight: Bool = false) -> Sample {
+        if evenLight { return evenStudio }
+        let raw: Sample
         switch mode {
         case .auto:
-            return interpolate(hour: hourValue(hour: hour, minute: minute))
+            raw = interpolate(hour: hourValue(hour: hour, minute: minute))
         case .morning:
-            return interpolate(hour: 8)
+            raw = interpolate(hour: 8)
         case .day:
-            return interpolate(hour: 13)
+            raw = interpolate(hour: 13)
         case .sunset:
-            return interpolate(hour: 18)
+            raw = interpolate(hour: 18)
         case .night:
-            return interpolate(hour: 22)
+            raw = interpolate(hour: 22)
         }
+        return readable(raw)
+    }
+
+    /// Night and predawn stay atmospheric, but Vera has to remain readable
+    /// when Even Light is off. Raise the fill floor without flattening noon.
+    static func readable(_ sample: Sample) -> Sample {
+        let dark = sample.period == .night || sample.hour < 6.25 || sample.hour >= 20
+        guard dark else { return sample }
+        var lit = sample
+        lit.sunIntensity = max(sample.sunIntensity, 460)
+        lit.ambientIntensity = max(sample.ambientIntensity, 400)
+        lit.ambientColor = RGB(
+            r: max(sample.ambientColor.r, 0.42),
+            g: max(sample.ambientColor.g, 0.44),
+            b: max(sample.ambientColor.b, 0.52))
+        lit.sky = RGB(
+            r: max(sample.sky.r, 0.16),
+            g: max(sample.sky.g, 0.18),
+            b: max(sample.sky.b, 0.28))
+        return lit
     }
 
     static func interpolate(hour raw: Double) -> Sample {

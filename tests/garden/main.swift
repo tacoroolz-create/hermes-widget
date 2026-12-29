@@ -135,8 +135,12 @@ for hour in 0..<24 {
 }
 let noon = GardenLighting.sample(hour: 12, minute: 0)
 let midnight = GardenLighting.sample(hour: 0, minute: 0)
+let predawn = GardenLighting.sample(hour: 5, minute: 0)
 expect(noon.sunIntensity > midnight.sunIntensity, "noon brighter than midnight")
 expect(midnight.lantern && !noon.lantern, "lantern at night only")
+expect(midnight.ambientIntensity >= 400, "night fill floor")
+expect(predawn.ambientIntensity >= 400, "5 AM fill floor")
+expect(predawn.sunIntensity >= 460, "5 AM key light floor")
 expect(GardenLighting.sample(hour: 8, minute: 0, mode: .morning).period == .morning, "override morning")
 expect(GardenLighting.sample(hour: 8, minute: 0, mode: .night).lantern, "override night lantern")
 let dusk = GardenLighting.sample(hour: 19, minute: 30)
@@ -144,6 +148,14 @@ expect(dusk.radioGlowAllowed, "radio glow allowed at dusk")
 let blended = GardenLighting.sample(hour: 9, minute: 30)
 expect(blended.sunIntensity > GardenLighting.sample(hour: 6, minute: 0).sunIntensity, "morning warms toward noon")
 expect(GardenLighting.Mode.auto.menuTitle.contains("Real-Time"), "auto menu title")
+let evenNight = GardenLighting.sample(hour: 5, minute: 0, evenLight: true)
+expect(evenNight.ambientIntensity > predawn.ambientIntensity, "even light brighter than 5 AM")
+expect(evenNight.sunIntensity >= 900, "even light studio key")
+expect(!evenNight.lantern, "even light is daylight")
+expect(GardenLighting.sample(hour: 22, minute: 0, mode: .night, evenLight: true).period == .day,
+       "even light overrides the night preset")
+expect(GardenLighting.sample(hour: 22, minute: 0, mode: .night, evenLight: false).period == .night,
+       "even light off restores the preset")
 
 expect(GardenAssetPaths.sceneFiles.count == 9, "nine scene usdz names")
 expect(GardenAssetPaths.animationFiles.count == 6, "six animation clips")

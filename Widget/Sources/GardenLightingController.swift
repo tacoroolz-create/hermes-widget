@@ -4,7 +4,11 @@ import SceneKit
 /// Drives the garden sun, fill, sky, lantern and radio dial from the Mac clock
 /// or from a hamburger-menu override.
 final class GardenLightingController {
+    static let modeKey = "veraCity.lighting.mode"
+    static let evenLightKey = "veraCity.lighting.evenLight"
+
     private(set) var mode: GardenLighting.Mode = .auto
+    private(set) var evenLight = false
     private let sunNode = SCNNode()
     private let ambientNode = SCNNode()
     private let lanternNode = SCNNode()
@@ -52,13 +56,33 @@ final class GardenLightingController {
         radioGlowNode.name = "RadioDialGlow"
         scene.rootNode.addChildNode(radioGlowNode)
 
+        restorePreferences()
         apply(animated: false)
         startClock()
     }
 
     func setMode(_ mode: GardenLighting.Mode) {
         self.mode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.modeKey)
         apply(animated: true)
+    }
+
+    func setEvenLight(_ on: Bool) {
+        evenLight = on
+        UserDefaults.standard.set(on, forKey: Self.evenLightKey)
+        apply(animated: true)
+    }
+
+    func toggleEvenLight() {
+        setEvenLight(!evenLight)
+    }
+
+    private func restorePreferences() {
+        if let raw = UserDefaults.standard.string(forKey: Self.modeKey),
+           let saved = GardenLighting.Mode(rawValue: raw) {
+            mode = saved
+        }
+        evenLight = UserDefaults.standard.bool(forKey: Self.evenLightKey)
     }
 
     func setMusicPlaying(_ playing: Bool) {
@@ -92,7 +116,7 @@ final class GardenLightingController {
         let cal = Calendar.current
         let hour = cal.component(.hour, from: now)
         let minute = cal.component(.minute, from: now)
-        let sample = GardenLighting.sample(hour: hour, minute: minute, mode: mode)
+        let sample = GardenLighting.sample(hour: hour, minute: minute, mode: mode, evenLight: evenLight)
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.8 : 0
         sunNode.light?.color = color(sample.sunColor)
@@ -114,8 +138,14 @@ final class GardenLightingController {
         let resolved = sample ?? GardenLighting.sample(
             hour: cal.component(.hour, from: now),
             minute: cal.component(.minute, from: now),
-            mode: mode)
-        let on = musicPlaying && (resolved.radioGlowAllowed || resolved.period == .sunset || resolved.period == .night || mode == .night || mode == .sunset)
+            mode: mode,
+            evenLight: evenLight)
+        let on = musicPlaying && (evenLight
+            || resolved.radioGlowAllowed
+            || resolved.period == .sunset
+            || resolved.period == .night
+            || mode == .night
+            || mode == .sunset)
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.35 : 0
         radioGlowNode.light?.intensity = on ? 420 : 0

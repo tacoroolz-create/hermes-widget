@@ -655,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func messageArrived() {
         // Background mode: no bubble. The reply is in the chat log for later.
         guard !voice.backgroundMode else { return }
-        guard let chat, veraCity?.isShown != true, let sprite, sprite.isVisible else { return }
+        guard chat != nil, veraCity?.isShown != true, let sprite, sprite.isVisible else { return }
         bubble.show(at: sprite.headAnchor)
     }
 
@@ -1005,7 +1005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let name = DirectProvider.savedPreset
         guard !name.isEmpty else { return }
         askPresetName("Duplicate \"\(name)\" as", placeholder: "New preset name") { other in
-            DirectProvider.duplicatePreset(name, as: other)
+            _ = DirectProvider.duplicatePreset(name, as: other)
         }
     }
 
@@ -1013,7 +1013,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let name = DirectProvider.savedPreset
         guard !name.isEmpty else { return }
         askPresetName("Rename \"\(name)\" to", placeholder: "New name") { other in
-            DirectProvider.renamePreset(name, to: other)
+            _ = DirectProvider.renamePreset(name, to: other)
         }
     }
 
@@ -2433,6 +2433,10 @@ extension AppDelegate: VeraCityHost {
     func veraCityOpenStations() { menuStations() }
     func veraCitySetLighting(_ mode: GardenLighting.Mode) {
         veraCity?.setLighting(mode)
+    }
+
+    func veraCitySetEvenLight(_ on: Bool) {
+        veraCity?.setEvenLight(on)
     }
 
     func veraCityNowPlaying() -> (title: String, active: Bool) {

@@ -15,6 +15,7 @@ protocol VeraCityHost: AnyObject {
     func veraCityOpenModelSetup()
     func veraCityOpenSettings()
     func veraCityOpenStations()
+    func veraCitySetEvenLight(_ on: Bool)
     func veraCitySetLighting(_ mode: GardenLighting.Mode)
     func veraCityNowPlaying() -> (title: String, active: Bool)
     func veraCityFocusText() -> String?
@@ -34,6 +35,9 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let focusLabel = NSTextField(labelWithString: "")
     private let voiceDot = NSView()
     private let menuStack = NSStackView()
+    private let menuPanel = NSView()
+    private let evenLightBarButton = NSButton(title: "Even Light", target: nil, action: nil)
+    private let evenLightMenuButton = NSButton(title: "Even Light: Off", target: nil, action: nil)
     private var menuOpen = false
     private var statusTimer: Timer?
     var onHidden: (() -> Void)?
@@ -53,6 +57,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         window.contentView = build()
         startStatusTimer()
         garden.onSnapshot = { _ in }
+        refreshEvenLightButtons()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -94,6 +99,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         garden.lighting.setMode(mode)
     }
 
+    func setEvenLight(_ on: Bool) {
+        garden.lighting.setEvenLight(on)
+        refreshEvenLightButtons()
+    }
+
     // MARK: - Layout
 
     private func build() -> NSView {
@@ -129,6 +139,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         let title = NSTextField(labelWithString: "Vera City")
         title.font = NSFont.systemFont(ofSize: 18, weight: .semibold)
+        title.textColor = Self.ink
         voiceDot.wantsLayer = true
         voiceDot.layer?.cornerRadius = 5
         voiceDot.layer?.backgroundColor = NSColor.systemGray.cgColor
@@ -137,11 +148,15 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             voiceDot.widthAnchor.constraint(equalToConstant: 10),
             voiceDot.heightAnchor.constraint(equalToConstant: 10),
         ])
+        styleBarButton(evenLightBarButton, title: "Even Light")
+        evenLightBarButton.target = self
+        evenLightBarButton.action = #selector(evenLightPressed)
+        evenLightBarButton.setButtonType(.toggle)
         let burger = NSButton(title: "☰", target: self, action: #selector(toggleMenu))
         burger.bezelStyle = .rounded
         burger.setButtonType(.momentaryPushIn)
 
-        let header = NSStackView(views: [title, NSView(), voiceDot, burger])
+        let header = NSStackView(views: [title, NSView(), evenLightBarButton, voiceDot, burger])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 8
@@ -149,12 +164,14 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.orientation = .vertical
         menuStack.alignment = .leading
         menuStack.spacing = 6
-        menuStack.isHidden = true
         fillMenu()
+        styleMenuPanel()
 
         nowPlaying.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        nowPlaying.textColor = Self.ink
         nowPlaying.lineBreakMode = .byTruncatingTail
         focusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .medium)
+        focusLabel.textColor = Self.ink
         let pause = NSButton(title: "Pause", target: self, action: #selector(pausePressed))
         let stop = NSButton(title: "Stop", target: self, action: #selector(stopPressed))
         let skip = NSButton(title: "Skip", target: self, action: #selector(skipPressed))
@@ -177,7 +194,9 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         transcript.isEditable = false
         transcript.isRichText = false
         transcript.font = NSFont.systemFont(ofSize: 12)
-        transcript.backgroundColor = NSColor(calibratedWhite: 1, alpha: 0.7)
+        transcript.textColor = Self.ink
+        transcript.backgroundColor = NSColor(srgbRed: 1, green: 0.99, blue: 0.96, alpha: 1)
+        transcript.insertionPointColor = Self.ink
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.documentView = transcript
@@ -194,7 +213,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         composer.spacing = 6
         input.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let root = NSStackView(views: [header, menuStack, status, scroll, composer])
+        let root = NSStackView(views: [header, menuPanel, status, scroll, composer])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 10
@@ -211,6 +230,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             scroll.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             composer.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             header.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
+            menuPanel.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
         ])
         return pane
     }
@@ -222,6 +242,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         for (title, id) in Backend.all {
             let b = NSButton(title: title, target: self, action: #selector(backendPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(id)
+            styleMenuButton(b, title: title)
             backends.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(backends)
@@ -230,13 +251,38 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.addArrangedSubview(button("Memory…", #selector(memoryPressed)))
         menuStack.addArrangedSubview(button("Focus 20m", #selector(chipFocus)))
         menuStack.addArrangedSubview(label("Lighting"))
+        evenLightMenuButton.target = self
+        evenLightMenuButton.action = #selector(evenLightPressed)
+        evenLightMenuButton.setButtonType(.toggle)
+        styleMenuButton(evenLightMenuButton, title: "Even Light: Off")
+        menuStack.addArrangedSubview(evenLightMenuButton)
         for mode in GardenLighting.Mode.allCases {
             let b = NSButton(title: mode.menuTitle, target: self, action: #selector(lightingPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(mode.rawValue)
+            styleMenuButton(b, title: mode.menuTitle)
             menuStack.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(button("Set Up Model…", #selector(modelPressed)))
         menuStack.addArrangedSubview(button("Settings…", #selector(settingsPressed)))
+        refreshEvenLightButtons()
+    }
+
+    private func styleMenuPanel() {
+        menuPanel.wantsLayer = true
+        menuPanel.appearance = NSAppearance(named: .aqua)
+        menuPanel.layer?.backgroundColor = Self.beige.cgColor
+        menuPanel.layer?.cornerRadius = 8
+        menuPanel.layer?.borderWidth = 1
+        menuPanel.layer?.borderColor = Self.warmBorder.cgColor
+        menuPanel.isHidden = true
+        menuStack.translatesAutoresizingMaskIntoConstraints = false
+        menuPanel.addSubview(menuStack)
+        NSLayoutConstraint.activate([
+            menuStack.leadingAnchor.constraint(equalTo: menuPanel.leadingAnchor, constant: 10),
+            menuStack.trailingAnchor.constraint(equalTo: menuPanel.trailingAnchor, constant: -10),
+            menuStack.topAnchor.constraint(equalTo: menuPanel.topAnchor, constant: 10),
+            menuStack.bottomAnchor.constraint(equalTo: menuPanel.bottomAnchor, constant: -10),
+        ])
     }
 
     private func chip(_ title: String, _ sel: Selector) -> NSButton {
@@ -246,15 +292,58 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func button(_ title: String, _ sel: Selector) -> NSButton {
-        NSButton(title: title, target: self, action: sel)
+        let b = NSButton(title: title, target: self, action: sel)
+        styleMenuButton(b, title: title)
+        return b
     }
 
     private func label(_ text: String) -> NSTextField {
         let f = NSTextField(labelWithString: text)
         f.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        f.textColor = .secondaryLabelColor
+        f.textColor = Self.ink
+        f.drawsBackground = false
         return f
     }
+
+    private func styleMenuButton(_ button: NSButton, title: String) {
+        button.bezelStyle = .rounded
+        button.appearance = NSAppearance(named: .aqua)
+        button.attributedTitle = NSAttributedString(string: title, attributes: [
+            .foregroundColor: Self.ink,
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+        ])
+        button.wantsLayer = true
+        button.layer?.backgroundColor = Self.beigeButton.cgColor
+        button.layer?.cornerRadius = 5
+        button.layer?.borderWidth = 1
+        button.layer?.borderColor = Self.warmBorder.cgColor
+    }
+
+    private func styleBarButton(_ button: NSButton, title: String) {
+        button.bezelStyle = .rounded
+        button.appearance = NSAppearance(named: .aqua)
+        button.attributedTitle = NSAttributedString(string: title, attributes: [
+            .foregroundColor: Self.ink,
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+        ])
+    }
+
+    private func refreshEvenLightButtons() {
+        let on = garden.lighting.evenLight
+        evenLightBarButton.state = on ? .on : .off
+        evenLightMenuButton.state = on ? .on : .off
+        styleBarButton(evenLightBarButton, title: on ? "Even Light: On" : "Even Light")
+        styleMenuButton(evenLightMenuButton, title: on ? "Even Light: On" : "Even Light: Off")
+        evenLightBarButton.target = self
+        evenLightBarButton.action = #selector(evenLightPressed)
+        evenLightMenuButton.target = self
+        evenLightMenuButton.action = #selector(evenLightPressed)
+    }
+
+    private static let beige = NSColor(srgbRed: 0.95, green: 0.91, blue: 0.84, alpha: 1)
+    private static let beigeButton = NSColor(srgbRed: 0.98, green: 0.95, blue: 0.90, alpha: 1)
+    private static let ink = NSColor(srgbRed: 0.10, green: 0.10, blue: 0.10, alpha: 1)
+    private static let warmBorder = NSColor(srgbRed: 0.72, green: 0.66, blue: 0.56, alpha: 1)
 
     // MARK: - Status
 
@@ -291,7 +380,12 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func toggleMenu() {
         menuOpen.toggle()
-        menuStack.isHidden = !menuOpen
+        menuPanel.isHidden = !menuOpen
+    }
+
+    @objc private func evenLightPressed() {
+        setEvenLight(!garden.lighting.evenLight)
+        host?.veraCitySetEvenLight(garden.lighting.evenLight)
     }
 
     @objc private func sendPressed() {
