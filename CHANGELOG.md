@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-29
+- Vera's garden walk speed is 0.895 m/s, matching the retargeted Walk_Formal_Loop stride so her feet stay planted.
 - Vera City's right pane forces light appearance and draws every button as parchment with charcoal Avenir Next titles, so Dark Mode can no longer paint white labels on beige. The title and section headers use Georgia. Vera's garden root translates only while the walk clip is playing; idle and the other standing clips cancel leftover walks and pin her feet to the lawn.
 - Even Light is a persisted on/off override in the Vera City top bar and hamburger menu. On, the garden uses bright studio daylight; off, lighting returns to the clock or the selected preset. Night and predawn real-time lighting keep a higher fill floor so Vera stays readable. The hamburger panel is beige with black labels in both Light and Dark Mode.
 - Vera City replaces the PS1 chat window with a SceneKit tea garden, a native transcript, real-time lighting, and a desktop-pet hop when the window hides. The existing voice, radio, Spotify, memory, schedule, and focus backends stay in place. USDZ meshes stay off git and are bundled from `assets/vera-city/usdz/` when that folder is on the Mac.

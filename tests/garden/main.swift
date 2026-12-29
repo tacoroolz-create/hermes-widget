@@ -157,6 +157,7 @@ expect(GardenLighting.sample(hour: 22, minute: 0, mode: .night, evenLight: true)
 expect(GardenLighting.sample(hour: 22, minute: 0, mode: .night, evenLight: false).period == .night,
        "even light off restores the preset")
 
+expect(abs(GardenLocomotion.walkSpeedMetersPerSecond - 0.895) < 0.0001, "walk speed matches mocap stride")
 expect(GardenLocomotion.translatesRoot(clip: "walk"), "only walk translates the root")
 expect(!GardenLocomotion.translatesRoot(clip: "idle"), "idle stays planted")
 expect(!GardenLocomotion.translatesRoot(clip: "sit_chair_tea"), "sit stays planted")

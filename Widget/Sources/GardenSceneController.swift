@@ -245,7 +245,7 @@ final class GardenSceneController {
         let target = walkPath[walkIndex]
         let here = GardenVec3(x: Double(veraRoot.position.x), y: 0, z: Double(veraRoot.position.z))
         let dist = here.distance(to: target)
-        let speed = 1.15
+        let speed = GardenLocomotion.walkSpeedMetersPerSecond
         let step = speed / 30.0
         if dist <= step {
             veraRoot.position = SCNVector3(target.x, 0, target.z)
