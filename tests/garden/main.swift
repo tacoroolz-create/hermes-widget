@@ -255,10 +255,40 @@ expect(GardenDayLife.opacity(sample: midnight, evenLight: false) == 0, "midnight
 expect(abs(GardenLocomotion.walkSpeedMetersPerSecond - 1.039) < 0.0001, "walk speed is 75% of CMU stride")
 expect(abs(GardenLocomotion.playbackTempo - 0.75) < 0.0001, "calm playback tempo")
 expect(abs(GardenLocomotion.sunriseTempo - 0.65) < 0.0001, "sunrise playback tempo")
-expect(GardenLocomotion.fidgetDwellMin == 25 && GardenLocomotion.fidgetDwellMax == 45, "calm fidget dwell")
-expect(GardenLocomotion.strollDwellMin == 30 && GardenLocomotion.strollDwellMax == 55, "calm stroll dwell")
-expect(GardenLocomotion.fidgetDelay(pick: 0) >= 25 && GardenLocomotion.fidgetDelay(pick: 0) <= 45, "fidget delay in range")
-expect(GardenLocomotion.strollDelay(pick: 3) >= 30 && GardenLocomotion.strollDelay(pick: 3) <= 55, "stroll delay in range")
+expect(GardenRoutine.centerStayMin >= 120 && GardenRoutine.duration(for: .standCenter, cycle: 0) >= 120,
+       "initial center stay is at least two minutes")
+expect(GardenRoutine.idleClip(cycle: 0) == "sunrise", "first cycle opens with the sunrise salutation")
+expect(GardenRoutine.next(after: .idleMove) == .standAfterIdle, "salutation is followed by a stand")
+expect(GardenRoutine.duration(for: .standAfterIdle, cycle: 0) >= 55
+        && GardenRoutine.duration(for: .standAfterIdle, cycle: 0) <= 75,
+       "post-salutation stand is about one minute")
+expect(GardenRoutine.duration(for: .sitTea, cycle: 0) >= 180, "tea chair stay is at least three minutes")
+expect(GardenRoutine.next(after: .sitTea) == .standAfterTea, "standing pause between chairs")
+expect(GardenRoutine.duration(for: .standAfterTea, cycle: 1) >= 90, "stand between chairs is at least 90s")
+expect(GardenRoutine.duration(for: .sitLounge, cycle: 0) >= 180, "chaise lounge stay is at least three minutes")
+expect(GardenRoutine.sequence == [
+    .standCenter, .idleMove, .standAfterIdle, .walkTea, .sitTea,
+    .standAfterTea, .walkLounge, .sitLounge, .walkCenter,
+], "calm chair routine order")
+expect(GardenRoutine.turnDuration >= 0.45 && GardenRoutine.turnDuration <= 0.75, "calm turn duration")
+expect(GardenRoutine.crossfadeDuration >= 0.35 && GardenRoutine.crossfadeDuration <= 0.50, "calm crossfade")
+var clock = GardenRoutineClock()
+let first = clock.start(.standCenter)
+expect(clock.pending, "routine starts with one pending step")
+clock.cancel()
+expect(!clock.pending, "user action cancels the pending step")
+expect(!clock.finish(token: first), "cancelled timer cannot advance the routine")
+let resumed = clock.resume(at: .sitTea)
+expect(clock.pending && clock.step == .sitTea, "routine resumes with a single seated rest")
+expect(clock.finish(token: resumed), "only the live token advances")
+expect(clock.step == .standAfterTea, "tea sit advances to the standing pause")
+expect(GardenRoutine.resumeStep(after: .chat, waypoint: "wp_chair") == .sitTea,
+       "chat handback starts with a seated rest")
+var teaMachine = GardenStateMachine()
+_ = teaMachine.beginRoutineTeaSit()
+let chatWhileSeated = teaMachine.apply(GardenIntent(chatting: true))
+expect(!chatWhileSeated.contains(.walk(to: "wp_chair")), "chat does not restart a walk if already seated")
+expect(teaMachine.snapshot.teacupAttached, "chat keeps the teacup if she is already seated")
 expect(abs(GardenLocomotion.wallDuration(clipDuration: 5.0, speed: 0.75) - (5.0 / 0.75)) < 0.0001,
        "slowed clips wait duration/speed")
 expect(GardenLocomotion.translatesRoot(clip: "walk"), "only walk translates the root")

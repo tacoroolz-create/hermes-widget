@@ -81,7 +81,12 @@ struct GardenStateMachine: Equatable, Sendable {
         if desired == snapshot.activity && !intent.roamRequested {
             return cues
         }
-        cues.append(contentsOf: leave(snapshot.activity))
+        let stayingSeated =
+            (desired == .chat && snapshot.clip == "sit_chair_tea")
+            || (desired == .focus && snapshot.clip == "sit_lounge_read")
+        if !stayingSeated {
+            cues.append(contentsOf: leave(snapshot.activity))
+        }
         cues.append(contentsOf: enter(desired))
         return cues
     }
@@ -113,6 +118,33 @@ struct GardenStateMachine: Equatable, Sendable {
             snapshot.clip = "idle"
             return [.play(clip: "idle")]
         }
+    }
+
+    /// Autonomous tea-chair sit. Activity stays roam so a user command can interrupt.
+    mutating func beginRoutineTeaSit() -> [GardenCue] {
+        snapshot.activity = .roam
+        snapshot.waypoint = "wp_chair"
+        snapshot.clip = "sit_chair_tea"
+        snapshot.hold = .teacup
+        snapshot.teacupAttached = true
+        snapshot.teacupOnRest = false
+        return [.occupy(anchor: "chair_seat"), .play(clip: "sit_chair_tea"), .attachTeacup]
+    }
+
+    /// Autonomous chaise lounge. The book stays on the stool unless focus is active.
+    mutating func beginRoutineLoungeSit() -> [GardenCue] {
+        snapshot.activity = .roam
+        snapshot.waypoint = "wp_lounge"
+        snapshot.clip = "sit_lounge_read"
+        return [.occupy(anchor: "lounge_seat"), .play(clip: "sit_lounge_read")]
+    }
+
+    /// Stand up from a seat, put props back, and plant on the lawn.
+    mutating func standFromSeat() -> [GardenCue] {
+        var cues = leave(snapshot.activity)
+        snapshot.clip = "idle"
+        cues.append(.play(clip: "idle"))
+        return cues
     }
 
     mutating func noteClipFinished(_ clip: String) -> [GardenCue] {
@@ -175,12 +207,24 @@ struct GardenStateMachine: Equatable, Sendable {
         snapshot.activity = activity
         switch activity {
         case .chat:
+            if snapshot.waypoint == "wp_chair" && snapshot.clip == "sit_chair_tea" {
+                snapshot.hold = .teacup
+                snapshot.teacupAttached = true
+                snapshot.teacupOnRest = false
+                return []
+            }
             snapshot.clip = "walk"
             return [.walk(to: "wp_chair")]
         case .radio:
             snapshot.clip = "walk"
             return [.walk(to: "wp_radio")]
         case .focus:
+            if snapshot.waypoint == "wp_lounge" && snapshot.clip == "sit_lounge_read" {
+                snapshot.hold = .book
+                snapshot.bookOnRest = false
+                snapshot.bookOpen = true
+                return [.pickBook, .openBook]
+            }
             snapshot.clip = "walk"
             return [.walk(to: "wp_lounge")]
         case .stretch:

@@ -20,12 +20,14 @@ final class GardenSceneController {
     private var rightHand: SCNNode?
     private var walkTimer: Timer?
     private var standLockTimer: Timer?
-    private var roamTimer: Timer?
-    private var fidgetTimer: Timer?
+    private var routineWork: DispatchWorkItem?
+    private var turnWork: DispatchWorkItem?
     private var clipFinishWork: DispatchWorkItem?
-    private var fidgetPick = 0
+    private var routine = GardenRoutineClock()
     private var restoreClip = "idle"
     private var sunriseActive = false
+    private var userOverride = false
+    private var pendingWalkWaypoint: String?
     private var walkPath: [GardenVec3] = []
     private var walkIndex = 0
     private var walkGoal: String?
@@ -58,18 +60,23 @@ final class GardenSceneController {
     }
 
     func apply(intent: GardenIntent) {
+        let previous = machine.snapshot.activity
         let cues = machine.apply(intent)
+        let activity = machine.snapshot.activity
+        if activity != .roam {
+            userOverride = true
+            cancelAutonomousWork()
+        } else if previous != .roam {
+            userOverride = false
+        }
         run(cues)
         lighting.setMusicPlaying(intent.musicPlaying)
         onSnapshot?(machine.snapshot)
-        if machine.snapshot.activity == .roam {
-            scheduleRoam()
-            scheduleIdleFidget()
-        } else {
-            roamTimer?.invalidate()
-            roamTimer = nil
-            fidgetTimer?.invalidate()
-            fidgetTimer = nil
+        if activity == .roam && previous != .roam {
+            resumeRoutineAfterUserAction(previous: previous)
+        } else if activity == .roam && !userOverride && !routine.pending && walkTimer == nil
+                    && turnWork == nil && currentClip == "idle" && routineWork == nil {
+            startRoutine(GardenRoutine.resumeStep(after: .roam, waypoint: machine.snapshot.waypoint))
         }
     }
 
@@ -83,8 +90,7 @@ final class GardenSceneController {
         if walkTimer != nil {
             stopWalking(plant: true)
         }
-        fidgetTimer?.invalidate()
-        fidgetTimer = nil
+        cancelAutonomousWork()
         restoreClip = GardenEmotes.loops(machine.snapshot.clip) ? machine.snapshot.clip : "idle"
         if restoreClip == "walk" { restoreClip = "idle" }
         playOneShot(id)
@@ -97,7 +103,8 @@ final class GardenSceneController {
 
     func requestRoam() {
         apply(intent: GardenIntent(roamRequested: true))
-        strollSomewhere()
+        userOverride = false
+        resumeRoutineAfterUserAction(previous: machine.snapshot.activity)
     }
 
     // MARK: - Assembly
@@ -157,8 +164,7 @@ final class GardenSceneController {
         yaw = layout.veraRotationY
         veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
         play(clip: "idle")
-        scheduleRoam()
-        scheduleIdleFidget()
+        startRoutine(.standCenter)
     }
 
     private func loadVera() {
@@ -204,8 +210,8 @@ final class GardenSceneController {
             for player in players {
                 player.animation.repeatCount = GardenEmotes.loops(clip) ? .greatestFiniteMagnitude : 1
                 player.animation.isRemovedOnCompletion = false
-                player.animation.blendInDuration = 0.25
-                player.animation.blendOutDuration = 0.25
+                player.animation.blendInDuration = GardenRoutine.crossfadeDuration
+                player.animation.blendOutDuration = GardenRoutine.crossfadeDuration
                 player.animation.usesSceneTimeBase = false
                 player.speed = CGFloat(GardenEmotes.speed(of: clip))
                 player.play()
@@ -258,6 +264,7 @@ final class GardenSceneController {
     private func walk(to waypoint: String) {
         occupyAnchor = nil
         stopStandLock()
+        cancelTurn()
         let startID = GardenPath.nearestWaypoint(
             to: GardenVec3(x: Double(veraRoot.position.x),
                            y: 0,
@@ -269,12 +276,26 @@ final class GardenSceneController {
         if points.isEmpty, let goal = layout.waypoints[waypoint]?.position {
             points = [goal]
         }
+        let here = GardenVec3(x: Double(veraRoot.position.x), y: 0, z: Double(veraRoot.position.z))
+        if let first = points.first, here.distance(to: first) < 0.22, points.count > 1 {
+            points.removeFirst()
+        }
         walkPath = points
         walkIndex = 0
         walkGoal = waypoint
-        // Start the walk clip first so she never glides in an idle pose.
-        play(clip: "walk")
-        startWalkTimer()
+        pendingWalkWaypoint = waypoint
+        guard let first = points.first else {
+            finishWalk()
+            return
+        }
+        startStandLock()
+        turn(toward: first) { [weak self] in
+            guard let self else { return }
+            guard self.pendingWalkWaypoint == waypoint else { return }
+            self.stopStandLock()
+            self.play(clip: "walk")
+            self.startWalkTimer()
+        }
     }
 
     private func startWalkTimer() {
@@ -326,9 +347,8 @@ final class GardenSceneController {
         if machine.snapshot.activity == .radio || machine.snapshot.activity == .stretch {
             scheduleClipFinish(machine.snapshot.clip, after: machine.snapshot.activity == .stretch ? 2.4 : 2.0)
         }
-        if machine.snapshot.activity == .roam {
-            scheduleRoam()
-            scheduleIdleFidget()
+        if machine.snapshot.activity == .roam && !userOverride {
+            advanceRoutineAfterArrival()
         }
     }
 
@@ -338,8 +358,7 @@ final class GardenSceneController {
         stopWalking(plant: false)
         veraRoot.position = SCNVector3(anchor.position.x, 0, anchor.position.z)
         plantedPosition = veraRoot.position
-        yaw = anchor.rotationY
-        veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
+        turn(toYaw: anchor.rotationY, then: nil)
         lockStanding()
     }
 
@@ -349,7 +368,7 @@ final class GardenSceneController {
             stopWalking(plant: true)
         }
         SCNTransaction.begin()
-        SCNTransaction.animationDuration = 0.25
+        SCNTransaction.animationDuration = GardenRoutine.crossfadeDuration
         for (name, players) in clipPlayers {
             let on: CGFloat = name == clip ? 1 : 0
             for player in players {
@@ -403,9 +422,10 @@ final class GardenSceneController {
             self.restoreClip = "idle"
             self.sunriseActive = false
             self.play(clip: next)
-            if self.machine.snapshot.activity == .roam {
-                self.scheduleRoam()
-                self.scheduleIdleFidget()
+            if self.machine.snapshot.activity == .roam && !self.userOverride {
+                self.finishIdleMoveIfNeeded()
+            } else if self.machine.snapshot.activity == .roam {
+                self.resumeRoutineAfterUserAction(previous: .roam)
             }
         }
         clipFinishWork = work
@@ -418,12 +438,11 @@ final class GardenSceneController {
         walkTimer = nil
         walkPath = []
         walkIndex = 0
-        veraRoot.removeAllActions()
+        pendingWalkWaypoint = nil
         if plant { lockStanding() }
     }
 
     private func lockStanding() {
-        veraRoot.removeAllActions()
         var planted = plantedPosition
         planted.y = 0
         veraRoot.position = planted
@@ -459,8 +478,8 @@ final class GardenSceneController {
             self.run(cues)
             self.onSnapshot?(self.machine.snapshot)
             if self.machine.snapshot.activity == .roam {
-                self.scheduleRoam()
-                self.scheduleIdleFidget()
+                self.userOverride = false
+                self.resumeRoutineAfterUserAction(previous: clip == "stretch" ? .stretch : .radio)
             }
         }
         clipFinishWork = work
@@ -524,60 +543,166 @@ final class GardenSceneController {
         SCNTransaction.commit()
     }
 
-    // MARK: - Roam
+    // MARK: - Calm routine
 
-    private func scheduleRoam() {
-        guard machine.snapshot.activity == .roam, walkTimer == nil else { return }
-        // The intent timer asks every half second. Restarting the wait each
-        // time would keep her standing in one place forever.
-        if roamTimer != nil { return }
-        let delay = GardenLocomotion.strollDelay(pick: roamPick)
-        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-            self?.strollSomewhere()
+    private func cancelAutonomousWork() {
+        routine.cancel()
+        routineWork?.cancel()
+        routineWork = nil
+        cancelTurn()
+    }
+
+    private func cancelTurn() {
+        turnWork?.cancel()
+        turnWork = nil
+        veraRoot.removeAction(forKey: "calmTurn")
+    }
+
+    private func startRoutine(_ step: GardenRoutine.Step) {
+        guard machine.snapshot.activity == .roam, !userOverride else { return }
+        cancelAutonomousWork()
+        let token = routine.start(step)
+        performRoutineStep(step, token: token)
+    }
+
+    private func performRoutineStep(_ step: GardenRoutine.Step, token: Int) {
+        guard token == routine.generation, machine.snapshot.activity == .roam else { return }
+        switch step {
+        case .standCenter, .standAfterIdle, .standAfterTea:
+            if step == .standAfterTea,
+               machine.snapshot.clip == "sit_chair_tea" || machine.snapshot.teacupAttached {
+                run(machine.standFromSeat())
+                if let point = layout.waypoints["wp_chair"]?.position {
+                    veraRoot.position = SCNVector3(point.x, 0, point.z)
+                    plantedPosition = veraRoot.position
+                }
+            }
+            play(clip: "idle")
+            if step == .standAfterTea {
+                scheduleLookAroundHalfway(token: token, dwell: GardenRoutine.duration(for: step, cycle: routine.cycle))
+            }
+            scheduleRoutineAdvance(after: GardenRoutine.duration(for: step, cycle: routine.cycle), token: token)
+        case .idleMove:
+            restoreClip = "idle"
+            let clip = GardenRoutine.idleClip(cycle: routine.cycle)
+            if clip == "sunrise" {
+                playSunriseSalutation()
+            } else {
+                playOneShot("look_around")
+            }
+        case .walkTea, .walkLounge, .walkCenter:
+            if machine.snapshot.clip == "sit_chair_tea" || machine.snapshot.clip == "sit_lounge_read" {
+                standUpThenWalk(to: GardenRoutine.waypoint(for: step) ?? "wp_center", token: token)
+            } else if let waypoint = GardenRoutine.waypoint(for: step) {
+                machine.noteRoam(to: machine.snapshot.waypoint)
+                walk(to: waypoint)
+            }
+        case .sitTea:
+            run(machine.beginRoutineTeaSit())
+            scheduleRoutineAdvance(after: GardenRoutine.duration(for: step, cycle: routine.cycle), token: token)
+        case .sitLounge:
+            run(machine.beginRoutineLoungeSit())
+            scheduleRoutineAdvance(after: GardenRoutine.duration(for: step, cycle: routine.cycle), token: token)
         }
-        RunLoop.main.add(timer, forMode: .common)
-        roamTimer = timer
     }
 
-    private func strollSomewhere() {
-        roamTimer = nil
-        guard machine.snapshot.activity == .roam, walkTimer == nil else { return }
-        guard GardenEmotes.loops(currentClip) else { return }
-        fidgetTimer?.invalidate()
-        fidgetTimer = nil
-        roamPick += 1
-        let target = machine.roamTarget(excluding: machine.snapshot.waypoint, pick: roamPick)
-        machine.noteRoam(to: machine.snapshot.waypoint)
-        walk(to: target)
-    }
-
-    private func scheduleIdleFidget() {
-        guard machine.snapshot.activity == .roam, walkTimer == nil else { return }
-        guard currentClip == "idle" else { return }
-        if fidgetTimer != nil { return }
-        let delay = GardenLocomotion.fidgetDelay(pick: fidgetPick)
-        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-            self?.playIdleFidget()
+    private func scheduleRoutineAdvance(after delay: TimeInterval, token: Int) {
+        routineWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.routine.finish(token: token) else { return }
+            self.routineWork = nil
+            self.startRoutine(self.routine.step)
         }
-        RunLoop.main.add(timer, forMode: .common)
-        fidgetTimer = timer
+        routineWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func playIdleFidget() {
-        fidgetTimer = nil
-        guard machine.snapshot.activity == .roam, walkTimer == nil, currentClip == "idle" else { return }
-        fidgetPick += 1
-        let available = Array(clipPlayers.keys)
-        guard let clip = GardenEmotes.idleFidget(pick: fidgetPick, available: available) else {
-            scheduleIdleFidget()
+    private func scheduleLookAroundHalfway(token: Int, dwell: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard token == self.routine.generation, self.currentClip == "idle" else { return }
+            self.restoreClip = "idle"
+            self.playOneShot("look_around")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + dwell * 0.5, execute: work)
+    }
+
+    private func finishIdleMoveIfNeeded() {
+        guard routine.step == .idleMove, routine.pending else { return }
+        guard routine.finish(token: routine.generation) else { return }
+        startRoutine(routine.step)
+    }
+
+    private func advanceRoutineAfterArrival() {
+        guard GardenRoutine.isWalk(routine.step) else {
+            play(clip: "idle")
             return
         }
-        restoreClip = "idle"
-        if clip == "sunrise" {
-            playSunriseSalutation()
-        } else {
-            playOneShot(clip)
+        guard routine.finish(token: routine.generation) else { return }
+        startRoutine(routine.step)
+    }
+
+    private func standUpThenWalk(to waypoint: String, token: Int) {
+        run(machine.standFromSeat())
+        let stand = machine.snapshot.waypoint == "wp_lounge" ? "wp_lounge" : "wp_chair"
+        if let point = layout.waypoints[stand]?.position {
+            veraRoot.position = SCNVector3(point.x, 0, point.z)
+            plantedPosition = veraRoot.position
         }
+        play(clip: "idle")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard token == self.routine.generation else { return }
+            self.machine.noteRoam(to: self.machine.snapshot.waypoint)
+            self.walk(to: waypoint)
+        }
+        routineWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + GardenRoutine.standUpPause, execute: work)
+    }
+
+    private func resumeRoutineAfterUserAction(previous: GardenActivity) {
+        guard machine.snapshot.activity == .roam else { return }
+        userOverride = false
+        if machine.snapshot.clip == "sit_chair_tea" || previous == .chat {
+            startRoutine(.sitTea)
+            return
+        }
+        if machine.snapshot.clip == "sit_lounge_read" || previous == .focus || previous == .stretch {
+            startRoutine(.sitLounge)
+            return
+        }
+        startRoutine(GardenRoutine.resumeStep(after: previous, waypoint: machine.snapshot.waypoint))
+    }
+
+    private func turn(toward target: GardenVec3, then: (() -> Void)?) {
+        let here = GardenVec3(x: Double(veraRoot.position.x), y: 0, z: Double(veraRoot.position.z))
+        turn(toYaw: here.yaw(toward: target), then: then)
+    }
+
+    private func turn(toYaw desired: Double, then: (() -> Void)?) {
+        cancelTurn()
+        let delta = abs(GardenMath.shortestAngle(from: yaw, to: desired))
+        yaw = desired
+        if delta < 0.04 {
+            veraRoot.eulerAngles = SCNVector3(0, desired, 0)
+            then?()
+            return
+        }
+        let action = SCNAction.rotateTo(
+            x: 0, y: CGFloat(desired), z: 0,
+            duration: GardenRoutine.turnDuration,
+            usesShortestUnitArc: true)
+        action.timingMode = .easeInEaseOut
+        veraRoot.runAction(action, forKey: "calmTurn")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.turnWork = nil
+            self.veraRoot.eulerAngles = SCNVector3(0, desired, 0)
+            then?()
+        }
+        turnWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + GardenRoutine.turnDuration, execute: work)
     }
 
     private func placeTrellisLantern() {
