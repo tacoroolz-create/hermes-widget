@@ -101,7 +101,7 @@ final class GardenSceneController {
         onSnapshot?(machine.snapshot)
         if lock.pausesRoutine {
             if activity == .roam && previous != .roam {
-                applyLockSpot(lock.spot ?? .here, walk: true)
+                applyLockSpot(lock.spot ?? .here, shouldWalk: true)
             }
             return
         }
@@ -728,7 +728,7 @@ final class GardenSceneController {
     private func resumeRoutineAfterUserAction(previous: GardenActivity) {
         guard machine.snapshot.activity == .roam else { return }
         if lock.pausesRoutine {
-            applyLockSpot(lock.spot ?? .here, walk: true)
+            applyLockSpot(lock.spot ?? .here, shouldWalk: true)
             return
         }
         userOverride = false
@@ -879,7 +879,7 @@ final class GardenSceneController {
             playEmote(id, manual: true)
         case .lock(let spot):
             lock.lock(spot)
-            applyLockSpot(spot, walk: true)
+            applyLockSpot(spot, shouldWalk: true)
         case .stayPut:
             lock.stayPut()
             cancelAutonomousWork()
@@ -967,14 +967,14 @@ final class GardenSceneController {
         applyCamera(animated: false)
     }
 
-    private func applyLockSpot(_ spot: GardenLock.Spot, walk: Bool) {
+    private func applyLockSpot(_ spot: GardenLock.Spot, shouldWalk: Bool) {
         cancelAutonomousWork()
         cancelTeaSip()
         userOverride = true
         if spot == .here {
             return
         }
-        if walk, let waypoint = spot.waypoint {
+        if shouldWalk, let waypoint = spot.waypoint {
             if machine.snapshot.clip == "sit_chair_tea" || machine.snapshot.clip == "sit_lounge_read" {
                 run(machine.standFromSeat())
             }

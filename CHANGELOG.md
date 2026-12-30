@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-30
+- Lock-to-spot walking no longer shadows `walk(to:)`: the Bool flag is `shouldWalk`, so the Mac build can call the garden walk method.
 - The Vera City garden camera zooms with the scroll wheel or pinch, orbits gently on click-drag, and offers Full Garden, Close on Vera, Tea Corner, and Chaise Lounge presets plus Reset Camera.
 - A Time of Day slider sits beside Even Light. Live Clock stays on by default; dragging the slider scrubs lighting, fog, lanterns, fireflies, and daytime life while keeping the approved night mood.
 - Left-clicking Vera opens a native menu for emotes, Move & Lock Here spots, Stay Put Here, and Resume Calm Routine. A lock pauses the autonomous chair routine until it is cleared.
