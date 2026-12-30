@@ -9,6 +9,14 @@ protocol VeraCityHost: AnyObject {
     func veraCityNowPlayingPause()
     func veraCityNowPlayingStop()
     func veraCityNowPlayingSkip()
+    func veraCityNowPlayingPrevious()
+    func veraCityNowPlayingPlayPause()
+    func veraCitySetVolume(_ percent: Int)
+    func veraCityVolume() -> Int
+    func veraCityStations() -> [(id: String, name: String)]
+    func veraCityPlayStation(_ id: String)
+    func veraCityMusicSource() -> GardenMusicPanel.Source
+    func veraCitySetMusicSource(_ source: GardenMusicPanel.Source)
     func veraCitySetBackend(_ id: String)
     func veraCityOpenSchedule()
     func veraCityOpenMemory()
@@ -19,6 +27,7 @@ protocol VeraCityHost: AnyObject {
     func veraCitySetLighting(_ mode: GardenLighting.Mode)
     func veraCityPlayEmote(_ name: String)
     func veraCityNowPlaying() -> (title: String, active: Bool)
+    func veraCityMusicPlaying() -> Bool
     func veraCityFocusText() -> String?
     func veraCityVoiceEnabled() -> Bool
     func veraCityBackendTitle() -> String
@@ -31,11 +40,27 @@ protocol VeraCityHost: AnyObject {
 final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     weak var host: VeraCityHost?
     let garden = GardenSceneController()
-    private let scnView = SCNView()
+    private let scnView = GardenSceneView()
+    private let gardenHost = NSView()
+    private let cameraOverlay = NSStackView()
     private let split = NSSplitView()
     private let transcript = NSTextView()
     private let input = NSTextField()
     private let nowPlaying = NSTextField(labelWithString: "Nothing playing")
+    private let nowPlayingCard = NSView()
+    private let volumeSlider = NSSlider(value: 80, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private let stationGrid = NSStackView()
+    private let radioSourceButton = VeraCityControlButton(title: "Radio", target: nil, action: nil)
+    private let spotifySourceButton = VeraCityControlButton(title: "Spotify", target: nil, action: nil)
+    private let timeSlider = NSSlider(value: 12, minValue: 0, maxValue: 24, target: nil, action: nil)
+    private let timeLabel = NSTextField(labelWithString: "Live")
+    private let liveClockButton = VeraCityControlButton(title: "Live Clock: On", target: nil, action: nil)
+    private let rainSlider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private let breezeSlider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private let wildlifeSlider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private let swayButton = VeraCityControlButton(title: "Sway to Music: On", target: nil, action: nil)
+    private let catButton = VeraCityControlButton(title: "Garden Cat: On", target: nil, action: nil)
+    private let toastLabel = NSTextField(labelWithString: "")
     private let focusLabel = NSTextField(labelWithString: "")
     private let voiceDot = NSView()
     private let menuStack = NSStackView()
@@ -64,7 +89,10 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         window.contentView = build()
         startStatusTimer()
         garden.onSnapshot = { _ in }
+        garden.onToast = { [weak self] text in self?.showToast(text) }
         refreshEvenLightButtons()
+        refreshCompanionButtons()
+        refreshMusicChrome()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -73,6 +101,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     func showGarden() {
         scnView.isPlaying = true
+        garden.setAmbienceRain(garden.ambience.rain)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         onShown?()
@@ -81,6 +110,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     func hideGarden() {
         scnView.isPlaying = false
+        garden.ambienceEngine.stop()
         window?.orderOut(nil)
         onHidden?()
     }
@@ -127,16 +157,30 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         scnView.scene = garden.scene
         scnView.pointOfView = garden.cameraNode
-        scnView.allowsCameraControl = true
+        scnView.allowsCameraControl = false
         scnView.preferredFramesPerSecond = 30
         scnView.antialiasingMode = .multisampling4X
         scnView.autoenablesDefaultLighting = false
         scnView.isPlaying = true
         scnView.loops = true
         scnView.backgroundColor = NSColor(calibratedRed: 0.62, green: 0.80, blue: 0.95, alpha: 1)
+        scnView.onZoom = { [weak self] delta in self?.garden.zoomCamera(delta: delta) }
+        scnView.onOrbit = { [weak self] dx in self?.garden.orbitCamera(deltaX: dx) }
+        scnView.onClick = { [weak self] point in self?.handleGardenClick(point) }
+
+        gardenHost.wantsLayer = true
+        scnView.translatesAutoresizingMaskIntoConstraints = false
+        gardenHost.addSubview(scnView)
+        buildCameraOverlay()
+        NSLayoutConstraint.activate([
+            scnView.leadingAnchor.constraint(equalTo: gardenHost.leadingAnchor),
+            scnView.trailingAnchor.constraint(equalTo: gardenHost.trailingAnchor),
+            scnView.topAnchor.constraint(equalTo: gardenHost.topAnchor),
+            scnView.bottomAnchor.constraint(equalTo: gardenHost.bottomAnchor),
+        ])
 
         let right = buildRightPane()
-        split.addArrangedSubview(scnView)
+        split.addArrangedSubview(gardenHost)
         split.addArrangedSubview(right)
         split.setHoldingPriority(.defaultLow, forSubviewAt: 0)
         split.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
@@ -190,11 +234,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         focusLabel.font = Self.sans(22, weight: .medium)
         focusLabel.textColor = Self.ink
         focusLabel.drawsBackground = false
-        let pause = styledButton("Pause", #selector(pausePressed))
-        let stop = styledButton("Stop", #selector(stopPressed))
-        let skip = styledButton("Skip", #selector(skipPressed))
-        let transport = NSStackView(views: [pause, stop, skip])
-        transport.spacing = 6
+        toastLabel.font = Self.sans(12, weight: .medium)
+        toastLabel.textColor = Self.ink
+        toastLabel.drawsBackground = false
+        toastLabel.isHidden = true
+        let musicCard = buildMusicCard()
 
         let chips = NSStackView(views: [
             styledButton("Chat", #selector(chipChat)),
@@ -204,7 +248,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         ])
         chips.spacing = 6
 
-        let status = NSStackView(views: [nowPlaying, transport, focusLabel, chips])
+        let status = NSStackView(views: [musicCard, toastLabel, focusLabel, chips])
         status.orientation = .vertical
         status.alignment = .leading
         status.spacing = 8
@@ -273,6 +317,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             voiceFooter.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             header.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             menuPanel.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
+            nowPlayingCard.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
         ])
         return pane
     }
@@ -297,11 +342,68 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         evenLightMenuButton.setButtonType(.toggle)
         styleMenuButton(evenLightMenuButton, title: "Even Light: Off")
         menuStack.addArrangedSubview(evenLightMenuButton)
+        liveClockButton.target = self
+        liveClockButton.action = #selector(liveClockPressed)
+        liveClockButton.setButtonType(.toggle)
+        styleMenuButton(liveClockButton, title: "Live Clock: On")
+        menuStack.addArrangedSubview(liveClockButton)
+        timeSlider.target = self
+        timeSlider.action = #selector(timeSliderChanged)
+        timeSlider.isContinuous = true
+        timeLabel.font = Self.sans(12, weight: .medium)
+        timeLabel.textColor = Self.ink
+        timeLabel.drawsBackground = false
+        let timeRow = NSStackView(views: [label("Time of Day"), timeLabel])
+        timeRow.spacing = 8
+        menuStack.addArrangedSubview(timeRow)
+        menuStack.addArrangedSubview(timeSlider)
+        timeSlider.widthAnchor.constraint(equalToConstant: 240).isActive = true
         for mode in GardenLighting.Mode.allCases {
             let b = styledButton(mode.menuTitle, #selector(lightingPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(mode.rawValue)
             menuStack.addArrangedSubview(b)
         }
+        menuStack.addArrangedSubview(label("Camera"))
+        let presets = NSStackView()
+        presets.spacing = 4
+        for preset in GardenCamera.Preset.allCases {
+            let b = styledButton(preset.menuTitle, #selector(cameraPresetPressed(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(preset.rawValue)
+            presets.addArrangedSubview(b)
+        }
+        menuStack.addArrangedSubview(presets)
+        let zoomRow = NSStackView(views: [
+            styledButton("−", #selector(zoomOutPressed)),
+            styledButton("+", #selector(zoomInPressed)),
+            styledButton("Reset Camera", #selector(resetCameraPressed)),
+        ])
+        zoomRow.spacing = 4
+        menuStack.addArrangedSubview(zoomRow)
+        menuStack.addArrangedSubview(label("Garden Ambience"))
+        menuStack.addArrangedSubview(ambienceRow("Gentle Rain", rainSlider, #selector(rainChanged)))
+        menuStack.addArrangedSubview(ambienceRow("Soft Breeze", breezeSlider, #selector(breezeChanged)))
+        menuStack.addArrangedSubview(ambienceRow("Birds / Crickets", wildlifeSlider, #selector(wildlifeChanged)))
+        swayButton.target = self
+        swayButton.action = #selector(swayPressed)
+        swayButton.setButtonType(.toggle)
+        styleMenuButton(swayButton, title: "Sway to Music: On")
+        menuStack.addArrangedSubview(swayButton)
+        catButton.target = self
+        catButton.action = #selector(catPressed)
+        catButton.setButtonType(.toggle)
+        styleMenuButton(catButton, title: "Garden Cat: On")
+        menuStack.addArrangedSubview(catButton)
+        menuStack.addArrangedSubview(label("Dress"))
+        let dresses = NSStackView()
+        dresses.spacing = 4
+        dresses.orientation = .vertical
+        dresses.alignment = .leading
+        for preset in GardenWardrobe.Preset.allCases {
+            let b = styledButton(preset.menuTitle, #selector(dressPressed(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(preset.rawValue)
+            dresses.addArrangedSubview(b)
+        }
+        menuStack.addArrangedSubview(dresses)
         menuStack.addArrangedSubview(label("Emotes"))
         let emotes = NSStackView()
         emotes.spacing = 4
@@ -314,6 +416,78 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.addArrangedSubview(button("Set Up Model…", #selector(modelPressed)))
         menuStack.addArrangedSubview(button("Settings…", #selector(settingsPressed)))
         refreshEvenLightButtons()
+        refreshCompanionButtons()
+    }
+
+    private func buildMusicCard() -> NSView {
+        nowPlayingCard.wantsLayer = true
+        nowPlayingCard.layer?.backgroundColor = Self.parchment.cgColor
+        nowPlayingCard.layer?.cornerRadius = 8
+        nowPlayingCard.layer?.borderWidth = 1
+        nowPlayingCard.layer?.borderColor = Self.warmBorder.cgColor
+        let header = label("Now Playing")
+        let previous = styledButton("Prev", #selector(previousPressed))
+        let play = styledButton("Play / Pause", #selector(playPausePressed))
+        let skip = styledButton("Next", #selector(skipPressed))
+        let stop = styledButton("Stop", #selector(stopPressed))
+        let transport = NSStackView(views: [previous, play, skip, stop])
+        transport.spacing = 6
+        volumeSlider.target = self
+        volumeSlider.action = #selector(volumeChanged)
+        volumeSlider.isContinuous = true
+        radioSourceButton.target = self
+        radioSourceButton.action = #selector(radioSourcePressed)
+        styleControl(radioSourceButton, title: "Radio")
+        spotifySourceButton.target = self
+        spotifySourceButton.action = #selector(spotifySourcePressed)
+        styleControl(spotifySourceButton, title: "Spotify")
+        let sources = NSStackView(views: [radioSourceButton, spotifySourceButton])
+        sources.spacing = 6
+        stationGrid.orientation = .vertical
+        stationGrid.alignment = .leading
+        stationGrid.spacing = 4
+        let stack = NSStackView(views: [header, nowPlaying, transport, volumeSlider, sources, stationGrid])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingCard.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: nowPlayingCard.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: nowPlayingCard.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: nowPlayingCard.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: nowPlayingCard.bottomAnchor),
+            volumeSlider.widthAnchor.constraint(equalToConstant: 240),
+        ])
+        refreshStationPills()
+        return nowPlayingCard
+    }
+
+    private func buildCameraOverlay() {
+        cameraOverlay.orientation = .horizontal
+        cameraOverlay.spacing = 6
+        cameraOverlay.translatesAutoresizingMaskIntoConstraints = false
+        for (title, sel) in [("−", #selector(zoomOutPressed)),
+                             ("+", #selector(zoomInPressed)),
+                             ("Reset", #selector(resetCameraPressed))] as [(String, Selector)] {
+            cameraOverlay.addArrangedSubview(styledButton(title, sel))
+        }
+        gardenHost.addSubview(cameraOverlay)
+        NSLayoutConstraint.activate([
+            cameraOverlay.leadingAnchor.constraint(equalTo: gardenHost.leadingAnchor, constant: 10),
+            cameraOverlay.bottomAnchor.constraint(equalTo: gardenHost.bottomAnchor, constant: -10),
+        ])
+    }
+
+    private func ambienceRow(_ title: String, _ slider: NSSlider, _ sel: Selector) -> NSView {
+        slider.target = self
+        slider.action = sel
+        slider.isContinuous = true
+        slider.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        let row = NSStackView(views: [label(title), slider])
+        row.spacing = 8
+        return row
     }
 
     private func styleMenuPanel() {
@@ -324,13 +498,24 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuPanel.layer?.borderWidth = 1
         menuPanel.layer?.borderColor = Self.warmBorder.cgColor
         menuPanel.isHidden = true
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         menuStack.translatesAutoresizingMaskIntoConstraints = false
-        menuPanel.addSubview(menuStack)
+        scroll.documentView = menuStack
+        menuPanel.addSubview(scroll)
         NSLayoutConstraint.activate([
-            menuStack.leadingAnchor.constraint(equalTo: menuPanel.leadingAnchor, constant: 10),
-            menuStack.trailingAnchor.constraint(equalTo: menuPanel.trailingAnchor, constant: -10),
-            menuStack.topAnchor.constraint(equalTo: menuPanel.topAnchor, constant: 10),
-            menuStack.bottomAnchor.constraint(equalTo: menuPanel.bottomAnchor, constant: -10),
+            scroll.leadingAnchor.constraint(equalTo: menuPanel.leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: menuPanel.trailingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: menuPanel.topAnchor, constant: 8),
+            scroll.bottomAnchor.constraint(equalTo: menuPanel.bottomAnchor, constant: -8),
+            menuStack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            menuStack.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            menuStack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            menuPanel.heightAnchor.constraint(lessThanOrEqualToConstant: 280),
+            menuPanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
         ])
     }
 
@@ -422,7 +607,9 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func refreshStatus() {
         let playing = host?.veraCityNowPlaying() ?? (title: "Nothing playing", active: false)
-        nowPlaying.stringValue = playing.active ? "Now Playing · \(playing.title)" : "Nothing playing"
+        nowPlaying.stringValue = playing.active ? playing.title : "Nothing playing"
+        refreshMusicChrome()
+        refreshCompanionButtons()
         if let focus = host?.veraCityFocusText() {
             focusLabel.stringValue = focus
             focusLabel.isHidden = false
@@ -523,8 +710,56 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func chipFocus() { host?.veraCityChip("focus") }
     @objc private func chipRoam() { host?.veraCityChip("roam") }
     @objc private func pausePressed() { host?.veraCityNowPlayingPause() }
+    @objc private func playPausePressed() { host?.veraCityNowPlayingPlayPause() }
+    @objc private func previousPressed() { host?.veraCityNowPlayingPrevious() }
     @objc private func stopPressed() { host?.veraCityNowPlayingStop() }
     @objc private func skipPressed() { host?.veraCityNowPlayingSkip() }
+    @objc private func volumeChanged() {
+        host?.veraCitySetVolume(Int(volumeSlider.doubleValue.rounded()))
+    }
+    @objc private func radioSourcePressed() {
+        host?.veraCitySetMusicSource(.radio)
+        refreshMusicChrome()
+    }
+    @objc private func spotifySourcePressed() {
+        host?.veraCitySetMusicSource(.spotify)
+        refreshMusicChrome()
+    }
+    @objc private func stationPressed(_ sender: NSButton) {
+        if let id = sender.identifier?.rawValue { host?.veraCityPlayStation(id) }
+    }
+    @objc private func liveClockPressed() {
+        garden.lighting.setLiveClock(!garden.lighting.timeOfDay.liveClock)
+        refreshCompanionButtons()
+    }
+    @objc private func timeSliderChanged() {
+        garden.lighting.scrubHour(timeSlider.doubleValue)
+        refreshCompanionButtons()
+    }
+    @objc private func cameraPresetPressed(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue,
+              let preset = GardenCamera.Preset(rawValue: raw) else { return }
+        garden.applyCameraPreset(preset)
+    }
+    @objc private func zoomInPressed() { garden.zoomIn() }
+    @objc private func zoomOutPressed() { garden.zoomOut() }
+    @objc private func resetCameraPressed() { garden.resetCamera() }
+    @objc private func rainChanged() { garden.setAmbienceRain(rainSlider.doubleValue / 100) }
+    @objc private func breezeChanged() { garden.setAmbienceBreeze(breezeSlider.doubleValue / 100) }
+    @objc private func wildlifeChanged() { garden.setAmbienceWildlife(wildlifeSlider.doubleValue / 100) }
+    @objc private func swayPressed() {
+        garden.setSwayEnabled(!garden.swayEnabled)
+        refreshCompanionButtons()
+    }
+    @objc private func catPressed() {
+        garden.setCatVisible(!garden.catVisible)
+        refreshCompanionButtons()
+    }
+    @objc private func dressPressed(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue else { return }
+        garden.setDress(GardenWardrobe.preset(raw: raw))
+        refreshCompanionButtons()
+    }
     @objc private func stationsPressed() { host?.veraCityOpenStations() }
     @objc private func schedulePressed() { host?.veraCityOpenSchedule() }
     @objc private func memoryPressed() { host?.veraCityOpenMemory() }
@@ -546,6 +781,124 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
               let mode = GardenLighting.Mode(rawValue: raw) else { return }
         setLighting(mode)
         host?.veraCitySetLighting(mode)
+    }
+
+    private func handleGardenClick(_ point: NSPoint) {
+        let hits = scnView.hitTest(point, options: [
+            .searchMode: SCNHitTestSearchMode.closest.rawValue,
+            .ignoreHiddenNodes: true,
+        ]).map(\.node)
+        switch garden.handleSceneClick(hit: hits) {
+        case .cat:
+            garden.petCat()
+        case .vera:
+            presentVeraMenu(at: point)
+        case .none:
+            break
+        }
+    }
+
+    private func presentVeraMenu(at point: NSPoint) {
+        let menu = NSMenu()
+        menu.appearance = NSAppearance(named: .aqua)
+        for item in GardenClickMenu.items(lock: garden.lock) {
+            menu.addItem(clickMenuItem(item))
+        }
+        menu.popUp(positioning: nil, at: point, in: scnView)
+    }
+
+    private func clickMenuItem(_ model: GardenClickMenu.Item) -> NSMenuItem {
+        let item = NSMenuItem(title: model.title, action: nil, keyEquivalent: "")
+        item.state = model.checked ? .on : .off
+        item.isEnabled = model.enabled
+        if !model.children.isEmpty {
+            let submenu = NSMenu()
+            submenu.appearance = NSAppearance(named: .aqua)
+            for child in model.children { submenu.addItem(clickMenuItem(child)) }
+            item.submenu = submenu
+            return item
+        }
+        if let action = model.action {
+            item.target = self
+            item.action = #selector(veraMenuPressed(_:))
+            item.representedObject = GardenClickActionBox(action)
+        }
+        return item
+    }
+
+    @objc private func veraMenuPressed(_ sender: NSMenuItem) {
+        guard let box = sender.representedObject as? GardenClickActionBox else { return }
+        garden.applyLockAction(box.action)
+    }
+
+    private func refreshCompanionButtons() {
+        let live = garden.lighting.timeOfDay.liveClock
+        liveClockButton.state = live ? .on : .off
+        styleControl(liveClockButton, title: live ? "Live Clock: On" : "Live Clock: Off", active: live)
+        liveClockButton.target = self
+        liveClockButton.action = #selector(liveClockPressed)
+        timeLabel.stringValue = garden.lighting.timeLabel
+        if live {
+            timeSlider.doubleValue = garden.lighting.resolvedHour
+        } else {
+            timeSlider.doubleValue = garden.lighting.timeOfDay.sliderHour
+        }
+        rainSlider.doubleValue = garden.ambience.rain * 100
+        breezeSlider.doubleValue = garden.ambience.breeze * 100
+        wildlifeSlider.doubleValue = garden.ambience.wildlife * 100
+        styleControl(swayButton, title: garden.swayEnabled ? "Sway to Music: On" : "Sway to Music: Off",
+                     active: garden.swayEnabled)
+        swayButton.target = self
+        swayButton.action = #selector(swayPressed)
+        styleControl(catButton, title: garden.catVisible ? "Garden Cat: On" : "Garden Cat: Off",
+                     active: garden.catVisible)
+        catButton.target = self
+        catButton.action = #selector(catPressed)
+    }
+
+    private func refreshMusicChrome() {
+        let source = host?.veraCityMusicSource() ?? .radio
+        styleControl(radioSourceButton, title: "Radio", active: source == .radio)
+        styleControl(spotifySourceButton, title: "Spotify", active: source == .spotify)
+        radioSourceButton.target = self
+        radioSourceButton.action = #selector(radioSourcePressed)
+        spotifySourceButton.target = self
+        spotifySourceButton.action = #selector(spotifySourcePressed)
+        volumeSlider.doubleValue = Double(host?.veraCityVolume() ?? 80)
+        refreshStationPills()
+    }
+
+    private func refreshStationPills() {
+        stationGrid.arrangedSubviews.forEach {
+            stationGrid.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        let stations = host?.veraCityStations() ?? []
+        if stations.isEmpty {
+            stationGrid.addArrangedSubview(label("Save a station to pin it here."))
+            return
+        }
+        var row = NSStackView()
+        row.spacing = 4
+        for (index, station) in stations.enumerated() {
+            if index > 0 && index % 2 == 0 {
+                stationGrid.addArrangedSubview(row)
+                row = NSStackView()
+                row.spacing = 4
+            }
+            let button = styledButton(station.name, #selector(stationPressed(_:)))
+            button.identifier = NSUserInterfaceItemIdentifier(station.id)
+            row.addArrangedSubview(button)
+        }
+        stationGrid.addArrangedSubview(row)
+    }
+
+    private func showToast(_ text: String) {
+        toastLabel.stringValue = text
+        toastLabel.isHidden = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
+            self?.toastLabel.isHidden = true
+        }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -578,6 +931,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 private final class VeraCityVoiceActionBox: NSObject {
     let action: VeraCityVoiceAction
     init(_ action: VeraCityVoiceAction) { self.action = action }
+}
+
+private final class GardenClickActionBox: NSObject {
+    let action: GardenClickMenu.Action
+    init(_ action: GardenClickMenu.Action) { self.action = action }
 }
 
 /// Borderless parchment button. System bezels paint Dark Mode white titles

@@ -103,6 +103,11 @@ if [ -d assets/vera-city/usdz ]; then
 	fi
 	find "$VERA_CITY" -name '.gitkeep' -delete
 fi
+if [ -d assets/vera-city/textures ]; then
+	echo "==> bundling Vera City textures"
+	mkdir -p "$VERA_CITY/textures"
+	find assets/vera-city/textures -name '*.png' -exec cp {} "$VERA_CITY/textures/" \;
+fi
 
 # The web UI, verbatim — the widget loads the same index.html the browser does,
 # with ?widget=1. serve.py serves whatever sits next to it, so this directory is

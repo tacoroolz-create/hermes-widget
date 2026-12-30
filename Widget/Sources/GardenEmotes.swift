@@ -30,7 +30,16 @@ enum GardenEmotes {
              speed: GardenLocomotion.playbackTempo),
         Clip(id: "bow", file: "vera_emote_bow.usdz", duration: 2.50, loops: false,
              speed: GardenLocomotion.playbackTempo),
+        Clip(id: "dance", file: "vera_emote_dance.usdz", duration: 4.80, loops: true,
+             speed: GardenLocomotion.playbackTempo),
     ]
+
+    static let teaSip = Clip(
+        id: "sit_chair_tea_sip",
+        file: "vera_sit_chair_tea_sip.usdz",
+        duration: 4.20,
+        loops: false,
+        speed: GardenLocomotion.playbackTempo)
 
     static let fallbackIdle = Clip(id: "stretch", file: "vera_stretch.usdz", duration: 2.40, loops: false,
                                    speed: GardenLocomotion.playbackTempo)
@@ -48,7 +57,7 @@ enum GardenEmotes {
     static let idleFidgetChoices = ["sunrise", "stretch_yawn", "look_around"]
 
     static let loopingClips: Set<String> = [
-        "idle", "walk", "sit_chair_tea", "turn_radio", "sit_lounge_read",
+        "idle", "walk", "sit_chair_tea", "turn_radio", "sit_lounge_read", "dance",
     ]
 
     static var idleMovementIDs: [String] { idleMovements.map(\.id) }
@@ -57,6 +66,7 @@ enum GardenEmotes {
     static func clip(id: String) -> Clip? {
         if id == fallbackIdle.id { return fallbackIdle }
         if id == sunriseSalutation.id { return sunriseSalutation }
+        if id == teaSip.id { return teaSip }
         return (idleMovements + emotes).first { $0.id == id }
     }
 

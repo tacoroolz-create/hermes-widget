@@ -37,6 +37,8 @@ final class RadioController {
     /// True while a stream is loaded and playing. The wake-word duck path
     /// checks this so it doesn't start a stream that was never on.
     private(set) var isPlaying = false
+    /// User radio volume, 0...1. Ducking temporarily lowers this and restores it.
+    private(set) var volume: Float = 0.8
     /// The station currently on, if any. Used by "what station is this" and
     /// "save this station".
     private(set) var current: Station?
@@ -362,6 +364,7 @@ final class RadioController {
         player?.pause()
         let p = AVPlayer(url: url)
         self.player = p
+        p.volume = volume
         isPlaying = true
         userPaused = false
         p.play()
@@ -439,7 +442,12 @@ final class RadioController {
 
     func unduckVolume() {
         duckToken += 1
-        player?.volume = 1
+        player?.volume = volume
+    }
+
+    func setVolume(_ value: Float) {
+        volume = max(0, min(1, value))
+        if !ducked { player?.volume = volume }
     }
 
     private var duckToken = 0

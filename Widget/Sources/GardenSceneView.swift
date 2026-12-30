@@ -1,0 +1,56 @@
+import AppKit
+import SceneKit
+
+/// Garden view with clamped zoom, gentle orbit, and click-versus-drag picking.
+final class GardenSceneView: SCNView {
+    var onZoom: ((Double) -> Void)?
+    var onOrbit: ((Double) -> Void)?
+    var onClick: ((NSPoint) -> Void)?
+
+    private var dragStart: NSPoint?
+    private var lastDrag: NSPoint?
+    private var dragged = false
+
+    override func scrollWheel(with event: NSEvent) {
+        let delta = Double(event.scrollingDeltaY) * GardenCamera.scrollSensitivity
+        if abs(delta) > 0.0001 {
+            onZoom?(delta)
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        let delta = -Double(event.magnification) * GardenCamera.pinchSensitivity
+        if abs(delta) > 0.0001 {
+            onZoom?(delta)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        dragStart = point
+        lastDrag = point
+        dragged = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let start = dragStart, let last = lastDrag else { return }
+        if !GardenCamera.isClick(dx: Double(point.x - start.x), dy: Double(point.y - start.y)) {
+            dragged = true
+        }
+        if dragged {
+            onOrbit?(Double(point.x - last.x))
+        }
+        lastDrag = point
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if !dragged {
+            onClick?(point)
+        }
+        dragStart = nil
+        lastDrag = nil
+        dragged = false
+    }
+}

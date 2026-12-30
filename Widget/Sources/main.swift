@@ -115,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         self.proxy = proxy
+        radio.setVolume(Float(veraCityVolume()) / 100)
 
         // serve.py's provider catalog, fetched once at launch so the setup
         // pane lists what the proxy actually knows. Until it answers — and
@@ -2421,6 +2422,69 @@ extension AppDelegate: VeraCityHost {
     func veraCityNowPlayingPause() { executeVoiceCommand(.pauseMedia) }
     func veraCityNowPlayingStop() { executeVoiceCommand(.stopRadio) }
     func veraCityNowPlayingSkip() { executeVoiceCommand(.nextTrack) }
+    func veraCityNowPlayingPrevious() { executeVoiceCommand(.previousTrack) }
+
+    func veraCityNowPlayingPlayPause() {
+        if radio.isPlaying {
+            executeVoiceCommand(.pauseMedia)
+            return
+        }
+        if radio.userPaused {
+            executeVoiceCommand(.resumeMedia)
+            return
+        }
+        if let player = spotifyPlayer, player.hasPlaybackControl {
+            if player.isPlaying { player.userPause() } else { player.userResume() }
+            return
+        }
+        if veraCityMusicSource() == .spotify {
+            executeVoiceCommand(.resumeMedia)
+            return
+        }
+        executeVoiceCommand(.playRadio(""))
+    }
+
+    func veraCitySetVolume(_ percent: Int) {
+        let clamped = GardenMusicPanel.clampVolume(percent)
+        UserDefaults.standard.set(clamped, forKey: GardenMusicPanel.volumeKey)
+        radio.setVolume(Float(clamped) / 100)
+        if SpotifyController.Output.saved == .vera {
+            _ = spotifyPlayer?.setVolume(percent: clamped)
+        }
+    }
+
+    func veraCityVolume() -> Int {
+        if UserDefaults.standard.object(forKey: GardenMusicPanel.volumeKey) != nil {
+            return GardenMusicPanel.clampVolume(UserDefaults.standard.integer(forKey: GardenMusicPanel.volumeKey))
+        }
+        return 80
+    }
+
+    func veraCityStations() -> [(id: String, name: String)] {
+        radio.favorites().map { ($0.url.absoluteString, $0.name) }
+    }
+
+    func veraCityPlayStation(_ id: String) {
+        guard let station = radio.favorites().first(where: { $0.url.absoluteString == id }) else { return }
+        playStations([station], at: 0)
+        veraCitySetMusicSource(.radio)
+    }
+
+    func veraCityMusicSource() -> GardenMusicPanel.Source {
+        GardenMusicPanel.Source(rawValue: UserDefaults.standard.string(forKey: GardenMusicPanel.sourceKey) ?? "")
+            ?? .radio
+    }
+
+    func veraCitySetMusicSource(_ source: GardenMusicPanel.Source) {
+        UserDefaults.standard.set(source.rawValue, forKey: GardenMusicPanel.sourceKey)
+        if source == .spotify, SpotifyController.Output.saved == .vera {
+            spotifyPlayer?.show()
+        }
+    }
+
+    func veraCityMusicPlaying() -> Bool {
+        radio.isPlaying || (spotifyPlayer?.isPlaying ?? false)
+    }
 
     func veraCitySetBackend(_ id: String) {
         Backend.select(id, proxy: proxy) { [weak self] ok, changed in

@@ -303,7 +303,7 @@ expect(GardenLocomotion.shouldCancelWalk(playing: "idle"), "idle cancels a lefto
 expect(!GardenLocomotion.shouldCancelWalk(playing: "walk"), "walk keeps translating")
 
 expect(GardenEmotes.idleMovementIDs == ["yoga", "stretch_yawn", "look_around"], "three idle movements")
-expect(GardenEmotes.emoteIDs == ["laugh", "shrug", "sad", "bow"], "four emotes")
+expect(GardenEmotes.emoteIDs == ["laugh", "shrug", "sad", "bow", "dance"], "five emotes including dance")
 expect(GardenEmotes.duration(of: "yoga") == 2.42, "yoga duration")
 expect(GardenEmotes.duration(of: "stretch_yawn") == 5.00, "stretch yawn duration")
 expect(GardenEmotes.duration(of: "look_around") == 5.00, "look around duration")
@@ -345,15 +345,17 @@ expect(abs(GardenEmotes.wallDuration(of: "sunrise_salutation") - (8.17 / 0.70)) 
 expect(abs(GardenEmotes.wallDuration(of: "stretch_yawn") - (5.0 / 0.75)) < 0.0001, "stretch timer uses speed")
 expect(!GardenLocomotion.translatesRoot(clip: "sunrise_salutation"), "salutation stays planted")
 
-expect(GardenAssetPaths.sceneFiles.count == 11, "scene usdz names include lantern and lampposts")
+expect(GardenAssetPaths.sceneFiles.count == 12, "scene usdz names include lantern, lampposts, and cat")
 expect(GardenAssetPaths.sceneFiles.contains("prop_trellis_lantern.usdz"), "lantern asset listed")
 expect(GardenAssetPaths.sceneFiles.contains("prop_garden_lamppost.usdz"), "lamppost asset listed")
-expect(GardenAssetPaths.animationFiles.count == 14, "fourteen animation clips")
+expect(GardenAssetPaths.sceneFiles.contains("prop_garden_cat.usdz"), "garden cat asset listed")
+expect(GardenAssetPaths.animationFiles.count == 16, "sixteen animation clips")
 for name in ["vera_emote_yoga.usdz", "vera_emote_stretch_yawn.usdz", "vera_emote_look_around.usdz",
              "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz", "vera_emote_bow.usdz",
-             "vera_emote_sunrise_salutation.usdz"] {
+             "vera_emote_sunrise_salutation.usdz", "vera_emote_dance.usdz", "vera_sit_chair_tea_sip.usdz"] {
     expect(GardenAssetPaths.animationFiles.contains(name), "lists \(name)")
 }
+expect(GardenAssetPaths.textureFiles.contains("vera_dress_sage.png"), "sage dress texture listed")
 let roots = GardenAssetPaths.candidateRoots(bundleResource: URL(fileURLWithPath: "/Bundle/Resources"), cwd: cwd)
 expect(roots.first?.lastPathComponent == "vera-city", "bundle root first")
 expect(GardenAssetPaths.resolveUSDZ("usdz/missing.usdz", root: cwd) == nil, "missing usdz is nil")

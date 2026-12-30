@@ -184,6 +184,24 @@ enum GardenLighting {
         return readable(raw)
     }
 
+    /// Fractional-hour sample used by the Time of Day slider.
+    static func sample(hourValue: Double, mode: Mode = .auto, evenLight: Bool = false) -> Sample {
+        if evenLight { return evenStudio }
+        switch mode {
+        case .auto:
+            let hour = hourValue >= 24 ? 0 : GardenTimeOfDay.clampHour(hourValue)
+            return readable(interpolate(hour: hour))
+        case .morning:
+            return sample(hour: 8, minute: 0, mode: .morning)
+        case .day:
+            return sample(hour: 13, minute: 0, mode: .day)
+        case .sunset:
+            return sample(hour: 18, minute: 0, mode: .sunset)
+        case .night:
+            return sample(hour: 22, minute: 0, mode: .night)
+        }
+    }
+
     /// Keep night atmospheric. The trellis lantern carries the warm focal
     /// light; moon and ambient stay soft so the garden is not washed out.
     static func readable(_ sample: Sample) -> Sample {
