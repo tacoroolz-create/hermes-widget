@@ -17,6 +17,7 @@ struct GardenLayout: Equatable, Sendable {
         var rotationY: Double
         var scale: Double
         var seatHeight: Double?
+        var bulbOffset: GardenVec3?
     }
 
     struct Waypoint: Equatable, Sendable {
@@ -92,12 +93,19 @@ struct GardenLayout: Equatable, Sendable {
         let anchorObj = root["anchors"] as? [String: Any] ?? [:]
         for (id, raw) in anchorObj {
             guard let item = raw as? [String: Any] else { throw ParseError.missing("anchor \(id)") }
+            let bulb: GardenVec3?
+            if item["bulb_offset"] != nil {
+                bulb = vec(item["bulb_offset"], name: "anchor.\(id).bulb_offset")
+            } else {
+                bulb = nil
+            }
             anchors[id] = Anchor(
                 id: id,
                 position: vec(item["position"], name: "anchor.\(id).position"),
                 rotationY: double(item["rotationY"]) ?? 0,
                 scale: double(item["scale"]) ?? 1,
-                seatHeight: double(item["seatHeight"]))
+                seatHeight: double(item["seatHeight"]),
+                bulbOffset: bulb)
         }
 
         let wpRoot = root["waypoints"] as? [String: Any] ?? [:]

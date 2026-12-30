@@ -13,6 +13,7 @@ final class GardenLightingController {
     private let ambientNode = SCNNode()
     private let lanternNode = SCNNode()
     private let radioGlowNode = SCNNode()
+    private weak var lanternGlass: SCNNode?
     private weak var scene: SCNScene?
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
@@ -38,12 +39,14 @@ final class GardenLightingController {
 
         let lantern = SCNLight()
         lantern.type = .omni
-        lantern.color = NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.45, alpha: 1)
+        lantern.color = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.48, alpha: 1)
         lantern.intensity = 0
-        lantern.attenuationEndDistance = 8
+        lantern.attenuationStartDistance = 0.8
+        lantern.attenuationEndDistance = 8.5
+        lantern.attenuationFalloffExponent = 1.6
         lanternNode.light = lantern
-        lanternNode.position = SCNVector3(0.2, 2.1, 0.4)
-        lanternNode.name = "GardenLantern"
+        lanternNode.position = SCNVector3(0.0, 2.4, -3.2)
+        lanternNode.name = "TrellisLanternLight"
         scene.rootNode.addChildNode(lanternNode)
 
         let radio = SCNLight()
@@ -83,6 +86,12 @@ final class GardenLightingController {
             mode = saved
         }
         evenLight = UserDefaults.standard.bool(forKey: Self.evenLightKey)
+    }
+
+    func placeTrellisLantern(at position: SCNVector3, glass: SCNNode?) {
+        lanternNode.position = position
+        lanternGlass = glass
+        apply(animated: false)
     }
 
     func setMusicPlaying(_ playing: Bool) {
@@ -127,7 +136,12 @@ final class GardenLightingController {
         ambientNode.light?.color = color(sample.ambientColor)
         ambientNode.light?.intensity = CGFloat(sample.ambientIntensity)
         scene?.background.contents = color(sample.sky)
-        lanternNode.light?.intensity = sample.lantern ? 280 : 0
+        lanternNode.light?.intensity = evenLight ? 0 : CGFloat(sample.lanternIntensity)
+        if let glass = lanternGlass {
+            let glow = evenLight ? 0 : sample.lanternEmission
+            glass.geometry?.firstMaterial?.emission.contents = NSColor(
+                srgbRed: 1.0, green: 0.78, blue: 0.48, alpha: CGFloat(glow))
+        }
         SCNTransaction.commit()
         applyRadioGlow(animated: animated, sample: sample)
     }

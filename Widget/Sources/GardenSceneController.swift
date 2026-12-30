@@ -23,6 +23,7 @@ final class GardenSceneController {
     private var clipFinishWork: DispatchWorkItem?
     private var fidgetPick = 0
     private var restoreClip = "idle"
+    private var sunriseActive = false
     private var walkPath: [GardenVec3] = []
     private var walkIndex = 0
     private var walkGoal: String?
@@ -121,6 +122,7 @@ final class GardenSceneController {
         let radio = layout.prop(id: "prop_vintage_radio")?.position
             ?? GardenVec3(x: -1.77, y: 0.72, z: -0.47)
         lighting.attach(to: scene, radioPosition: radio)
+        placeTrellisLantern()
 
         let cam = SCNCamera()
         cam.fieldOfView = CGFloat(layout.camera.fovDegrees)
@@ -187,6 +189,7 @@ final class GardenSceneController {
                 player.animation.blendInDuration = 0.25
                 player.animation.blendOutDuration = 0.25
                 player.animation.usesSceneTimeBase = false
+                player.speed = CGFloat(GardenEmotes.speed(of: clip))
                 player.play()
                 player.blendFactor = 0
             }
@@ -332,6 +335,7 @@ final class GardenSceneController {
         for (name, players) in clipPlayers {
             let on: CGFloat = name == clip ? 1 : 0
             for player in players {
+                player.speed = CGFloat(GardenEmotes.speed(of: name, sunrise: sunriseActive))
                 if on == 1 && !GardenEmotes.loops(name) {
                     player.stop()
                     player.play()
@@ -348,7 +352,23 @@ final class GardenSceneController {
 
     private func playOneShot(_ clip: String) {
         play(clip: clip)
-        scheduleOneShotReturn(clip, after: GardenEmotes.duration(of: clip))
+        scheduleOneShotReturn(clip, after: GardenEmotes.wallDuration(of: clip, sunrise: sunriseActive))
+    }
+
+    private func playSunriseSalutation() {
+        sunriseActive = true
+        play(clip: "yoga")
+        clipFinishWork?.cancel()
+        let yogaWait = GardenEmotes.wallDuration(of: "yoga", sunrise: true)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.currentClip == "yoga" else { return }
+            self.play(clip: "stretch_yawn")
+            self.scheduleOneShotReturn("stretch_yawn",
+                                       after: GardenEmotes.wallDuration(of: "stretch_yawn", sunrise: true))
+        }
+        clipFinishWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + yogaWait, execute: work)
     }
 
     private func scheduleOneShotReturn(_ clip: String, after delay: TimeInterval) {
@@ -358,6 +378,7 @@ final class GardenSceneController {
             guard self.currentClip == clip else { return }
             let next = self.restoreClip
             self.restoreClip = "idle"
+            self.sunriseActive = false
             self.play(clip: next)
             if self.machine.snapshot.activity == .roam {
                 self.scheduleRoam()
@@ -487,7 +508,7 @@ final class GardenSceneController {
         // The intent timer asks every half second. Restarting the wait each
         // time would keep her standing in one place forever.
         if roamTimer != nil { return }
-        let delay = TimeInterval(10 + (roamPick % 16))
+        let delay = GardenLocomotion.strollDelay(pick: roamPick)
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             self?.strollSomewhere()
         }
@@ -511,7 +532,7 @@ final class GardenSceneController {
         guard machine.snapshot.activity == .roam, walkTimer == nil else { return }
         guard currentClip == "idle" else { return }
         if fidgetTimer != nil { return }
-        let delay = TimeInterval(6 + (fidgetPick % 8))
+        let delay = GardenLocomotion.fidgetDelay(pick: fidgetPick)
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             self?.playIdleFidget()
         }
@@ -529,7 +550,38 @@ final class GardenSceneController {
             return
         }
         restoreClip = "idle"
-        playOneShot(clip)
+        if clip == "sunrise" {
+            playSunriseSalutation()
+        } else {
+            playOneShot(clip)
+        }
+    }
+
+    private func placeTrellisLantern() {
+        let anchor = layout.anchors["trellis_lantern"]
+        let position = anchor?.position ?? GardenVec3(x: 0.0, y: 2.4, z: -3.2)
+        let bulb = anchor?.bulbOffset ?? GardenVec3(x: 0, y: -0.12, z: 0)
+        var lanternNode = propNodes["prop_trellis_lantern"]
+        if lanternNode == nil,
+           let root = GardenAssetLoader.resourceRoot(),
+           GardenAssetPaths.resolveUSDZ("prop_trellis_lantern.usdz", root: root) != nil {
+            let node = GardenAssetLoader.loadNode(asset: "prop_trellis_lantern.usdz") {
+                SCNNode()
+            }
+            node.name = "prop_trellis_lantern"
+            node.position = scn(position)
+            node.eulerAngles = SCNVector3(0, anchor?.rotationY ?? 0, 0)
+            let scale = anchor?.scale ?? 1
+            node.scale = SCNVector3(scale, scale, scale)
+            scene.rootNode.addChildNode(node)
+            propNodes["prop_trellis_lantern"] = node
+            lanternNode = node
+        } else if let lanternNode {
+            lanternNode.position = scn(position)
+        }
+        let glass = lanternNode?.childNode(withName: "LanternGlass", recursively: true)
+        let bulbWorld = SCNVector3(position.x + bulb.x, position.y + bulb.y, position.z + bulb.z)
+        lighting.placeTrellisLantern(at: bulbWorld, glass: glass)
     }
 
     private func scn(_ v: GardenVec3) -> SCNVector3 {

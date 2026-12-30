@@ -40,6 +40,8 @@ enum GardenLighting {
         var ambientIntensity: Double
         var sky: RGB
         var lantern: Bool
+        var lanternIntensity: Double
+        var lanternEmission: Double
         var radioGlowAllowed: Bool
     }
 
@@ -55,33 +57,39 @@ enum GardenLighting {
         var ambI: Double
         var sky: RGB
         var lantern: Bool
+        var lanternI: Double
+        var lanternE: Double
     }
 
     private static let keys: [Key] = [
-        Key(hour: 0, period: .night, elev: 55, azim: 30,
-            sun: RGB(r: 0.62, g: 0.70, b: 0.95), sunI: 380,
-            amb: RGB(r: 0.40, g: 0.43, b: 0.55), ambI: 340,
-            sky: RGB(r: 0.12, g: 0.14, b: 0.26), lantern: true),
+        Key(hour: 0, period: .night, elev: 48, azim: 28,
+            sun: RGB(r: 0.55, g: 0.62, b: 0.88), sunI: 250,
+            amb: RGB(r: 0.28, g: 0.32, b: 0.48), ambI: 240,
+            sky: RGB(r: 0.06, g: 0.08, b: 0.16), lantern: true, lanternI: 820, lanternE: 0.85),
         Key(hour: 6, period: .morning, elev: 15, azim: -70,
             sun: RGB(r: 1.0, g: 0.82, b: 0.62), sunI: 750,
             amb: RGB(r: 0.75, g: 0.72, b: 0.72), ambI: 350,
-            sky: RGB(r: 0.98, g: 0.80, b: 0.68), lantern: false),
+            sky: RGB(r: 0.98, g: 0.80, b: 0.68), lantern: false, lanternI: 40, lanternE: 0.05),
         Key(hour: 10, period: .day, elev: 65, azim: -20,
             sun: RGB(r: 1.0, g: 0.98, b: 0.94), sunI: 1100,
             amb: RGB(r: 0.85, g: 0.88, b: 0.95), ambI: 450,
-            sky: RGB(r: 0.62, g: 0.80, b: 0.95), lantern: false),
+            sky: RGB(r: 0.62, g: 0.80, b: 0.95), lantern: false, lanternI: 0, lanternE: 0),
+        Key(hour: 15.5, period: .day, elev: 40, azim: 20,
+            sun: RGB(r: 1.0, g: 0.90, b: 0.78), sunI: 980,
+            amb: RGB(r: 0.80, g: 0.78, b: 0.82), ambI: 400,
+            sky: RGB(r: 0.70, g: 0.78, b: 0.90), lantern: false, lanternI: 0, lanternE: 0),
         Key(hour: 16, period: .sunset, elev: 8, azim: 75,
-            sun: RGB(r: 1.0, g: 0.55, b: 0.32), sunI: 650,
-            amb: RGB(r: 0.62, g: 0.45, b: 0.45), ambI: 280,
-            sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: false),
-        Key(hour: 20, period: .night, elev: 55, azim: 30,
-            sun: RGB(r: 0.62, g: 0.70, b: 0.95), sunI: 380,
-            amb: RGB(r: 0.40, g: 0.43, b: 0.55), ambI: 340,
-            sky: RGB(r: 0.12, g: 0.14, b: 0.26), lantern: true),
-        Key(hour: 24, period: .night, elev: 55, azim: 30,
-            sun: RGB(r: 0.62, g: 0.70, b: 0.95), sunI: 380,
-            amb: RGB(r: 0.40, g: 0.43, b: 0.55), ambI: 340,
-            sky: RGB(r: 0.12, g: 0.14, b: 0.26), lantern: true),
+            sun: RGB(r: 1.0, g: 0.55, b: 0.32), sunI: 620,
+            amb: RGB(r: 0.58, g: 0.42, b: 0.42), ambI: 260,
+            sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: true, lanternI: 280, lanternE: 0.30),
+        Key(hour: 20, period: .night, elev: 48, azim: 28,
+            sun: RGB(r: 0.55, g: 0.62, b: 0.88), sunI: 250,
+            amb: RGB(r: 0.28, g: 0.32, b: 0.48), ambI: 240,
+            sky: RGB(r: 0.06, g: 0.08, b: 0.16), lantern: true, lanternI: 820, lanternE: 0.85),
+        Key(hour: 24, period: .night, elev: 48, azim: 28,
+            sun: RGB(r: 0.55, g: 0.62, b: 0.88), sunI: 250,
+            amb: RGB(r: 0.28, g: 0.32, b: 0.48), ambI: 240,
+            sky: RGB(r: 0.06, g: 0.08, b: 0.16), lantern: true, lanternI: 820, lanternE: 0.85),
     ]
 
     static func period(hour: Int) -> Mode {
@@ -106,11 +114,13 @@ enum GardenLighting {
         sunElevation: 68,
         sunAzimuth: -18,
         sunColor: RGB(r: 1.0, g: 0.99, b: 0.96),
-        sunIntensity: 980,
-        ambientColor: RGB(r: 0.93, g: 0.94, b: 0.96),
-        ambientIntensity: 820,
+        sunIntensity: 760,
+        ambientColor: RGB(r: 0.90, g: 0.91, b: 0.93),
+        ambientIntensity: 520,
         sky: RGB(r: 0.74, g: 0.85, b: 0.95),
         lantern: false,
+        lanternIntensity: 0,
+        lanternEmission: 0,
         radioGlowAllowed: false)
 
     static func sample(hour: Int, minute: Int, mode: Mode = .auto, evenLight: Bool = false) -> Sample {
@@ -131,23 +141,10 @@ enum GardenLighting {
         return readable(raw)
     }
 
-    /// Night and predawn stay atmospheric, but Vera has to remain readable
-    /// when Even Light is off. Raise the fill floor without flattening noon.
+    /// Keep night atmospheric. The trellis lantern carries the warm focal
+    /// light; moon and ambient stay soft so the garden is not washed out.
     static func readable(_ sample: Sample) -> Sample {
-        let dark = sample.period == .night || sample.hour < 6.25 || sample.hour >= 20
-        guard dark else { return sample }
-        var lit = sample
-        lit.sunIntensity = max(sample.sunIntensity, 460)
-        lit.ambientIntensity = max(sample.ambientIntensity, 400)
-        lit.ambientColor = RGB(
-            r: max(sample.ambientColor.r, 0.42),
-            g: max(sample.ambientColor.g, 0.44),
-            b: max(sample.ambientColor.b, 0.52))
-        lit.sky = RGB(
-            r: max(sample.sky.r, 0.16),
-            g: max(sample.sky.g, 0.18),
-            b: max(sample.sky.b, 0.28))
-        return lit
+        sample
     }
 
     static func interpolate(hour raw: Double) -> Sample {
@@ -171,6 +168,8 @@ enum GardenLighting {
             ambientIntensity: GardenMath.lerp(a.ambI, b.ambI, t),
             sky: RGB.lerp(a.sky, b.sky, t: t),
             lantern: t < 0.5 ? a.lantern : b.lantern,
+            lanternIntensity: GardenMath.lerp(a.lanternI, b.lanternI, t),
+            lanternEmission: GardenMath.lerp(a.lanternE, b.lanternE, t),
             radioGlowAllowed: period(hour: periodHour) == .night
                 || period(hour: periodHour) == .sunset
                 || hour >= 19)

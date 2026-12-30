@@ -9,6 +9,7 @@ enum GardenAssetPaths {
         "garden_stage.usdz", "prop_tea_table.usdz", "prop_garden_chair.usdz",
         "prop_chaise_lounge.usdz", "prop_side_stool.usdz", "prop_vintage_radio.usdz",
         "prop_teapot.usdz", "prop_teacup.usdz", "prop_hinged_book.usdz",
+        "prop_trellis_lantern.usdz",
     ]
 
     static let animationFiles = [
