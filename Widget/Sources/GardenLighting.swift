@@ -42,6 +42,8 @@ enum GardenLighting {
         var lantern: Bool
         var lanternIntensity: Double
         var lanternEmission: Double
+        var lampIntensity: Double
+        var environmentIntensity: Double
         var radioGlowAllowed: Bool
     }
 
@@ -59,37 +61,54 @@ enum GardenLighting {
         var lantern: Bool
         var lanternI: Double
         var lanternE: Double
+        var lampI: Double
+        var envI: Double
     }
+
+    /// Camera tone mapping. Auto-exposure is off so a dark night cannot
+    /// blow itself out into harsh daylight.
+    static let wantsHDR = true
+    static let wantsExposureAdaptation = false
+    static let exposureOffset = -0.15
+    static let bloomIntensity = 0.18
+    static let bloomThreshold = 0.85
 
     private static let keys: [Key] = [
         Key(hour: 0, period: .night, elev: 18, azim: 28,
-            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 170,
-            amb: RGB(r: 0.22, g: 0.26, b: 0.42), ambI: 200,
-            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 1020, lanternE: 1.0),
+            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 130,
+            amb: RGB(r: 0.18, g: 0.22, b: 0.38), ambI: 130,
+            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 360, lanternE: 0.65,
+            lampI: 240, envI: 0.18),
         Key(hour: 6, period: .morning, elev: 15, azim: -70,
             sun: RGB(r: 1.0, g: 0.82, b: 0.62), sunI: 750,
             amb: RGB(r: 0.75, g: 0.72, b: 0.72), ambI: 350,
-            sky: RGB(r: 0.98, g: 0.80, b: 0.68), lantern: false, lanternI: 40, lanternE: 0.05),
+            sky: RGB(r: 0.98, g: 0.80, b: 0.68), lantern: false, lanternI: 20, lanternE: 0.04,
+            lampI: 0, envI: 0.7),
         Key(hour: 10, period: .day, elev: 65, azim: -20,
             sun: RGB(r: 1.0, g: 0.98, b: 0.94), sunI: 1100,
             amb: RGB(r: 0.85, g: 0.88, b: 0.95), ambI: 450,
-            sky: RGB(r: 0.62, g: 0.80, b: 0.95), lantern: false, lanternI: 0, lanternE: 0),
+            sky: RGB(r: 0.62, g: 0.80, b: 0.95), lantern: false, lanternI: 0, lanternE: 0,
+            lampI: 0, envI: 1.0),
         Key(hour: 15.5, period: .day, elev: 40, azim: 20,
             sun: RGB(r: 1.0, g: 0.90, b: 0.78), sunI: 980,
             amb: RGB(r: 0.80, g: 0.78, b: 0.82), ambI: 400,
-            sky: RGB(r: 0.70, g: 0.78, b: 0.90), lantern: false, lanternI: 0, lanternE: 0),
+            sky: RGB(r: 0.70, g: 0.78, b: 0.90), lantern: false, lanternI: 0, lanternE: 0,
+            lampI: 0, envI: 0.9),
         Key(hour: 16, period: .sunset, elev: 8, azim: 75,
             sun: RGB(r: 1.0, g: 0.55, b: 0.32), sunI: 620,
-            amb: RGB(r: 0.58, g: 0.42, b: 0.42), ambI: 260,
-            sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: true, lanternI: 280, lanternE: 0.30),
+            amb: RGB(r: 0.58, g: 0.42, b: 0.42), ambI: 220,
+            sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: true, lanternI: 180, lanternE: 0.35,
+            lampI: 120, envI: 0.45),
         Key(hour: 20, period: .night, elev: 18, azim: 28,
-            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 170,
-            amb: RGB(r: 0.22, g: 0.26, b: 0.42), ambI: 200,
-            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 1020, lanternE: 1.0),
+            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 130,
+            amb: RGB(r: 0.18, g: 0.22, b: 0.38), ambI: 130,
+            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 360, lanternE: 0.65,
+            lampI: 240, envI: 0.18),
         Key(hour: 24, period: .night, elev: 18, azim: 28,
-            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 170,
-            amb: RGB(r: 0.22, g: 0.26, b: 0.42), ambI: 200,
-            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 1020, lanternE: 1.0),
+            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 130,
+            amb: RGB(r: 0.18, g: 0.22, b: 0.38), ambI: 130,
+            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 360, lanternE: 0.65,
+            lampI: 240, envI: 0.18),
     ]
 
     static func period(hour: Int) -> Mode {
@@ -121,6 +140,8 @@ enum GardenLighting {
         lantern: false,
         lanternIntensity: 0,
         lanternEmission: 0,
+        lampIntensity: 0,
+        environmentIntensity: 1.0,
         radioGlowAllowed: false)
 
     static func sample(hour: Int, minute: Int, mode: Mode = .auto, evenLight: Bool = false) -> Sample {
@@ -170,6 +191,8 @@ enum GardenLighting {
             lantern: t < 0.5 ? a.lantern : b.lantern,
             lanternIntensity: GardenMath.lerp(a.lanternI, b.lanternI, t),
             lanternEmission: GardenMath.lerp(a.lanternE, b.lanternE, t),
+            lampIntensity: GardenMath.lerp(a.lampI, b.lampI, t),
+            environmentIntensity: GardenMath.lerp(a.envI, b.envI, t),
             radioGlowAllowed: period(hour: periodHour) == .night
                 || period(hour: periodHour) == .sunset
                 || hour >= 19)

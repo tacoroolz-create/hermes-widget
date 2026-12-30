@@ -7,6 +7,8 @@ enum GardenLocomotion {
     static let walkSpeedMetersPerSecond = 1.039
     static let playbackTempo = 0.75
     static let sunriseTempo = 0.65
+    /// Seamless stitched yoga-into-stretch clip.
+    static let sunriseSalutationTempo = 0.70
 
     /// Calm standing dwell before an idle fidget, in seconds.
     static let fidgetDwellMin = 25.0

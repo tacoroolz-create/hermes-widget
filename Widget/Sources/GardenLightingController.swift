@@ -1,7 +1,7 @@
 import AppKit
 import SceneKit
 
-/// Drives the garden sun, fill, sky, lantern and radio dial from the Mac clock
+/// Drives the garden sun, fill, sky, lanterns and radio dial from the Mac clock
 /// or from a hamburger-menu override.
 final class GardenLightingController {
     static let modeKey = "veraCity.lighting.mode"
@@ -14,13 +14,17 @@ final class GardenLightingController {
     private let lanternNode = SCNNode()
     private let radioGlowNode = SCNNode()
     private weak var lanternGlass: SCNNode?
+    private var lampNodes: [SCNNode] = []
+    private var lampGlasses: [SCNNode] = []
     private weak var scene: SCNScene?
+    private weak var camera: SCNCamera?
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var musicPlaying = false
 
-    func attach(to scene: SCNScene, radioPosition: GardenVec3) {
+    func attach(to scene: SCNScene, radioPosition: GardenVec3, camera: SCNCamera? = nil) {
         self.scene = scene
+        self.camera = camera
         let sun = SCNLight()
         sun.type = .directional
         sun.castsShadow = false
@@ -37,20 +41,13 @@ final class GardenLightingController {
         ambientNode.name = "GardenAmbient"
         scene.rootNode.addChildNode(ambientNode)
 
-        let lantern = SCNLight()
-        lantern.type = .omni
-        lantern.color = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.48, alpha: 1)
-        lantern.intensity = 0
-        lantern.attenuationStartDistance = 0.6
-        lantern.attenuationEndDistance = 12.0
-        lantern.attenuationFalloffExponent = 1.3
-        lanternNode.light = lantern
+        configureWarmOmni(lanternNode, name: "TrellisLanternLight",
+                          start: 1.0, end: 9.0, exponent: 1.5)
         lanternNode.position = SCNVector3(0.0, -0.30, 0.0)
-        lanternNode.name = "TrellisLanternLight"
 
         let radio = SCNLight()
         radio.type = .omni
-        radio.color = NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.32, alpha: 1)
+        radio.color = NSColor(srgbRed: 1.0, green: 0.72, blue: 0.32, alpha: 1)
         radio.intensity = 0
         radio.attenuationEndDistance = 1.6
         radioGlowNode.light = radio
@@ -58,6 +55,7 @@ final class GardenLightingController {
         radioGlowNode.name = "RadioDialGlow"
         scene.rootNode.addChildNode(radioGlowNode)
 
+        applyCameraTone()
         restorePreferences()
         apply(animated: false)
         startClock()
@@ -97,8 +95,22 @@ final class GardenLightingController {
         apply(animated: false)
     }
 
+    func attachLamppost(to post: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
+        let light = SCNNode()
+        configureWarmOmni(light, name: "GardenLampLight", start: 1.0, end: 8.5, exponent: 1.5)
+        light.position = bulbOffset
+        post.addChildNode(light)
+        lampNodes.append(light)
+        if let glass { lampGlasses.append(glass) }
+        apply(animated: false)
+    }
+
     var lanternWorldPosition: SCNVector3 {
         lanternNode.worldPosition
+    }
+
+    var lampWorldPositions: [SCNVector3] {
+        lampNodes.map(\.worldPosition)
     }
 
     func setMusicPlaying(_ playing: Bool) {
@@ -144,14 +156,50 @@ final class GardenLightingController {
         ambientNode.light?.color = color(sample.ambientColor)
         ambientNode.light?.intensity = CGFloat(sample.ambientIntensity)
         scene?.background.contents = color(sample.sky)
-        lanternNode.light?.intensity = evenLight ? 0 : CGFloat(sample.lanternIntensity)
-        if let glass = lanternGlass {
-            let glow = evenLight ? 0 : sample.lanternEmission
-            glass.geometry?.firstMaterial?.emission.contents = NSColor(
-                srgbRed: 1.0, green: 0.78, blue: 0.48, alpha: CGFloat(glow))
+        scene?.lightingEnvironment.contents = color(sample.sky)
+        scene?.lightingEnvironment.intensity = CGFloat(sample.environmentIntensity)
+        let lanternGlow = evenLight ? 0 : sample.lanternIntensity
+        let lampGlow = evenLight ? 0 : sample.lampIntensity
+        lanternNode.light?.intensity = CGFloat(lanternGlow)
+        for lamp in lampNodes {
+            lamp.light?.intensity = CGFloat(lampGlow)
+        }
+        let emission = evenLight ? 0 : sample.lanternEmission
+        paintGlass(lanternGlass, emission: emission)
+        for glass in lampGlasses {
+            paintGlass(glass, emission: emission)
         }
         SCNTransaction.commit()
         applyRadioGlow(animated: animated, sample: sample)
+    }
+
+    private func applyCameraTone() {
+        guard let camera else { return }
+        camera.wantsHDR = GardenLighting.wantsHDR
+        camera.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
+        camera.exposureOffset = CGFloat(GardenLighting.exposureOffset)
+        camera.bloomIntensity = CGFloat(GardenLighting.bloomIntensity)
+        camera.bloomThreshold = CGFloat(GardenLighting.bloomThreshold)
+        camera.minimumExposure = -1
+        camera.maximumExposure = 1
+    }
+
+    private func configureWarmOmni(_ node: SCNNode, name: String,
+                                   start: CGFloat, end: CGFloat, exponent: CGFloat) {
+        let light = SCNLight()
+        light.type = .omni
+        light.color = NSColor(srgbRed: 1.0, green: 0.68, blue: 0.34, alpha: 1)
+        light.intensity = 0
+        light.attenuationStartDistance = start
+        light.attenuationEndDistance = end
+        light.attenuationFalloffExponent = exponent
+        node.light = light
+        node.name = name
+    }
+
+    private func paintGlass(_ glass: SCNNode?, emission: Double) {
+        glass?.geometry?.firstMaterial?.emission.contents = NSColor(
+            srgbRed: 0.95, green: 0.62, blue: 0.25, alpha: CGFloat(emission))
     }
 
     private func applyRadioGlow(animated: Bool, sample: GardenLighting.Sample? = nil) {
@@ -170,7 +218,7 @@ final class GardenLightingController {
             || mode == .sunset)
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.35 : 0
-        radioGlowNode.light?.intensity = on ? 420 : 0
+        radioGlowNode.light?.intensity = on ? 280 : 0
         SCNTransaction.commit()
     }
 

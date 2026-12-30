@@ -40,9 +40,20 @@ expect(abs(bulb.x - 0.0) < 0.001 && abs(bulb.y - 2.34) < 0.001 && abs(bulb.z + 3
        "lantern bulb world position")
 expect(!GardenLantern.isCenterStage(bulb), "night lantern is not a center-stage light")
 expect(GardenLantern.isCenterStage(GardenVec3(x: 0, y: 0.4, z: 0)), "lawn origin counts as center stage")
-let nightLights = [
-    GardenLantern.bulbWorld(in: layout),
-]
+expect(layout.lampposts.count == 3, "three garden lampposts decoded")
+expect(layout.lampposts.map(\.id) == ["lamp_west", "lamp_east", "lamp_back"], "lamppost ids")
+expect(abs(layout.lampposts[0].position.x + 3.2) < 0.001, "west lamppost x")
+expect(abs(layout.lampposts[1].position.x - 3.2) < 0.001, "east lamppost x")
+expect(abs(layout.lampposts[2].position.z + 2.6) < 0.001, "back lamppost z")
+expect(abs(layout.lampposts[0].bulbOffset.y - 1.85) < 0.001, "lamppost bulb offset")
+expect(GardenLayout.parseLampposts(nil).count == 3, "missing lampposts fall back to three posts")
+let lampBulbs = layout.lampposts.map {
+    GardenVec3(x: $0.position.x + $0.bulbOffset.x,
+               y: $0.position.y + $0.bulbOffset.y,
+               z: $0.position.z + $0.bulbOffset.z)
+}
+let nightLights = [GardenLantern.bulbWorld(in: layout)] + lampBulbs
+expect(nightLights.count == 4, "trellis lantern plus three lampposts")
 expect(nightLights.allSatisfy { !GardenLantern.isCenterStage($0) }, "no center-stage night light")
 expect(layout.prop(id: "chair_vera") != nil && layout.prop(id: "chair_guest") != nil, "two garden chairs")
 expect(layout.anchors.count >= 5, "five anchors")
@@ -151,10 +162,19 @@ let midnight = GardenLighting.sample(hour: 0, minute: 0)
 let predawn = GardenLighting.sample(hour: 5, minute: 0)
 expect(noon.sunIntensity > midnight.sunIntensity, "noon brighter than midnight")
 expect(midnight.lantern && !noon.lantern, "lantern at night only")
-expect(midnight.ambientIntensity >= 180 && midnight.ambientIntensity <= 220, "soft night ambient")
-expect(midnight.sunIntensity >= 150 && midnight.sunIntensity <= 200, "soft night moon")
-expect(midnight.lanternIntensity >= 950 && midnight.lanternIntensity <= 1100, "night lantern intensity")
+expect(midnight.ambientIntensity >= 110 && midnight.ambientIntensity <= 150, "soft night ambient")
+expect(midnight.sunIntensity >= 110 && midnight.sunIntensity <= 150, "soft night moon")
+expect(midnight.lanternIntensity <= 450, "night lantern is a warm glow, not a sun")
+expect(midnight.lanternIntensity >= 320 && midnight.lanternIntensity <= 400, "trellis lantern intensity")
+expect(midnight.lampIntensity >= 220 && midnight.lampIntensity <= 260, "lamppost night intensity")
+expect(midnight.lanternEmission >= 0.55 && midnight.lanternEmission <= 0.75, "candle glass emission")
+expect(midnight.environmentIntensity <= 0.25, "night environment does not wash the garden")
 expect(noon.lanternIntensity == 0, "lantern off at noon")
+expect(noon.lampIntensity == 0, "lampposts off at noon")
+expect(!GardenLighting.wantsExposureAdaptation, "camera auto-exposure stays off")
+expect(GardenLighting.wantsHDR, "HDR tone mapping stays on")
+expect(GardenLighting.bloomIntensity <= 0.20 && GardenLighting.bloomThreshold >= 0.80,
+       "bloom stays subtle")
 expect(GardenLighting.sample(hour: 8, minute: 0, mode: .morning).period == .morning, "override morning")
 expect(GardenLighting.sample(hour: 8, minute: 0, mode: .night).lantern, "override night lantern")
 let dusk = GardenLighting.sample(hour: 19, minute: 30)
@@ -217,18 +237,32 @@ let fidget2 = GardenEmotes.idleFidget(pick: 2, available: ["yoga", "stretch_yawn
 expect(fidget0 != "yoga" && fidget1 != "yoga" && fidget2 != "yoga", "yoga is never scheduled solo")
 expect([fidget0, fidget1, fidget2].contains("sunrise"), "sunrise salutation is an idle choice")
 expect(GardenEmotes.sequence(for: "sunrise") == ["yoga", "stretch_yawn"], "sunrise chains yoga then stretch")
+expect(GardenEmotes.sequence(for: "sunrise", available: ["yoga", "stretch_yawn"]) == ["yoga", "stretch_yawn"],
+       "missing salutation keeps the two-clip fallback")
+expect(GardenEmotes.sequence(for: "sunrise", available: ["sunrise_salutation", "yoga", "stretch_yawn"])
+        == ["sunrise_salutation"], "seamless sunrise salutation is a single clip")
+expect(GardenEmotes.idleFidget(pick: 0, available: ["sunrise_salutation", "look_around"]) != nil,
+       "salutation alone can schedule sunrise")
 expect(GardenEmotes.idleFidget(pick: 0, available: ["stretch"]) == "stretch", "stretch is the fallback fidget")
 expect(!GardenEmotes.loops("yoga") && GardenEmotes.loops("idle"), "fidgets are one-shots")
+expect(!GardenEmotes.loops("sunrise_salutation"), "sunrise salutation is a one-shot")
 expect(abs(GardenEmotes.speed(of: "idle") - 0.75) < 0.0001, "idle plays at 75%")
 expect(abs(GardenEmotes.speed(of: "laugh") - 0.75) < 0.0001, "emotes play at 75%")
 expect(abs(GardenEmotes.speed(of: "yoga", sunrise: true) - 0.65) < 0.0001, "sunrise yoga is 65%")
+expect(abs(GardenEmotes.duration(of: "sunrise_salutation") - 8.17) < 0.0001, "salutation clip duration")
+expect(abs(GardenEmotes.speed(of: "sunrise_salutation") - 0.70) < 0.0001, "salutation plays at 70%")
+expect(abs(GardenEmotes.wallDuration(of: "sunrise_salutation") - (8.17 / 0.70)) < 0.0001,
+       "salutation wall time is about 11.5s")
 expect(abs(GardenEmotes.wallDuration(of: "stretch_yawn") - (5.0 / 0.75)) < 0.0001, "stretch timer uses speed")
+expect(!GardenLocomotion.translatesRoot(clip: "sunrise_salutation"), "salutation stays planted")
 
-expect(GardenAssetPaths.sceneFiles.count == 10, "scene usdz names include the trellis lantern")
+expect(GardenAssetPaths.sceneFiles.count == 11, "scene usdz names include lantern and lampposts")
 expect(GardenAssetPaths.sceneFiles.contains("prop_trellis_lantern.usdz"), "lantern asset listed")
-expect(GardenAssetPaths.animationFiles.count == 13, "thirteen animation clips")
+expect(GardenAssetPaths.sceneFiles.contains("prop_garden_lamppost.usdz"), "lamppost asset listed")
+expect(GardenAssetPaths.animationFiles.count == 14, "fourteen animation clips")
 for name in ["vera_emote_yoga.usdz", "vera_emote_stretch_yawn.usdz", "vera_emote_look_around.usdz",
-             "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz", "vera_emote_bow.usdz"] {
+             "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz", "vera_emote_bow.usdz",
+             "vera_emote_sunrise_salutation.usdz"] {
     expect(GardenAssetPaths.animationFiles.contains(name), "lists \(name)")
 }
 let roots = GardenAssetPaths.candidateRoots(bundleResource: URL(fileURLWithPath: "/Bundle/Resources"), cwd: cwd)

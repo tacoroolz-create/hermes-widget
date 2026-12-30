@@ -31,6 +31,14 @@ struct GardenLayout: Equatable, Sendable {
         var fovDegrees: Double
     }
 
+    struct Lamppost: Equatable, Sendable {
+        var id: String
+        var position: GardenVec3
+        var rotationY: Double
+        var scale: Double
+        var bulbOffset: GardenVec3
+    }
+
     var version: Int
     var veraHeightMeters: Double
     var veraPosition: GardenVec3
@@ -40,6 +48,16 @@ struct GardenLayout: Equatable, Sendable {
     var anchors: [String: Anchor]
     var waypoints: [String: Waypoint]
     var edges: [(String, String)]
+    var lampposts: [Lamppost]
+
+    static let fallbackLampposts: [Lamppost] = [
+        Lamppost(id: "lamp_west", position: GardenVec3(x: -3.2, y: 0, z: 2.2),
+                 rotationY: 0, scale: 1, bulbOffset: GardenVec3(x: 0, y: 1.85, z: 0)),
+        Lamppost(id: "lamp_east", position: GardenVec3(x: 3.2, y: 0, z: 2.2),
+                 rotationY: 0, scale: 1, bulbOffset: GardenVec3(x: 0, y: 1.85, z: 0)),
+        Lamppost(id: "lamp_back", position: GardenVec3(x: 3.3, y: 0, z: -2.6),
+                 rotationY: 0, scale: 1, bulbOffset: GardenVec3(x: 0, y: 1.85, z: 0)),
+    ]
 
     static let requiredProps = [
         "garden_stage", "prop_tea_table", "chair_vera", "chair_guest",
@@ -132,7 +150,31 @@ struct GardenLayout: Equatable, Sendable {
             props: props,
             anchors: anchors,
             waypoints: waypoints,
-            edges: edges)
+            edges: edges,
+            lampposts: parseLampposts(root["garden_lampposts"]))
+    }
+
+    static func parseLampposts(_ raw: Any?) -> [Lamppost] {
+        let items: [[String: Any]]
+        if let typed = raw as? [[String: Any]] {
+            items = typed
+        } else if let anyItems = raw as? [Any] {
+            items = anyItems.compactMap { $0 as? [String: Any] }
+        } else {
+            items = []
+        }
+        guard !items.isEmpty else { return fallbackLampposts }
+        return items.enumerated().map { index, item in
+            let bulb = item["bulb_offset"] == nil
+                ? GardenVec3(x: 0, y: 1.85, z: 0)
+                : vec(item["bulb_offset"], name: "lamppost.bulb_offset")
+            return Lamppost(
+                id: item["id"] as? String ?? "lamp_\(index)",
+                position: vec(item["position"], name: "lamppost.position"),
+                rotationY: double(item["rotationY"]) ?? 0,
+                scale: double(item["scale"]) ?? 1,
+                bulbOffset: bulb)
+        }
     }
 
     func validate() -> [String] {

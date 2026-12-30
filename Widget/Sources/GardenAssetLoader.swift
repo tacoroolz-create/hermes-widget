@@ -21,7 +21,9 @@ enum GardenAssetLoader {
               let url = GardenAssetPaths.resolveUSDZ(asset, root: root),
               let scene = try? SCNScene(url: url, options: [.checkConsistency: false])
         else {
-            return placeholder()
+            let node = placeholder()
+            softenGardenMaterials(node)
+            return node
         }
         let container = SCNNode()
         for child in scene.rootNode.childNodes {
@@ -31,7 +33,25 @@ enum GardenAssetLoader {
             container.addChildNode(scene.rootNode.clone())
         }
         stripEmbeddedLights(container)
+        softenGardenMaterials(container)
         return container
+    }
+
+    /// Garden USDZ materials can be too glossy. Raise roughness and keep
+    /// specular dark so night lanterns read as a warm glow, not wet plastic.
+    static func softenGardenMaterials(_ root: SCNNode) {
+        walk(root) { node in
+            guard let materials = node.geometry?.materials else { return }
+            for material in materials {
+                if let roughness = material.roughness.contents as? NSNumber,
+                   roughness.doubleValue < 0.85 {
+                    material.roughness.contents = 0.88
+                } else if material.roughness.contents == nil {
+                    material.roughness.contents = 0.88
+                }
+                material.specular.contents = NSColor(srgbRed: 0.18, green: 0.16, blue: 0.14, alpha: 1)
+            }
+        }
     }
 
     /// USDZ exports sometimes carry their own lights. Those become stray
@@ -80,7 +100,8 @@ enum GardenAssetLoader {
         node.name = id
         let mat = SCNMaterial()
         mat.lightingModel = .physicallyBased
-        mat.roughness.contents = 0.7
+        mat.roughness.contents = 0.88
+        mat.specular.contents = NSColor(srgbRed: 0.18, green: 0.16, blue: 0.14, alpha: 1)
         switch id {
         case "garden_stage":
             let box = SCNBox(width: 10, height: 0.2, length: 9.8, chamferRadius: 0)
@@ -143,10 +164,30 @@ enum GardenAssetLoader {
             root.addChildNode(spine)
             node.addChildNode(root)
         default:
-            let box = SCNBox(width: 0.12, height: 0.12, length: 0.12, chamferRadius: 0.02)
-            mat.diffuse.contents = NSColor(calibratedWhite: 0.8, alpha: 1)
-            box.materials = [mat]
-            node.geometry = box
+            if id.hasPrefix("lamp_") {
+                let post = SCNCylinder(radius: 0.04, height: 1.7)
+                mat.diffuse.contents = NSColor(calibratedRed: 0.28, green: 0.22, blue: 0.18, alpha: 1)
+                post.materials = [mat]
+                let postNode = SCNNode(geometry: post)
+                postNode.position = SCNVector3(0, 0.85, 0)
+                node.addChildNode(postNode)
+                let glass = SCNSphere(radius: 0.09)
+                let glassMat = SCNMaterial()
+                glassMat.lightingModel = .physicallyBased
+                glassMat.diffuse.contents = NSColor(calibratedRed: 0.95, green: 0.78, blue: 0.48, alpha: 0.55)
+                glassMat.roughness.contents = 0.88
+                glassMat.emission.contents = NSColor(srgbRed: 0.95, green: 0.62, blue: 0.25, alpha: 0.65)
+                glass.materials = [glassMat]
+                let glassNode = SCNNode(geometry: glass)
+                glassNode.name = "LanternGlass"
+                glassNode.position = SCNVector3(0, 1.85, 0)
+                node.addChildNode(glassNode)
+            } else {
+                let box = SCNBox(width: 0.12, height: 0.12, length: 0.12, chamferRadius: 0.02)
+                mat.diffuse.contents = NSColor(calibratedWhite: 0.8, alpha: 1)
+                box.materials = [mat]
+                node.geometry = box
+            }
         }
         return node
     }

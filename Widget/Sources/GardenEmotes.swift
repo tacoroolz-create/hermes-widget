@@ -35,7 +35,15 @@ enum GardenEmotes {
     static let fallbackIdle = Clip(id: "stretch", file: "vera_stretch.usdz", duration: 2.40, loops: false,
                                    speed: GardenLocomotion.playbackTempo)
 
-    /// Yoga is never scheduled alone. The sunrise salutation is yoga, then stretch-yawn.
+    /// Seamless yoga-into-stretch clip. ~8.17s at 24 fps, played at 0.70.
+    static let sunriseSalutation = Clip(
+        id: "sunrise_salutation",
+        file: "vera_emote_sunrise_salutation.usdz",
+        duration: 8.17,
+        loops: false,
+        speed: GardenLocomotion.sunriseSalutationTempo)
+
+    /// Yoga is never scheduled alone. Fallback sunrise is yoga, then stretch-yawn.
     static let sunriseSequence = ["yoga", "stretch_yawn"]
     static let idleFidgetChoices = ["sunrise", "stretch_yawn", "look_around"]
 
@@ -48,6 +56,7 @@ enum GardenEmotes {
 
     static func clip(id: String) -> Clip? {
         if id == fallbackIdle.id { return fallbackIdle }
+        if id == sunriseSalutation.id { return sunriseSalutation }
         return (idleMovements + emotes).first { $0.id == id }
     }
 
@@ -57,6 +66,7 @@ enum GardenEmotes {
 
     static func speed(of id: String, sunrise: Bool = false) -> Double {
         if id == "idle" || id == "walk" { return GardenLocomotion.playbackTempo }
+        if id == sunriseSalutation.id { return GardenLocomotion.sunriseSalutationTempo }
         if sunrise && (id == "yoga" || id == "stretch_yawn") {
             return GardenLocomotion.sunriseTempo
         }
@@ -91,7 +101,8 @@ enum GardenEmotes {
     /// Occasional idle fidgets. Yoga is only returned as part of `sunrise`.
     static func idleFidget(pick: Int, available: [String]) -> String? {
         var choices: [String] = []
-        if available.contains("yoga") && available.contains("stretch_yawn") {
+        if available.contains(sunriseSalutation.id)
+            || (available.contains("yoga") && available.contains("stretch_yawn")) {
             choices.append("sunrise")
         }
         if available.contains("stretch_yawn") { choices.append("stretch_yawn") }
@@ -102,7 +113,11 @@ enum GardenEmotes {
         return available.contains(fallbackIdle.id) ? fallbackIdle.id : nil
     }
 
-    static func sequence(for fidget: String) -> [String] {
-        fidget == "sunrise" ? sunriseSequence : [fidget]
+    static func sequence(for fidget: String, available: [String] = []) -> [String] {
+        guard fidget == "sunrise" else { return [fidget] }
+        if available.contains(sunriseSalutation.id) {
+            return [sunriseSalutation.id]
+        }
+        return sunriseSequence
     }
 }

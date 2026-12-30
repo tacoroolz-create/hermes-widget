@@ -330,6 +330,29 @@
       ]
     ]
   },
+  "garden_lampposts": [
+    {
+      "id": "lamp_west",
+      "position": [-3.2, 0.0, 2.2],
+      "rotationY": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [0.0, 1.85, 0.0]
+    },
+    {
+      "id": "lamp_east",
+      "position": [3.2, 0.0, 2.2],
+      "rotationY": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [0.0, 1.85, 0.0]
+    },
+    {
+      "id": "lamp_back",
+      "position": [3.3, 0.0, -2.6],
+      "rotationY": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [0.0, 1.85, 0.0]
+    }
+  ],
   "measured": {
     "gardenStageSizeMeters": [
       9.981,

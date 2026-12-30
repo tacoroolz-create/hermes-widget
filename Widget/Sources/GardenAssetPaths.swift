@@ -9,7 +9,7 @@ enum GardenAssetPaths {
         "garden_stage.usdz", "prop_tea_table.usdz", "prop_garden_chair.usdz",
         "prop_chaise_lounge.usdz", "prop_side_stool.usdz", "prop_vintage_radio.usdz",
         "prop_teapot.usdz", "prop_teacup.usdz", "prop_hinged_book.usdz",
-        "prop_trellis_lantern.usdz",
+        "prop_trellis_lantern.usdz", "prop_garden_lamppost.usdz",
     ]
 
     static let animationFiles = [
@@ -17,7 +17,7 @@ enum GardenAssetPaths {
         "vera_turn_radio.usdz", "vera_sit_lounge_read.usdz", "vera_stretch.usdz",
         "vera_emote_yoga.usdz", "vera_emote_stretch_yawn.usdz", "vera_emote_look_around.usdz",
         "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz",
-        "vera_emote_bow.usdz",
+        "vera_emote_bow.usdz", "vera_emote_sunrise_salutation.usdz",
     ]
 
     static func candidateRoots(bundleResource: URL?,

@@ -50,7 +50,8 @@ final class GardenSceneController {
             props: [],
             anchors: [:],
             waypoints: [:],
-            edges: [])
+            edges: [],
+            lampposts: GardenLayout.fallbackLampposts)
         assemble()
     }
 
@@ -121,14 +122,19 @@ final class GardenSceneController {
         loadVera()
         let radio = layout.prop(id: "prop_vintage_radio")?.position
             ?? GardenVec3(x: -1.77, y: 0.72, z: -0.47)
-        lighting.attach(to: scene, radioPosition: radio)
-        placeTrellisLantern()
-
         let cam = SCNCamera()
         cam.fieldOfView = CGFloat(layout.camera.fovDegrees)
         cam.zNear = 0.05
         cam.zFar = 80
+        cam.wantsHDR = GardenLighting.wantsHDR
+        cam.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
+        cam.exposureOffset = CGFloat(GardenLighting.exposureOffset)
+        cam.bloomIntensity = CGFloat(GardenLighting.bloomIntensity)
+        cam.bloomThreshold = CGFloat(GardenLighting.bloomThreshold)
         cameraNode.camera = cam
+        lighting.attach(to: scene, radioPosition: radio, camera: cam)
+        placeTrellisLantern()
+        placeGardenLampposts()
         cameraNode.position = scn(layout.camera.position)
         cameraNode.look(at: scn(layout.camera.lookAt))
         cameraNode.name = "GardenCamera"
@@ -163,7 +169,7 @@ final class GardenSceneController {
             ("sit_lounge_read", "vera_sit_lounge_read.usdz"),
             ("stretch", "vera_stretch.usdz"),
         ]
-        for clip in GardenEmotes.idleMovements + GardenEmotes.emotes {
+        for clip in GardenEmotes.idleMovements + GardenEmotes.emotes + [GardenEmotes.sunriseSalutation] {
             others.append((clip.id, clip.file))
         }
         for (clip, file) in others {
@@ -357,6 +363,11 @@ final class GardenSceneController {
 
     private func playSunriseSalutation() {
         sunriseActive = true
+        let sequence = GardenEmotes.sequence(for: "sunrise", available: Array(clipPlayers.keys))
+        if sequence == [GardenEmotes.sunriseSalutation.id] {
+            playOneShot(GardenEmotes.sunriseSalutation.id)
+            return
+        }
         play(clip: "yoga")
         clipFinishWork?.cancel()
         let yogaWait = GardenEmotes.wallDuration(of: "yoga", sunrise: true)
@@ -588,6 +599,30 @@ final class GardenSceneController {
         GardenAssetLoader.stripEmbeddedLights(host)
         let glass = host.childNode(withName: "LanternGlass", recursively: true)
         lighting.attachTrellisLantern(to: host, bulbOffset: scn(bulb), glass: glass)
+    }
+
+    private func placeGardenLampposts() {
+        let posts = layout.lampposts.isEmpty ? GardenLayout.fallbackLampposts : layout.lampposts
+        for post in posts {
+            let node: SCNNode
+            if let root = GardenAssetLoader.resourceRoot(),
+               GardenAssetPaths.resolveUSDZ("prop_garden_lamppost.usdz", root: root) != nil {
+                node = GardenAssetLoader.loadNode(asset: "prop_garden_lamppost.usdz") {
+                    GardenAssetLoader.placeholderProp(id: post.id)
+                }
+            } else {
+                node = GardenAssetLoader.placeholderProp(id: post.id)
+            }
+            node.name = post.id
+            node.position = scn(post.position)
+            node.eulerAngles = SCNVector3(0, post.rotationY, 0)
+            node.scale = SCNVector3(post.scale, post.scale, post.scale)
+            GardenAssetLoader.stripEmbeddedLights(node)
+            scene.rootNode.addChildNode(node)
+            propNodes[post.id] = node
+            let glass = node.childNode(withName: "LanternGlass", recursively: true)
+            lighting.attachLamppost(to: node, bulbOffset: scn(post.bulbOffset), glass: glass)
+        }
     }
 
     private func scn(_ v: GardenVec3) -> SCNVector3 {
