@@ -220,6 +220,38 @@ expect(!GardenFireflies.isVisible(sample: evenNight, evenLight: true), "fireflie
 expect(GardenFireflies.opacity(sample: dusk, evenLight: false) > 0, "fireflies fade in at dusk")
 expect(GardenFireflies.opacity(sample: noon, evenLight: false) == 0, "noon firefly opacity is zero")
 
+expect(GardenDayLife.rootName == "daytimeLifeRoot", "daytime life root name")
+expect(GardenDayLife.butterfliesRootName == "butterfliesRoot", "butterflies root name")
+expect(GardenDayLife.dragonfliesRootName == "dragonfliesRoot", "dragonflies root name")
+expect(GardenDayLife.breezeRootName == "breezeRoot", "breeze root name")
+expect(GardenDayLife.butterflyCount >= 3 && GardenDayLife.butterflyCount <= 4, "three or four butterflies")
+expect(GardenDayLife.butterflies.count == GardenDayLife.butterflyCount, "butterfly specs match count")
+expect(GardenDayLife.dragonflyCount == 2 && GardenDayLife.dragonflies.count == 2, "two dragonflies")
+expect(GardenDayLife.petalCount >= 5 && GardenDayLife.petals.count >= 5, "sparse breeze petals")
+expect(GardenDayLife.ladybugCount == 2 && GardenDayLife.ladybugs.count == 2, "two quiet ladybugs")
+for fly in GardenDayLife.butterflies {
+    expect(fly.flapDuration >= 0.18 && fly.flapDuration <= 0.28, "butterfly flap tempo")
+    expect(fly.pause >= 1.5 && fly.pause <= 3.5, "butterfly hover pause")
+    expect(fly.path.allSatisfy { $0.y >= 0.45 && $0.y <= 1.65 }, "butterfly height over the garden")
+}
+for fly in GardenDayLife.dragonflies {
+    expect(fly.hover >= 2.5 && fly.hover <= 5.0, "dragonfly hover")
+    expect(fly.dart >= 0.6 && fly.dart <= 1.4, "dragonfly dart")
+    expect(fly.path.allSatisfy { $0.y >= 0.85 && $0.y <= 2.10 }, "dragonfly height")
+}
+for petal in GardenDayLife.petals {
+    expect(petal.size >= 0.025 && petal.size <= 0.035, "petal size")
+    expect(petal.duration >= 9 && petal.duration <= 15, "petal drift duration")
+}
+expect(GardenDayLife.isVisible(sample: noon, evenLight: false), "daytime life visible at noon")
+expect(!GardenFireflies.isVisible(sample: noon, evenLight: false), "fireflies stay hidden at noon")
+expect(!GardenDayLife.isVisible(sample: midnight, evenLight: false), "daytime life hidden at night")
+expect(GardenFireflies.isVisible(sample: midnight, evenLight: false), "fireflies visible at night")
+expect(GardenDayLife.isVisible(sample: evenNight, evenLight: true), "even light shows daytime life")
+expect(!GardenFireflies.isVisible(sample: evenNight, evenLight: true), "even light hides fireflies")
+expect(GardenDayLife.opacity(sample: noon, evenLight: false) == 1, "noon daytime life is fully visible")
+expect(GardenDayLife.opacity(sample: midnight, evenLight: false) == 0, "midnight daytime life is hidden")
+
 expect(abs(GardenLocomotion.walkSpeedMetersPerSecond - 1.039) < 0.0001, "walk speed is 75% of CMU stride")
 expect(abs(GardenLocomotion.playbackTempo - 0.75) < 0.0001, "calm playback tempo")
 expect(abs(GardenLocomotion.sunriseTempo - 0.65) < 0.0001, "sunrise playback tempo")

@@ -8,6 +8,7 @@ final class GardenSceneController {
     let cameraNode = SCNNode()
     let lighting = GardenLightingController()
     let fireflies = GardenFireflyController()
+    let daytimeLife = GardenDayLifeController()
     private(set) var layout: GardenLayout
     private var machine = GardenStateMachine()
     private let veraRoot = SCNNode()
@@ -132,19 +133,20 @@ final class GardenSceneController {
         cameraNode.camera = cam
         lighting.onSample = { [weak self] sample, evenLight in
             self?.fireflies.apply(sample: sample, evenLight: evenLight, animated: true)
+            self?.daytimeLife.apply(sample: sample, evenLight: evenLight, animated: true)
         }
         lighting.attach(to: scene, radioPosition: radio, camera: cam)
         placeTrellisLantern()
         placeGardenLampposts()
         scene.rootNode.addChildNode(fireflies.root)
-        fireflies.apply(
-            sample: GardenLighting.sample(
-                hour: Calendar.current.component(.hour, from: Date()),
-                minute: Calendar.current.component(.minute, from: Date()),
-                mode: lighting.mode,
-                evenLight: lighting.evenLight),
-            evenLight: lighting.evenLight,
-            animated: false)
+        scene.rootNode.addChildNode(daytimeLife.root)
+        let now = Date()
+        let hour = Calendar.current.component(.hour, from: now)
+        let minute = Calendar.current.component(.minute, from: now)
+        let sample = GardenLighting.sample(
+            hour: hour, minute: minute, mode: lighting.mode, evenLight: lighting.evenLight)
+        fireflies.apply(sample: sample, evenLight: lighting.evenLight, animated: false)
+        daytimeLife.apply(sample: sample, evenLight: lighting.evenLight, animated: false)
         cameraNode.position = scn(layout.camera.position)
         cameraNode.look(at: scn(layout.camera.lookAt))
         cameraNode.name = "GardenCamera"

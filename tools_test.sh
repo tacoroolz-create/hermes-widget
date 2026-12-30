@@ -97,6 +97,7 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/GardenEmotes.swift \
 		Widget/Sources/GardenLantern.swift \
 		Widget/Sources/GardenFireflies.swift \
+		Widget/Sources/GardenDayLife.swift \
 		Widget/Sources/GardenAssetPaths.swift && build/garden_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \

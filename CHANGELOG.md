@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-30
+- Daytime garden life stays sparse: four butterflies, two dragonflies, a few drifting petals, and two ladybugs. They show in daylight and Even Light, then fade out as dusk fireflies fade in.
 - Night lighting is an intimate warm pool: lantern falloff ends by 4.6 m, the trellis omni is 165, lampposts are 120, night ambient is 40, moonlight is 50, and dusk fireflies blink in the darker corners. Daylight and Even Light keep a neutral exposure and hide the fireflies.
 - Night lighting is a warm even glow: camera auto-exposure stays off, garden materials are rough and low-specular, the trellis lantern omni is 360 with candle-amber glass, and three perimeter lampposts add softer 240 lights. Night moon and ambient sit at 130, and the seamless sunrise salutation clip plays at 0.70 with the yoga-then-stretch chain as fallback.
 - The trellis lantern is the night light source. Its warm omni sits inside the glass at the layout bulb offset, USDZ lights and SceneKit default lighting are stripped, and night moonlight stays soft with no center-stage hotspot.
