@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-30
+- Vera's garden walk is CMU graceful_lady_walk at 1.385 m/s. Standing idle uses graceful_lady_wait, with yoga, stretch-yawn, and look-around fidgets, and laugh, shrug, sad, and bow emotes from chat expressions or the hamburger menu. The root stays planted for every clip except walk.
+
 ## 2026-12-29
 - Vera's garden walk speed is 0.895 m/s, matching the retargeted Walk_Formal_Loop stride so her feet stay planted.
 - Vera City's right pane forces light appearance and draws every button as parchment with charcoal Avenir Next titles, so Dark Mode can no longer paint white labels on beige. The title and section headers use Georgia. Vera's garden root translates only while the walk clip is playing; idle and the other standing clips cancel leftover walks and pin her feet to the lawn.

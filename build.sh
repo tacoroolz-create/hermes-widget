@@ -95,6 +95,12 @@ fi
 if [ -d assets/vera-city/usdz ]; then
 	echo "==> bundling Vera City assets"
 	cp -R assets/vera-city/. "$VERA_CITY/"
+	# Copy every animation USDZ explicitly so a new emote clip cannot be
+	# left behind if the tree copy is later narrowed.
+	if [ -d assets/vera-city/usdz/animations ]; then
+		mkdir -p "$VERA_CITY/usdz/animations"
+		find assets/vera-city/usdz/animations -name '*.usdz' -exec cp {} "$VERA_CITY/usdz/animations/" \;
+	fi
 	find "$VERA_CITY" -name '.gitkeep' -delete
 fi
 

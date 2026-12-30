@@ -19,7 +19,10 @@ final class GardenSceneController {
     private var walkTimer: Timer?
     private var standLockTimer: Timer?
     private var roamTimer: Timer?
+    private var fidgetTimer: Timer?
     private var clipFinishWork: DispatchWorkItem?
+    private var fidgetPick = 0
+    private var restoreClip = "idle"
     private var walkPath: [GardenVec3] = []
     private var walkIndex = 0
     private var walkGoal: String?
@@ -57,10 +60,35 @@ final class GardenSceneController {
         onSnapshot?(machine.snapshot)
         if machine.snapshot.activity == .roam {
             scheduleRoam()
+            scheduleIdleFidget()
         } else {
             roamTimer?.invalidate()
             roamTimer = nil
+            fidgetTimer?.invalidate()
+            fidgetTimer = nil
         }
+    }
+
+    /// Play a one-shot emote. Automatic chat reactions only fire while she
+    /// is standing idle; the hamburger buttons may interrupt a sit or walk.
+    func playEmote(_ id: String, manual: Bool = false) {
+        guard GardenEmotes.emoteIDs.contains(id) || id == GardenEmotes.fallbackIdle.id else { return }
+        if !manual {
+            guard machine.snapshot.activity == .roam, walkTimer == nil, currentClip == "idle" else { return }
+        }
+        if walkTimer != nil {
+            stopWalking(plant: true)
+        }
+        fidgetTimer?.invalidate()
+        fidgetTimer = nil
+        restoreClip = GardenEmotes.loops(machine.snapshot.clip) ? machine.snapshot.clip : "idle"
+        if restoreClip == "walk" { restoreClip = "idle" }
+        playOneShot(id)
+    }
+
+    func playExpression(_ expression: String) {
+        guard let emote = GardenEmotes.emote(forExpression: expression) else { return }
+        playEmote(emote, manual: false)
     }
 
     func requestRoam() {
@@ -110,6 +138,7 @@ final class GardenSceneController {
         veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
         play(clip: "idle")
         scheduleRoam()
+        scheduleIdleFidget()
     }
 
     private func loadVera() {
@@ -125,13 +154,16 @@ final class GardenSceneController {
         scene.rootNode.addChildNode(veraRoot)
 
         attachPlayers(from: veraRoot, clip: "idle")
-        let others: [(String, String)] = [
+        var others: [(String, String)] = [
             ("walk", "vera_walk.usdz"),
             ("sit_chair_tea", "vera_sit_chair_tea.usdz"),
             ("turn_radio", "vera_turn_radio.usdz"),
             ("sit_lounge_read", "vera_sit_lounge_read.usdz"),
             ("stretch", "vera_stretch.usdz"),
         ]
+        for clip in GardenEmotes.idleMovements + GardenEmotes.emotes {
+            others.append((clip.id, clip.file))
+        }
         for (clip, file) in others {
             guard let root = GardenAssetLoader.resourceRoot(),
                   let url = GardenAssetPaths.resolveUSDZ(file, root: root),
@@ -148,9 +180,9 @@ final class GardenSceneController {
                 }
             }
         }
-        for (_, players) in clipPlayers {
+        for (clip, players) in clipPlayers {
             for player in players {
-                player.animation.repeatCount = .greatestFiniteMagnitude
+                player.animation.repeatCount = GardenEmotes.loops(clip) ? .greatestFiniteMagnitude : 1
                 player.animation.isRemovedOnCompletion = false
                 player.animation.blendInDuration = 0.25
                 player.animation.blendOutDuration = 0.25
@@ -273,7 +305,10 @@ final class GardenSceneController {
         if machine.snapshot.activity == .radio || machine.snapshot.activity == .stretch {
             scheduleClipFinish(machine.snapshot.clip, after: machine.snapshot.activity == .stretch ? 2.4 : 2.0)
         }
-        if machine.snapshot.activity == .roam { scheduleRoam() }
+        if machine.snapshot.activity == .roam {
+            scheduleRoam()
+            scheduleIdleFidget()
+        }
     }
 
     private func occupy(_ anchorID: String) {
@@ -296,13 +331,41 @@ final class GardenSceneController {
         SCNTransaction.animationDuration = 0.25
         for (name, players) in clipPlayers {
             let on: CGFloat = name == clip ? 1 : 0
-            for player in players { player.blendFactor = on }
+            for player in players {
+                if on == 1 && !GardenEmotes.loops(name) {
+                    player.stop()
+                    player.play()
+                }
+                player.blendFactor = on
+            }
         }
         SCNTransaction.commit()
         if GardenLocomotion.shouldCancelWalk(playing: clip) {
             lockStanding()
             startStandLock()
         }
+    }
+
+    private func playOneShot(_ clip: String) {
+        play(clip: clip)
+        scheduleOneShotReturn(clip, after: GardenEmotes.duration(of: clip))
+    }
+
+    private func scheduleOneShotReturn(_ clip: String, after delay: TimeInterval) {
+        clipFinishWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.currentClip == clip else { return }
+            let next = self.restoreClip
+            self.restoreClip = "idle"
+            self.play(clip: next)
+            if self.machine.snapshot.activity == .roam {
+                self.scheduleRoam()
+                self.scheduleIdleFidget()
+            }
+        }
+        clipFinishWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Cancel any in-flight translation and pin her to the lawn.
@@ -351,7 +414,10 @@ final class GardenSceneController {
             let cues = self.machine.noteClipFinished(clip)
             self.run(cues)
             self.onSnapshot?(self.machine.snapshot)
-            if self.machine.snapshot.activity == .roam { self.scheduleRoam() }
+            if self.machine.snapshot.activity == .roam {
+                self.scheduleRoam()
+                self.scheduleIdleFidget()
+            }
         }
         clipFinishWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -432,10 +498,38 @@ final class GardenSceneController {
     private func strollSomewhere() {
         roamTimer = nil
         guard machine.snapshot.activity == .roam, walkTimer == nil else { return }
+        guard GardenEmotes.loops(currentClip) else { return }
+        fidgetTimer?.invalidate()
+        fidgetTimer = nil
         roamPick += 1
         let target = machine.roamTarget(excluding: machine.snapshot.waypoint, pick: roamPick)
         machine.noteRoam(to: machine.snapshot.waypoint)
         walk(to: target)
+    }
+
+    private func scheduleIdleFidget() {
+        guard machine.snapshot.activity == .roam, walkTimer == nil else { return }
+        guard currentClip == "idle" else { return }
+        if fidgetTimer != nil { return }
+        let delay = TimeInterval(6 + (fidgetPick % 8))
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            self?.playIdleFidget()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fidgetTimer = timer
+    }
+
+    private func playIdleFidget() {
+        fidgetTimer = nil
+        guard machine.snapshot.activity == .roam, walkTimer == nil, currentClip == "idle" else { return }
+        fidgetPick += 1
+        let available = Array(clipPlayers.keys)
+        guard let clip = GardenEmotes.idleFidget(pick: fidgetPick, available: available) else {
+            scheduleIdleFidget()
+            return
+        }
+        restoreClip = "idle"
+        playOneShot(clip)
     }
 
     private func scn(_ v: GardenVec3) -> SCNVector3 {

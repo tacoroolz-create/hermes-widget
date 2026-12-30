@@ -17,6 +17,7 @@ protocol VeraCityHost: AnyObject {
     func veraCityOpenStations()
     func veraCitySetEvenLight(_ on: Bool)
     func veraCitySetLighting(_ mode: GardenLighting.Mode)
+    func veraCityPlayEmote(_ name: String)
     func veraCityNowPlaying() -> (title: String, active: Bool)
     func veraCityFocusText() -> String?
     func veraCityVoiceEnabled() -> Bool
@@ -103,6 +104,14 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     func setEvenLight(_ on: Bool) {
         garden.lighting.setEvenLight(on)
         refreshEvenLightButtons()
+    }
+
+    func playEmote(_ name: String) {
+        garden.playEmote(name, manual: true)
+    }
+
+    func playExpression(_ expression: String) {
+        garden.playExpression(expression)
     }
 
     // MARK: - Layout
@@ -274,6 +283,15 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             b.identifier = NSUserInterfaceItemIdentifier(mode.rawValue)
             menuStack.addArrangedSubview(b)
         }
+        menuStack.addArrangedSubview(label("Emotes"))
+        let emotes = NSStackView()
+        emotes.spacing = 4
+        for (title, id) in [("Laugh", "laugh"), ("Shrug", "shrug"), ("Sad", "sad"), ("Bow", "bow")] {
+            let b = styledButton(title, #selector(emotePressed(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(id)
+            emotes.addArrangedSubview(b)
+        }
+        menuStack.addArrangedSubview(emotes)
         menuStack.addArrangedSubview(button("Set Up Model…", #selector(modelPressed)))
         menuStack.addArrangedSubview(button("Settings…", #selector(settingsPressed)))
         refreshEvenLightButtons()
@@ -439,6 +457,12 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func backendPressed(_ sender: NSButton) {
         if let id = sender.identifier?.rawValue { host?.veraCitySetBackend(id) }
+    }
+
+    @objc private func emotePressed(_ sender: NSButton) {
+        if let id = sender.identifier?.rawValue {
+            playEmote(id)
+        }
     }
 
     @objc private func lightingPressed(_ sender: NSButton) {

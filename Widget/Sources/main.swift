@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         chat.onExpression = { [weak sprite, weak self] in
             sprite?.set(expression: $0)
             self?.voice.playExpression($0)
+            self?.veraCity?.playExpression($0)
         }
         // The speech timeline's own expression: the reply's dominant mood,
         // fired when audio starts (not when the text streamed in), and neutral
@@ -178,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voice.onExpression = { [weak sprite, weak self] in
             sprite?.set(expression: $0)
             self?.voice.playExpression($0)
+            self?.veraCity?.playExpression($0)
         }
         chat.onReply = { [weak self] text, mood in
             self?.veraCity?.appendVera(text)
@@ -1213,6 +1215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // session opens silently, ready for the speaker's first real turn.
         case .startConversation:
             voice.beginConversation()
+            veraCity?.playEmote("bow")
             endDuck()
         case .endConversation:
             // No endDuck() here: the spoken confirmation ends in onDoneSpeaking,
@@ -2437,6 +2440,10 @@ extension AppDelegate: VeraCityHost {
 
     func veraCitySetEvenLight(_ on: Bool) {
         veraCity?.setEvenLight(on)
+    }
+
+    func veraCityPlayEmote(_ name: String) {
+        veraCity?.playEmote(name)
     }
 
     func veraCityNowPlaying() -> (title: String, active: Bool) {
