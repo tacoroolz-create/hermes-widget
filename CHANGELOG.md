@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-30
+- The Vera City right pane has a Voice menu under the chat: listen on/off, listen now, stop output, voice replies only, voice, microphone, speaker, and voice settings, with a live status line that stays in sync with the menu bar.
+- Vera's garden routine is unhurried: she stays in the center for a few minutes, plays a calm idle movement, sits in the tea chair, stands, then lounges, with smooth turns and no overlapping wander timers. User chat, radio, focus, and emotes cancel the routine and hand back to stillness.
+- Daytime garden life stays sparse: four butterflies, two dragonflies, a few drifting petals, and two ladybugs. They show in daylight and Even Light, then fade out as dusk fireflies fade in.
+- Night lighting is an intimate warm pool: lantern falloff ends by 4.6 m, the trellis omni is 165, lampposts are 120, night ambient is 40, moonlight is 50, and dusk fireflies blink in the darker corners. Daylight and Even Light keep a neutral exposure and hide the fireflies.
+- Night lighting is a warm even glow: camera auto-exposure stays off, garden materials are rough and low-specular, the trellis lantern omni is 360 with candle-amber glass, and three perimeter lampposts add softer 240 lights. Night moon and ambient sit at 130, and the seamless sunrise salutation clip plays at 0.70 with the yoga-then-stretch chain as fallback.
+- The trellis lantern is the night light source. Its warm omni sits inside the glass at the layout bulb offset, USDZ lights and SceneKit default lighting are stripped, and night moonlight stays soft with no center-stage hotspot.
+- Garden tempo is a calm 75%: walk is 1.039 m/s, idle and emotes play at 0.75, and yoga always chains into stretch-yawn at 0.65 as a sunrise salutation. Fidgets wait 25–45s and strolls wait 30–55s. Night lighting is softer moonlight plus a warm trellis lantern; Even Light stays gentle.
+- Vera's garden walk is CMU graceful_lady_walk at 1.385 m/s. Standing idle uses graceful_lady_wait, with yoga, stretch-yawn, and look-around fidgets, and laugh, shrug, sad, and bow emotes from chat expressions or the hamburger menu. The root stays planted for every clip except walk.
+
+## 2026-12-29
+- Vera's garden walk speed is 0.895 m/s, matching the retargeted Walk_Formal_Loop stride so her feet stay planted.
+- Vera City's right pane forces light appearance and draws every button as parchment with charcoal Avenir Next titles, so Dark Mode can no longer paint white labels on beige. The title and section headers use Georgia. Vera's garden root translates only while the walk clip is playing; idle and the other standing clips cancel leftover walks and pin her feet to the lawn.
+- Even Light is a persisted on/off override in the Vera City top bar and hamburger menu. On, the garden uses bright studio daylight; off, lighting returns to the clock or the selected preset. Night and predawn real-time lighting keep a higher fill floor so Vera stays readable. The hamburger panel is beige with black labels in both Light and Dark Mode.
+- Vera City replaces the PS1 chat window with a SceneKit tea garden, a native transcript, real-time lighting, and a desktop-pet hop when the window hides. The existing voice, radio, Spotify, memory, schedule, and focus backends stay in place. USDZ meshes stay off git and are bundled from `assets/vera-city/usdz/` when that folder is on the Mac.
+
 ## 2026-12-04
 - The command closure uses `self` after it has already unwrapped it. Vera's blink range is walked in the order it is written, so [57, 51] runs down from the held pose and back; the idle keyframes and the Swift clock follow that, and the intent harness compiles `Calc.swift` with the matcher.
 - Radio checks the stream before calling it playing: a PLS/M3U is opened, a dead station is skipped, and she tries up to five in that list, then says so. A saved station or a directory name that only sound-alikes what was said asks "did you mean" first; his substring ranking still plays when it hits. Spotify does the same for a weak catalog match, and yes starts it on his Web API player.

@@ -85,6 +85,24 @@ if command -v swiftc >/dev/null 2>&1; then
 		tests/menuscreen/main.swift \
 		Widget/Sources/MenuPlacement.swift \
 		Widget/Sources/ThoughtLayout.swift && build/menuscreen_test"
+	# Foundation only: layout JSON, waypoint graph, garden state, 24h lighting.
+	run "vera city voice menu" "swiftc -o build/voicemenu_test \
+		tests/voicemenu/main.swift \
+		Widget/Sources/VeraCityVoiceMenu.swift && build/voicemenu_test"
+	run "vera city garden" "swiftc -o build/garden_test \
+		tests/garden/main.swift \
+		Widget/Sources/GardenMath.swift \
+		Widget/Sources/GardenLayout.swift \
+		Widget/Sources/GardenPath.swift \
+		Widget/Sources/GardenLighting.swift \
+		Widget/Sources/GardenStateMachine.swift \
+		Widget/Sources/GardenLocomotion.swift \
+		Widget/Sources/GardenEmotes.swift \
+		Widget/Sources/GardenLantern.swift \
+		Widget/Sources/GardenFireflies.swift \
+		Widget/Sources/GardenDayLife.swift \
+		Widget/Sources/GardenRoutine.swift \
+		Widget/Sources/GardenAssetPaths.swift && build/garden_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"
