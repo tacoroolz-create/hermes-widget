@@ -2466,6 +2466,80 @@ extension AppDelegate: VeraCityHost {
 
     func veraCityVoiceEnabled() -> Bool { voice.enabled }
     func veraCityBackendTitle() -> String { Backend.saved }
+
+    func veraCityVoiceSnapshot() -> VeraCityVoiceSnapshot {
+        VeraCityVoiceSnapshot(
+            listenOn: voice.enabled,
+            conversationOpen: voice.conversationOpen,
+            speaking: voice.speaking,
+            backgroundMode: voice.backgroundMode,
+            voiceID: voice.voiceIdentifier,
+            voiceName: currentVoiceName(),
+            voices: voiceChoices(),
+            inputID: voice.inputUID,
+            inputs: deviceChoices(input: true),
+            outputID: voice.outputUID,
+            outputs: deviceChoices(input: false))
+    }
+
+    func veraCityPrepareVoiceMenu() {
+        Voicebox.refresh(voice.voiceboxURL)
+        SpeechService.refreshVoices(voice.voiceboxURL)
+    }
+
+    func veraCityVoiceAction(_ action: VeraCityVoiceAction) {
+        switch action {
+        case .toggleListen:
+            menuToggleVoice()
+            veraCity?.appendSystem(voice.enabled ? "◆ Voice chat on" : "◆ Voice chat off")
+        case .listenNow:
+            menuStartConversation()
+        case .endConversation:
+            menuEndConversation()
+        case .stopOutput:
+            hush()
+        case .toggleBackground:
+            menuToggleBackground()
+        case .selectVoice(let id):
+            voice.voiceIdentifier = id
+            voice.speak("Hey. This is how I sound.", force: true)
+        case .selectInput(let id):
+            voice.inputUID = id
+        case .selectOutput(let id):
+            voice.outputUID = id
+            voice.speak("Hey. You should be hearing me here.", force: true)
+        case .openSettings:
+            menuVoiceSettings()
+        }
+    }
+
+    private func currentVoiceName() -> String {
+        let id = voice.voiceIdentifier
+        if id.isEmpty { return "System Default" }
+        return voiceChoices().first { $0.id == id }?.name ?? id
+    }
+
+    private func voiceChoices() -> [VeraCityVoiceChoice] {
+        var choices = [VeraCityVoiceChoice(id: "", name: "System Default")]
+        choices.append(contentsOf: Voice.voices.map {
+            VeraCityVoiceChoice(id: $0.identifier, name: $0.name)
+        })
+        choices.append(contentsOf: SpeechService.voices.map {
+            VeraCityVoiceChoice(id: Voice.kokoroPrefix + $0.id, name: $0.label)
+        })
+        choices.append(contentsOf: Voicebox.profiles.map {
+            VeraCityVoiceChoice(id: Voice.voiceboxPrefix + $0.id, name: $0.name)
+        })
+        return choices
+    }
+
+    private func deviceChoices(input: Bool) -> [VeraCityVoiceChoice] {
+        var choices = [VeraCityVoiceChoice(id: "", name: "System Default")]
+        choices.append(contentsOf: AudioDevice.list(input: input).map {
+            VeraCityVoiceChoice(id: $0.uid, name: $0.name)
+        })
+        return choices
+    }
 }
 
 // The menu nests, but the state refreshed on open still lives under one flat

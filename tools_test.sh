@@ -86,6 +86,9 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/MenuPlacement.swift \
 		Widget/Sources/ThoughtLayout.swift && build/menuscreen_test"
 	# Foundation only: layout JSON, waypoint graph, garden state, 24h lighting.
+	run "vera city voice menu" "swiftc -o build/voicemenu_test \
+		tests/voicemenu/main.swift \
+		Widget/Sources/VeraCityVoiceMenu.swift && build/voicemenu_test"
 	run "vera city garden" "swiftc -o build/garden_test \
 		tests/garden/main.swift \
 		Widget/Sources/GardenMath.swift \

@@ -22,6 +22,9 @@ protocol VeraCityHost: AnyObject {
     func veraCityFocusText() -> String?
     func veraCityVoiceEnabled() -> Bool
     func veraCityBackendTitle() -> String
+    func veraCityVoiceSnapshot() -> VeraCityVoiceSnapshot
+    func veraCityVoiceAction(_ action: VeraCityVoiceAction)
+    func veraCityPrepareVoiceMenu()
 }
 
 /// Split window: SceneKit garden on the left, status + chat on the right.
@@ -39,6 +42,8 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let menuPanel = NSView()
     private let evenLightBarButton = VeraCityControlButton(title: "Even Light", target: nil, action: nil)
     private let evenLightMenuButton = VeraCityControlButton(title: "Even Light: Off", target: nil, action: nil)
+    private let voiceMenuButton = VeraCityControlButton(title: "Voice ▾", target: nil, action: nil)
+    private let voiceStatus = NSTextField(labelWithString: "Mic Off · System Default")
     private var menuOpen = false
     private var statusTimer: Timer?
     var onHidden: (() -> Void)?
@@ -237,7 +242,19 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         composer.spacing = 6
         input.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let root = NSStackView(views: [header, menuPanel, status, scroll, composer])
+        styleControl(voiceMenuButton, title: "Voice ▾")
+        voiceMenuButton.target = self
+        voiceMenuButton.action = #selector(voiceMenuPressed)
+        voiceStatus.font = Self.sans(12, weight: .medium)
+        voiceStatus.textColor = Self.ink
+        voiceStatus.drawsBackground = false
+        voiceStatus.lineBreakMode = .byTruncatingTail
+        let voiceFooter = NSStackView(views: [voiceMenuButton, voiceStatus])
+        voiceFooter.orientation = .horizontal
+        voiceFooter.alignment = .centerY
+        voiceFooter.spacing = 8
+
+        let root = NSStackView(views: [header, menuPanel, status, scroll, composer, voiceFooter])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 10
@@ -253,6 +270,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
             scroll.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             composer.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
+            voiceFooter.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             header.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             menuPanel.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
         ])
@@ -414,6 +432,17 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         let voiceOn = host?.veraCityVoiceEnabled() ?? false
         voiceDot.layer?.backgroundColor = (voiceOn ? NSColor.systemGreen : NSColor.systemGray).cgColor
+        refreshVoiceFooter()
+    }
+
+    private func refreshVoiceFooter() {
+        let snapshot = host?.veraCityVoiceSnapshot() ?? VeraCityVoiceSnapshot(
+            listenOn: false, conversationOpen: false, speaking: false, backgroundMode: false,
+            voiceID: "", voiceName: "System Default", voices: [],
+            inputID: "", inputs: [], outputID: "", outputs: [])
+        voiceStatus.stringValue = VeraCityVoiceMenu.statusText(snapshot)
+        voiceMenuButton.activeFill = snapshot.listenOn || snapshot.speaking
+        voiceMenuButton.needsDisplay = true
     }
 
     private func append(prefix: String?, text: String) {
@@ -442,7 +471,53 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         host?.veraCitySubmit(text)
     }
 
-    @objc private func micPressed() { host?.veraCityMic() }
+    @objc private func micPressed() {
+        host?.veraCityMic()
+        refreshVoiceFooter()
+    }
+
+    @objc private func voiceMenuPressed() {
+        host?.veraCityPrepareVoiceMenu()
+        let snapshot = host?.veraCityVoiceSnapshot() ?? VeraCityVoiceSnapshot(
+            listenOn: false, conversationOpen: false, speaking: false, backgroundMode: false,
+            voiceID: "", voiceName: "System Default", voices: [],
+            inputID: "", inputs: [], outputID: "", outputs: [])
+        let menu = NSMenu()
+        menu.appearance = NSAppearance(named: .aqua)
+        for item in VeraCityVoiceMenu.items(snapshot) {
+            menu.addItem(menuItem(item))
+        }
+        let origin = NSPoint(x: 0, y: voiceMenuButton.bounds.height + 4)
+        menu.popUp(positioning: nil, at: origin, in: voiceMenuButton)
+        refreshVoiceFooter()
+    }
+
+    private func menuItem(_ model: VeraCityVoiceMenuItem) -> NSMenuItem {
+        let item = NSMenuItem(title: model.title, action: nil, keyEquivalent: "")
+        item.state = model.checked ? .on : .off
+        item.isEnabled = model.enabled
+        if !model.children.isEmpty {
+            let submenu = NSMenu()
+            submenu.appearance = NSAppearance(named: .aqua)
+            for child in model.children {
+                submenu.addItem(menuItem(child))
+            }
+            item.submenu = submenu
+            return item
+        }
+        if let action = model.action {
+            item.target = self
+            item.action = #selector(voiceMenuItemPressed(_:))
+            item.representedObject = VeraCityVoiceActionBox(action)
+        }
+        return item
+    }
+
+    @objc private func voiceMenuItemPressed(_ sender: NSMenuItem) {
+        guard let box = sender.representedObject as? VeraCityVoiceActionBox else { return }
+        host?.veraCityVoiceAction(box.action)
+        refreshVoiceFooter()
+    }
     @objc private func chipChat() { host?.veraCityChip("chat") }
     @objc private func chipRadio() { host?.veraCityChip("radio") }
     @objc private func chipFocus() { host?.veraCityChip("focus") }
@@ -497,6 +572,12 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         scnView.isPlaying = true
         onShown?()
     }
+}
+
+/// Boxes a voice action for NSMenuItem.representedObject.
+private final class VeraCityVoiceActionBox: NSObject {
+    let action: VeraCityVoiceAction
+    init(_ action: VeraCityVoiceAction) { self.action = action }
 }
 
 /// Borderless parchment button. System bezels paint Dark Mode white titles

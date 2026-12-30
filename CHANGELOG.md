@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-30
+- The Vera City right pane has a Voice menu under the chat: listen on/off, listen now, stop output, voice replies only, voice, microphone, speaker, and voice settings, with a live status line that stays in sync with the menu bar.
 - Vera's garden routine is unhurried: she stays in the center for a few minutes, plays a calm idle movement, sits in the tea chair, stands, then lounges, with smooth turns and no overlapping wander timers. User chat, radio, focus, and emotes cancel the routine and hand back to stillness.
 - Daytime garden life stays sparse: four butterflies, two dragonflies, a few drifting petals, and two ladybugs. They show in daylight and Even Light, then fade out as dusk fireflies fade in.
 - Night lighting is an intimate warm pool: lantern falloff ends by 4.6 m, the trellis omni is 165, lampposts are 120, night ambient is 40, moonlight is 50, and dusk fireflies blink in the darker corners. Daylight and Even Light keep a neutral exposure and hide the fireflies.
