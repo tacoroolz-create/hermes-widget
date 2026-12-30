@@ -44,6 +44,10 @@ enum GardenLighting {
         var lanternEmission: Double
         var lampIntensity: Double
         var environmentIntensity: Double
+        var exposureOffset: Double
+        var bloomIntensity: Double
+        var bloomThreshold: Double
+        var fireflyOpacity: Double
         var radioGlowAllowed: Bool
     }
 
@@ -63,52 +67,66 @@ enum GardenLighting {
         var lanternE: Double
         var lampI: Double
         var envI: Double
+        var exposure: Double
+        var bloomI: Double
+        var bloomT: Double
+        var firefly: Double
     }
 
     /// Camera tone mapping. Auto-exposure is off so a dark night cannot
     /// blow itself out into harsh daylight.
     static let wantsHDR = true
     static let wantsExposureAdaptation = false
-    static let exposureOffset = -0.15
-    static let bloomIntensity = 0.18
-    static let bloomThreshold = 0.85
+    static let dayExposureOffset = 0.0
+    static let nightExposureOffset = -0.65
+    static let dayBloomIntensity = 0.12
+    static let nightBloomIntensity = 0.28
+    static let dayBloomThreshold = 0.90
+    static let nightBloomThreshold = 0.72
+
+    /// Intimate lantern pools. The garden is about 8 m across, so a 9 m
+    /// falloff used to light every corner at once.
+    static let lanternAttenuationStart = 0.35
+    static let lanternAttenuationEnd = 4.6
+    static let lampAttenuationEnd = 4.2
+    static let attenuationFalloffExponent = 2.0
 
     private static let keys: [Key] = [
         Key(hour: 0, period: .night, elev: 18, azim: 28,
-            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 130,
-            amb: RGB(r: 0.18, g: 0.22, b: 0.38), ambI: 130,
-            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 360, lanternE: 0.65,
-            lampI: 240, envI: 0.18),
+            sun: RGB(r: 0.55, g: 0.65, b: 0.88), sunI: 50,
+            amb: RGB(r: 0.14, g: 0.18, b: 0.34), ambI: 40,
+            sky: RGB(r: 0.03, g: 0.04, b: 0.09), lantern: true, lanternI: 165, lanternE: 0.45,
+            lampI: 120, envI: 0.04, exposure: -0.65, bloomI: 0.28, bloomT: 0.72, firefly: 1),
         Key(hour: 6, period: .morning, elev: 15, azim: -70,
             sun: RGB(r: 1.0, g: 0.82, b: 0.62), sunI: 750,
             amb: RGB(r: 0.75, g: 0.72, b: 0.72), ambI: 350,
-            sky: RGB(r: 0.98, g: 0.80, b: 0.68), lantern: false, lanternI: 20, lanternE: 0.04,
-            lampI: 0, envI: 0.7),
+            sky: RGB(r: 0.98, g: 0.80, b: 0.68), lantern: false, lanternI: 12, lanternE: 0.03,
+            lampI: 0, envI: 0.7, exposure: 0, bloomI: 0.12, bloomT: 0.90, firefly: 0),
         Key(hour: 10, period: .day, elev: 65, azim: -20,
             sun: RGB(r: 1.0, g: 0.98, b: 0.94), sunI: 1100,
             amb: RGB(r: 0.85, g: 0.88, b: 0.95), ambI: 450,
             sky: RGB(r: 0.62, g: 0.80, b: 0.95), lantern: false, lanternI: 0, lanternE: 0,
-            lampI: 0, envI: 1.0),
+            lampI: 0, envI: 1.0, exposure: 0, bloomI: 0.12, bloomT: 0.90, firefly: 0),
         Key(hour: 15.5, period: .day, elev: 40, azim: 20,
             sun: RGB(r: 1.0, g: 0.90, b: 0.78), sunI: 980,
             amb: RGB(r: 0.80, g: 0.78, b: 0.82), ambI: 400,
             sky: RGB(r: 0.70, g: 0.78, b: 0.90), lantern: false, lanternI: 0, lanternE: 0,
-            lampI: 0, envI: 0.9),
+            lampI: 0, envI: 0.9, exposure: 0, bloomI: 0.12, bloomT: 0.90, firefly: 0),
         Key(hour: 16, period: .sunset, elev: 8, azim: 75,
             sun: RGB(r: 1.0, g: 0.55, b: 0.32), sunI: 620,
-            amb: RGB(r: 0.58, g: 0.42, b: 0.42), ambI: 220,
-            sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: true, lanternI: 180, lanternE: 0.35,
-            lampI: 120, envI: 0.45),
+            amb: RGB(r: 0.58, g: 0.42, b: 0.42), ambI: 160,
+            sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: true, lanternI: 70, lanternE: 0.22,
+            lampI: 50, envI: 0.16, exposure: -0.22, bloomI: 0.20, bloomT: 0.80, firefly: 0.35),
         Key(hour: 20, period: .night, elev: 18, azim: 28,
-            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 130,
-            amb: RGB(r: 0.18, g: 0.22, b: 0.38), ambI: 130,
-            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 360, lanternE: 0.65,
-            lampI: 240, envI: 0.18),
+            sun: RGB(r: 0.55, g: 0.65, b: 0.88), sunI: 50,
+            amb: RGB(r: 0.14, g: 0.18, b: 0.34), ambI: 40,
+            sky: RGB(r: 0.03, g: 0.04, b: 0.09), lantern: true, lanternI: 165, lanternE: 0.45,
+            lampI: 120, envI: 0.04, exposure: -0.65, bloomI: 0.28, bloomT: 0.72, firefly: 1),
         Key(hour: 24, period: .night, elev: 18, azim: 28,
-            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 130,
-            amb: RGB(r: 0.18, g: 0.22, b: 0.38), ambI: 130,
-            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 360, lanternE: 0.65,
-            lampI: 240, envI: 0.18),
+            sun: RGB(r: 0.55, g: 0.65, b: 0.88), sunI: 50,
+            amb: RGB(r: 0.14, g: 0.18, b: 0.34), ambI: 40,
+            sky: RGB(r: 0.03, g: 0.04, b: 0.09), lantern: true, lanternI: 165, lanternE: 0.45,
+            lampI: 120, envI: 0.04, exposure: -0.65, bloomI: 0.28, bloomT: 0.72, firefly: 1),
     ]
 
     static func period(hour: Int) -> Mode {
@@ -142,6 +160,10 @@ enum GardenLighting {
         lanternEmission: 0,
         lampIntensity: 0,
         environmentIntensity: 1.0,
+        exposureOffset: 0,
+        bloomIntensity: 0.12,
+        bloomThreshold: 0.90,
+        fireflyOpacity: 0,
         radioGlowAllowed: false)
 
     static func sample(hour: Int, minute: Int, mode: Mode = .auto, evenLight: Bool = false) -> Sample {
@@ -193,6 +215,10 @@ enum GardenLighting {
             lanternEmission: GardenMath.lerp(a.lanternE, b.lanternE, t),
             lampIntensity: GardenMath.lerp(a.lampI, b.lampI, t),
             environmentIntensity: GardenMath.lerp(a.envI, b.envI, t),
+            exposureOffset: GardenMath.lerp(a.exposure, b.exposure, t),
+            bloomIntensity: GardenMath.lerp(a.bloomI, b.bloomI, t),
+            bloomThreshold: GardenMath.lerp(a.bloomT, b.bloomT, t),
+            fireflyOpacity: GardenMath.lerp(a.firefly, b.firefly, t),
             radioGlowAllowed: period(hour: periodHour) == .night
                 || period(hour: periodHour) == .sunset
                 || hour >= 19)

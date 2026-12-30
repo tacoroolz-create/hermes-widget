@@ -21,6 +21,7 @@ final class GardenLightingController {
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var musicPlaying = false
+    var onSample: ((GardenLighting.Sample, Bool) -> Void)?
 
     func attach(to scene: SCNScene, radioPosition: GardenVec3, camera: SCNCamera? = nil) {
         self.scene = scene
@@ -42,7 +43,9 @@ final class GardenLightingController {
         scene.rootNode.addChildNode(ambientNode)
 
         configureWarmOmni(lanternNode, name: "TrellisLanternLight",
-                          start: 1.0, end: 9.0, exponent: 1.5)
+                          start: CGFloat(GardenLighting.lanternAttenuationStart),
+                          end: CGFloat(GardenLighting.lanternAttenuationEnd),
+                          exponent: CGFloat(GardenLighting.attenuationFalloffExponent))
         lanternNode.position = SCNVector3(0.0, -0.30, 0.0)
 
         let radio = SCNLight()
@@ -55,7 +58,6 @@ final class GardenLightingController {
         radioGlowNode.name = "RadioDialGlow"
         scene.rootNode.addChildNode(radioGlowNode)
 
-        applyCameraTone()
         restorePreferences()
         apply(animated: false)
         startClock()
@@ -97,7 +99,10 @@ final class GardenLightingController {
 
     func attachLamppost(to post: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
         let light = SCNNode()
-        configureWarmOmni(light, name: "GardenLampLight", start: 1.0, end: 8.5, exponent: 1.5)
+        configureWarmOmni(light, name: "GardenLampLight",
+                          start: CGFloat(GardenLighting.lanternAttenuationStart),
+                          end: CGFloat(GardenLighting.lampAttenuationEnd),
+                          exponent: CGFloat(GardenLighting.attenuationFalloffExponent))
         light.position = bulbOffset
         post.addChildNode(light)
         lampNodes.append(light)
@@ -169,17 +174,19 @@ final class GardenLightingController {
         for glass in lampGlasses {
             paintGlass(glass, emission: emission)
         }
+        applyCameraTone(sample)
         SCNTransaction.commit()
         applyRadioGlow(animated: animated, sample: sample)
+        onSample?(sample, evenLight)
     }
 
-    private func applyCameraTone() {
+    private func applyCameraTone(_ sample: GardenLighting.Sample) {
         guard let camera else { return }
         camera.wantsHDR = GardenLighting.wantsHDR
         camera.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
-        camera.exposureOffset = CGFloat(GardenLighting.exposureOffset)
-        camera.bloomIntensity = CGFloat(GardenLighting.bloomIntensity)
-        camera.bloomThreshold = CGFloat(GardenLighting.bloomThreshold)
+        camera.exposureOffset = CGFloat(sample.exposureOffset)
+        camera.bloomIntensity = CGFloat(sample.bloomIntensity)
+        camera.bloomThreshold = CGFloat(sample.bloomThreshold)
         camera.minimumExposure = -1
         camera.maximumExposure = 1
     }
@@ -188,7 +195,7 @@ final class GardenLightingController {
                                    start: CGFloat, end: CGFloat, exponent: CGFloat) {
         let light = SCNLight()
         light.type = .omni
-        light.color = NSColor(srgbRed: 1.0, green: 0.68, blue: 0.34, alpha: 1)
+        light.color = NSColor(srgbRed: 1.0, green: 0.65, blue: 0.30, alpha: 1)
         light.intensity = 0
         light.attenuationStartDistance = start
         light.attenuationEndDistance = end

@@ -7,6 +7,7 @@ final class GardenSceneController {
     let scene = SCNScene()
     let cameraNode = SCNNode()
     let lighting = GardenLightingController()
+    let fireflies = GardenFireflyController()
     private(set) var layout: GardenLayout
     private var machine = GardenStateMachine()
     private let veraRoot = SCNNode()
@@ -128,13 +129,22 @@ final class GardenSceneController {
         cam.zFar = 80
         cam.wantsHDR = GardenLighting.wantsHDR
         cam.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
-        cam.exposureOffset = CGFloat(GardenLighting.exposureOffset)
-        cam.bloomIntensity = CGFloat(GardenLighting.bloomIntensity)
-        cam.bloomThreshold = CGFloat(GardenLighting.bloomThreshold)
         cameraNode.camera = cam
+        lighting.onSample = { [weak self] sample, evenLight in
+            self?.fireflies.apply(sample: sample, evenLight: evenLight, animated: true)
+        }
         lighting.attach(to: scene, radioPosition: radio, camera: cam)
         placeTrellisLantern()
         placeGardenLampposts()
+        scene.rootNode.addChildNode(fireflies.root)
+        fireflies.apply(
+            sample: GardenLighting.sample(
+                hour: Calendar.current.component(.hour, from: Date()),
+                minute: Calendar.current.component(.minute, from: Date()),
+                mode: lighting.mode,
+                evenLight: lighting.evenLight),
+            evenLight: lighting.evenLight,
+            animated: false)
         cameraNode.position = scn(layout.camera.position)
         cameraNode.look(at: scn(layout.camera.lookAt))
         cameraNode.name = "GardenCamera"

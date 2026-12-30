@@ -176,7 +176,7 @@ enum GardenAssetLoader {
                 glassMat.lightingModel = .physicallyBased
                 glassMat.diffuse.contents = NSColor(calibratedRed: 0.95, green: 0.78, blue: 0.48, alpha: 0.55)
                 glassMat.roughness.contents = 0.88
-                glassMat.emission.contents = NSColor(srgbRed: 0.95, green: 0.62, blue: 0.25, alpha: 0.65)
+                glassMat.emission.contents = NSColor(srgbRed: 0.95, green: 0.62, blue: 0.25, alpha: 0.45)
                 glass.materials = [glassMat]
                 let glassNode = SCNNode(geometry: glass)
                 glassNode.name = "LanternGlass"

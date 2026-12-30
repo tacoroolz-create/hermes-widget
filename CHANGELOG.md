@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-30
+- Night lighting is an intimate warm pool: lantern falloff ends by 4.6 m, the trellis omni is 165, lampposts are 120, night ambient is 40, moonlight is 50, and dusk fireflies blink in the darker corners. Daylight and Even Light keep a neutral exposure and hide the fireflies.
 - Night lighting is a warm even glow: camera auto-exposure stays off, garden materials are rough and low-specular, the trellis lantern omni is 360 with candle-amber glass, and three perimeter lampposts add softer 240 lights. Night moon and ambient sit at 130, and the seamless sunrise salutation clip plays at 0.70 with the yoga-then-stretch chain as fallback.
 - The trellis lantern is the night light source. Its warm omni sits inside the glass at the layout bulb offset, USDZ lights and SceneKit default lighting are stripped, and night moonlight stays soft with no center-stage hotspot.
 - Garden tempo is a calm 75%: walk is 1.039 m/s, idle and emotes play at 0.75, and yoga always chains into stretch-yawn at 0.65 as a sunrise salutation. Fidgets wait 25–45s and strolls wait 30–55s. Night lighting is softer moonlight plus a warm trellis lantern; Even Light stays gentle.
