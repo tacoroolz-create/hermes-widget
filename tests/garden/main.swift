@@ -47,6 +47,7 @@ expect(abs(layout.lampposts[1].position.x - 3.2) < 0.001, "east lamppost x")
 expect(abs(layout.lampposts[2].position.z + 2.6) < 0.001, "back lamppost z")
 expect(abs(layout.lampposts[0].bulbOffset.y - 1.85) < 0.001, "lamppost bulb offset")
 expect(GardenLayout.parseLampposts(nil).count == 3, "missing lampposts fall back to three posts")
+expect(GardenLayout.parseLampposts([]).isEmpty, "an explicit empty lamppost list stays empty")
 let lampBulbs = layout.lampposts.map {
     GardenVec3(x: $0.position.x + $0.bulbOffset.x,
                y: $0.position.y + $0.bulbOffset.y,

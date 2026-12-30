@@ -103,6 +103,7 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/GardenDayLife.swift \
 		Widget/Sources/GardenRoutine.swift \
 		Widget/Sources/GardenTimeOfDay.swift \
+		Widget/Sources/GardenRoster.swift \
 		Widget/Sources/GardenAssetPaths.swift && build/garden_test"
 	run "vera city companion" "swiftc -o build/companion_test \
 		tests/companion/main.swift \
@@ -124,6 +125,7 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/GardenEmotes.swift \
 		Widget/Sources/GardenFireflies.swift \
 		Widget/Sources/GardenDayLife.swift \
+		Widget/Sources/GardenRoster.swift \
 		Widget/Sources/GardenAssetPaths.swift && build/companion_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \

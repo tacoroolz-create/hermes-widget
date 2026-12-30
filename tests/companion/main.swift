@@ -24,6 +24,7 @@ func expect(_ cond: Bool, _ message: String) {
     if !cond { fail(message) }
 }
 
+let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let camera = GardenLayout.Camera(
     position: GardenVec3(x: 4.6, y: 5.4, z: 9.2),
     lookAt: GardenVec3(x: -0.2, y: 0.55, z: -0.1),
@@ -196,5 +197,58 @@ let live = GardenMusicPanel.Snapshot(
 expect(GardenMusicPanel.nowPlayingTitle(live) == "Night Garden", "active card shows the track")
 expect(live.stations.first?.name == "Lofi", "station pills keep names")
 expect(GardenMusicPanel.Source.radio.menuTitle == "Radio", "radio source title")
+
+expect(GardenRoster.character(raw: nil) == .vera, "character defaults to Vera")
+expect(GardenRoster.stage(raw: nil) == .teaGarden, "stage defaults to Tea Garden")
+expect(GardenRoster.character(raw: "mia") == .mia, "Mia restores from defaults")
+expect(GardenRoster.stage(raw: "synthwaveApartment") == .synthwaveApartment, "apartment restores from defaults")
+expect(GardenRoster.Character.vera.readingPropFile == "prop_hinged_book.usdz", "Vera reads the hinged book")
+expect(GardenRoster.Character.mia.readingPropFile == "prop_tablet.usdz", "Mia reads the tablet")
+expect(GardenRoster.Character.vera.readingPropFile == "prop_hinged_book.usdz"
+        && GardenRoster.Stage.synthwaveApartment.isOutdoor == false,
+       "reading prop follows character, not stage")
+expect(GardenRoster.Character.mia.readingPropFile == "prop_tablet.usdz"
+        && GardenRoster.Stage.teaGarden.isOutdoor,
+       "Mia keeps the tablet in the tea garden")
+expect(GardenRoster.Stage.teaGarden.showsFireflies && GardenRoster.Stage.teaGarden.showsDayLife
+        && GardenRoster.Stage.teaGarden.showsLanterns, "tea garden keeps outdoor atmosphere")
+expect(!GardenRoster.Stage.synthwaveApartment.showsFireflies
+        && !GardenRoster.Stage.synthwaveApartment.showsDayLife
+        && !GardenRoster.Stage.synthwaveApartment.showsLanterns,
+       "apartment hides outdoor lanterns, fireflies, and daytime life")
+expect(GardenRoster.Character.vera.dressPickerEnabled, "dress picker stays available for Vera")
+expect(!GardenRoster.Character.mia.dressPickerEnabled, "dress picker hides for Mia")
+expect(GardenRoster.clipFile(character: .mia, veraFile: "vera_idle.usdz") == "mia_idle.usdz",
+       "Mia idle clip swaps the prefix")
+expect(GardenRoster.clipFile(character: .vera, veraFile: "vera_emote_dance.usdz") == "vera_emote_dance.usdz",
+       "Vera dance clip stays on the Vera prefix")
+let suite = "veraCity.roster.test"
+let defaults = UserDefaults(suiteName: suite)!
+defaults.removePersistentDomain(forName: suite)
+GardenRoster.persist(GardenRoster.Selection(character: .mia, stage: .synthwaveApartment), defaults: defaults)
+let restored = GardenRoster.restore(defaults: defaults)
+expect(restored.character == .mia && restored.stage == .synthwaveApartment, "character and stage persist independently")
+GardenRoster.persist(GardenRoster.Selection(character: .vera, stage: .synthwaveApartment), defaults: defaults)
+let mixed = GardenRoster.restore(defaults: defaults)
+expect(mixed.character == .vera && mixed.stage == .synthwaveApartment, "Vera can stand in the apartment")
+defaults.removePersistentDomain(forName: suite)
+let nightIndoor = GardenLighting.indoorSample(from: GardenLighting.sample(hour: 22, minute: 0), evenLight: false)
+expect(nightIndoor.ambientIntensity >= 140, "apartment night stays readable")
+expect(!nightIndoor.lantern && nightIndoor.fireflyOpacity == 0, "apartment night hides garden lanterns and fireflies")
+expect(nightIndoor.sunIntensity > 0 && nightIndoor.ambientIntensity > 0, "apartment night is never pitch black")
+let evenIndoor = GardenLighting.indoorSample(from: GardenLighting.evenStudio, evenLight: true)
+expect(evenIndoor.ambientIntensity < 500, "apartment even light does not wash out")
+let apartmentURL = GardenAssetPaths.layoutURL(
+    stage: .synthwaveApartment, bundleResource: nil, cwd: cwd)
+expect(apartmentURL != nil, "apartment layout is on disk")
+if let apartmentURL {
+    let apartment = try! GardenLayout.load(from: apartmentURL)
+    expect(apartment.validate().isEmpty, "apartment layout validates: \(apartment.validate())")
+    expect(apartment.lampposts.isEmpty, "apartment layout has no garden lampposts")
+    expect(apartment.anchors["tablet_rest"] != nil, "apartment layout includes tablet_rest")
+    expect(apartment.waypoints["wp_center"] != nil, "apartment keeps the garden waypoint graph")
+}
+expect(GardenClickMenu.items(lock: GardenLock(), character: .mia).first?.title == "Mia",
+       "click menu title follows the selected character")
 
 print("companion tests passed")

@@ -60,6 +60,12 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let wildlifeSlider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
     private let swayButton = VeraCityControlButton(title: "Sway to Music: On", target: nil, action: nil)
     private let catButton = VeraCityControlButton(title: "Garden Cat: On", target: nil, action: nil)
+    private let dressLabel = NSTextField(labelWithString: "Dress")
+    private let dressStack = NSStackView()
+    private let veraCharacterButton = VeraCityControlButton(title: "Vera", target: nil, action: nil)
+    private let miaCharacterButton = VeraCityControlButton(title: "Mia", target: nil, action: nil)
+    private let gardenStageButton = VeraCityControlButton(title: "Tea Garden", target: nil, action: nil)
+    private let apartmentStageButton = VeraCityControlButton(title: "Synthwave Apartment", target: nil, action: nil)
     private let toastLabel = NSTextField(labelWithString: "")
     private let focusLabel = NSTextField(labelWithString: "")
     private let voiceDot = NSView()
@@ -336,6 +342,26 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.addArrangedSubview(button("Schedule…", #selector(schedulePressed)))
         menuStack.addArrangedSubview(button("Memory…", #selector(memoryPressed)))
         menuStack.addArrangedSubview(button("Focus 20m", #selector(chipFocus)))
+        menuStack.addArrangedSubview(label("Character"))
+        veraCharacterButton.target = self
+        veraCharacterButton.action = #selector(veraCharacterPressed)
+        styleControl(veraCharacterButton, title: "Vera", active: true)
+        miaCharacterButton.target = self
+        miaCharacterButton.action = #selector(miaCharacterPressed)
+        styleControl(miaCharacterButton, title: "Mia")
+        let characters = NSStackView(views: [veraCharacterButton, miaCharacterButton])
+        characters.spacing = 4
+        menuStack.addArrangedSubview(characters)
+        menuStack.addArrangedSubview(label("Stage"))
+        gardenStageButton.target = self
+        gardenStageButton.action = #selector(gardenStagePressed)
+        styleControl(gardenStageButton, title: "Tea Garden", active: true)
+        apartmentStageButton.target = self
+        apartmentStageButton.action = #selector(apartmentStagePressed)
+        styleControl(apartmentStageButton, title: "Synthwave Apartment")
+        let stages = NSStackView(views: [gardenStageButton, apartmentStageButton])
+        stages.spacing = 4
+        menuStack.addArrangedSubview(stages)
         menuStack.addArrangedSubview(label("Lighting"))
         evenLightMenuButton.target = self
         evenLightMenuButton.action = #selector(evenLightPressed)
@@ -393,17 +419,19 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         catButton.setButtonType(.toggle)
         styleMenuButton(catButton, title: "Garden Cat: On")
         menuStack.addArrangedSubview(catButton)
-        menuStack.addArrangedSubview(label("Dress"))
-        let dresses = NSStackView()
-        dresses.spacing = 4
-        dresses.orientation = .vertical
-        dresses.alignment = .leading
+        dressLabel.font = Self.serif(13, weight: .semibold)
+        dressLabel.textColor = Self.ink
+        dressLabel.drawsBackground = false
+        menuStack.addArrangedSubview(dressLabel)
+        dressStack.spacing = 4
+        dressStack.orientation = .vertical
+        dressStack.alignment = .leading
         for preset in GardenWardrobe.Preset.allCases {
             let b = styledButton(preset.menuTitle, #selector(dressPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(preset.rawValue)
-            dresses.addArrangedSubview(b)
+            dressStack.addArrangedSubview(b)
         }
-        menuStack.addArrangedSubview(dresses)
+        menuStack.addArrangedSubview(dressStack)
         menuStack.addArrangedSubview(label("Emotes"))
         let emotes = NSStackView()
         emotes.spacing = 4
@@ -755,6 +783,22 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         garden.setCatVisible(!garden.catVisible)
         refreshCompanionButtons()
     }
+    @objc private func veraCharacterPressed() {
+        garden.setCharacter(.vera)
+        refreshCompanionButtons()
+    }
+    @objc private func miaCharacterPressed() {
+        garden.setCharacter(.mia)
+        refreshCompanionButtons()
+    }
+    @objc private func gardenStagePressed() {
+        garden.setStage(.teaGarden)
+        refreshCompanionButtons()
+    }
+    @objc private func apartmentStagePressed() {
+        garden.setStage(.synthwaveApartment)
+        refreshCompanionButtons()
+    }
     @objc private func dressPressed(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue else { return }
         garden.setDress(GardenWardrobe.preset(raw: raw))
@@ -801,7 +845,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func presentVeraMenu(at point: NSPoint) {
         let menu = NSMenu()
         menu.appearance = NSAppearance(named: .aqua)
-        for item in GardenClickMenu.items(lock: garden.lock) {
+        for item in GardenClickMenu.items(lock: garden.lock, character: garden.character) {
             menu.addItem(clickMenuItem(item))
         }
         menu.popUp(positioning: nil, at: point, in: scnView)
@@ -854,6 +898,23 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
                      active: garden.catVisible)
         catButton.target = self
         catButton.action = #selector(catPressed)
+        let veraOn = garden.character == .vera
+        styleControl(veraCharacterButton, title: "Vera", active: veraOn)
+        styleControl(miaCharacterButton, title: "Mia", active: !veraOn)
+        veraCharacterButton.target = self
+        veraCharacterButton.action = #selector(veraCharacterPressed)
+        miaCharacterButton.target = self
+        miaCharacterButton.action = #selector(miaCharacterPressed)
+        let gardenOn = garden.stage == .teaGarden
+        styleControl(gardenStageButton, title: "Tea Garden", active: gardenOn)
+        styleControl(apartmentStageButton, title: "Synthwave Apartment", active: !gardenOn)
+        gardenStageButton.target = self
+        gardenStageButton.action = #selector(gardenStagePressed)
+        apartmentStageButton.target = self
+        apartmentStageButton.action = #selector(apartmentStagePressed)
+        let dressOn = garden.character.dressPickerEnabled
+        dressLabel.isHidden = !dressOn
+        dressStack.isHidden = !dressOn
     }
 
     private func refreshMusicChrome() {

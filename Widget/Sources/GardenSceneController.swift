@@ -20,6 +20,8 @@ final class GardenSceneController {
     private(set) var swayEnabled = GardenSway.defaultOn
     private(set) var dress = GardenWardrobe.Preset.classicCream
     private(set) var catVisible = GardenCat.defaultVisible
+    private(set) var character = GardenRoster.Character.vera
+    private(set) var stage = GardenRoster.Stage.teaGarden
     private var originalDressContents: [ObjectIdentifier: Any] = [:]
     private var teaSipWork: DispatchWorkItem?
     private var teaSipPick = 0
@@ -61,7 +63,10 @@ final class GardenSceneController {
     var snapshot: GardenSnapshot { machine.snapshot }
 
     init() {
-        let loaded = GardenAssetLoader.loadLayout() ?? GardenLayout(
+        let selection = GardenRoster.restore()
+        character = selection.character
+        stage = selection.stage
+        let loaded = GardenAssetLoader.loadLayout(stage: stage) ?? GardenLayout(
             version: 1,
             veraHeightMeters: 1.7,
             veraPosition: GardenVec3(x: -0.95, y: 0, z: 1.55),
@@ -153,25 +158,8 @@ final class GardenSceneController {
     // MARK: - Assembly
 
     private func assemble() {
-        for prop in layout.props {
-            let node = GardenAssetLoader.loadNode(asset: prop.asset) {
-                GardenAssetLoader.placeholderProp(id: prop.id)
-            }
-            node.name = prop.id
-            node.position = scn(prop.position)
-            node.eulerAngles = SCNVector3(0, prop.rotationY, 0)
-            node.scale = SCNVector3(prop.scale, prop.scale, prop.scale)
-            scene.rootNode.addChildNode(node)
-            propNodes[prop.id] = node
-            if prop.id == "prop_teacup" { teacupNode = node }
-            if prop.id == "prop_hinged_book" { bookNode = node }
-        }
-        if layout.props.isEmpty {
-            let stage = GardenAssetLoader.placeholderProp(id: "garden_stage")
-            scene.rootNode.addChildNode(stage)
-        }
-
-        loadVera()
+        assembleStageProps()
+        loadCharacter()
         let radio = layout.prop(id: "prop_vintage_radio")?.position
             ?? GardenVec3(x: -1.77, y: 0.72, z: -0.47)
         let cam = SCNCamera()
@@ -182,13 +170,12 @@ final class GardenSceneController {
         cam.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
         cameraNode.camera = cam
         lighting.onSample = { [weak self] sample, evenLight in
-            self?.fireflies.apply(sample: sample, evenLight: evenLight, animated: true)
-            self?.daytimeLife.apply(sample: sample, evenLight: evenLight, animated: true)
+            self?.applyAtmosphere(sample: sample, evenLight: evenLight, animated: true)
             self?.refreshAmbience()
         }
         lighting.attach(to: scene, radioPosition: radio, camera: cam)
-        placeTrellisLantern()
-        placeGardenLampposts()
+        lighting.setIndoor(!stage.isOutdoor)
+        placeOutdoorLightsIfNeeded()
         scene.rootNode.addChildNode(fireflies.root)
         scene.rootNode.addChildNode(daytimeLife.root)
         scene.rootNode.addChildNode(rain.root)
@@ -201,8 +188,7 @@ final class GardenSceneController {
         let minute = Calendar.current.component(.minute, from: now)
         let sample = GardenLighting.sample(
             hour: hour, minute: minute, mode: lighting.mode, evenLight: lighting.evenLight)
-        fireflies.apply(sample: sample, evenLight: lighting.evenLight, animated: false)
-        daytimeLife.apply(sample: sample, evenLight: lighting.evenLight, animated: false)
+        applyAtmosphere(sample: sample, evenLight: lighting.evenLight, animated: false)
         applyCamera(animated: false)
         cameraNode.name = "GardenCamera"
         scene.rootNode.addChildNode(cameraNode)
@@ -212,15 +198,46 @@ final class GardenSceneController {
         yaw = layout.veraRotationY
         veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
         play(clip: "idle")
-        applyDress(dress)
-        rain.apply(rain: ambience.rain, animated: false)
+        if character.dressPickerEnabled { applyDress(dress) }
+        rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: false)
         refreshAmbience()
         startRoutine(.standCenter)
     }
 
+    private func assembleStageProps() {
+        for prop in layout.props {
+            let reading = prop.id == "prop_hinged_book" || prop.id == "prop_tablet"
+            let asset = reading ? character.readingPropFile : prop.asset
+            let propID = reading ? character.readingPropID : prop.id
+            let node = GardenAssetLoader.loadNode(asset: asset) {
+                GardenAssetLoader.placeholderProp(id: propID)
+            }
+            node.name = propID
+            node.position = scn(prop.position)
+            node.eulerAngles = SCNVector3(0, prop.rotationY, 0)
+            node.scale = SCNVector3(prop.scale, prop.scale, prop.scale)
+            scene.rootNode.addChildNode(node)
+            propNodes[prop.id] = node
+            propNodes[propID] = node
+            if prop.id == "prop_teacup" { teacupNode = node }
+            if reading { bookNode = node }
+        }
+        if layout.props.isEmpty {
+            let stageNode = GardenAssetLoader.placeholderProp(id: "garden_stage")
+            scene.rootNode.addChildNode(stageNode)
+        }
+    }
+
     private func loadVera() {
-        veraRoot.name = "Vera"
-        let idleAsset = "usdz/animations/vera_idle.usdz"
+        loadCharacter()
+    }
+
+    private func loadCharacter() {
+        veraRoot.name = character.menuTitle
+        clipPlayers.removeAll()
+        originalDressContents.removeAll()
+        veraRoot.childNodes.forEach { $0.removeFromParentNode() }
+        let idleAsset = GardenRoster.idleAsset(character: character)
         let idle = GardenAssetLoader.loadNode(asset: idleAsset) {
             GardenAssetLoader.placeholderVera()
         }
@@ -228,7 +245,9 @@ final class GardenSceneController {
         if veraRoot.childNodes.isEmpty { veraRoot.addChildNode(idle) }
         importedRoot = veraRoot.childNodes.first
         importedRootRest = importedRoot?.position ?? SCNVector3Zero
-        scene.rootNode.addChildNode(veraRoot)
+        if veraRoot.parent == nil {
+            scene.rootNode.addChildNode(veraRoot)
+        }
 
         attachPlayers(from: veraRoot, clip: "idle")
         var others: [(String, String)] = [
@@ -243,8 +262,9 @@ final class GardenSceneController {
             others.append((clip.id, clip.file))
         }
         for (clip, file) in others {
+            let resolved = GardenRoster.clipFile(character: character, veraFile: file)
             guard let root = GardenAssetLoader.resourceRoot(),
-                  let url = GardenAssetPaths.resolveUSDZ(file, root: root),
+                  let url = GardenAssetPaths.resolveUSDZ(resolved, root: root),
                   let loaded = try? SCNScene(url: url, options: [.checkConsistency: false])
             else { continue }
             GardenAssetLoader.walk(loaded.rootNode) { source in
@@ -585,7 +605,8 @@ final class GardenSceneController {
     }
 
     private func releaseBook() {
-        guard let book = bookNode, let rest = layout.anchors["book_rest"] else { return }
+        guard let book = bookNode,
+              let rest = layout.anchors["book_rest"] ?? layout.anchors["tablet_rest"] else { return }
         setBook(open: false)
         book.removeFromParentNode()
         book.position = scn(rest.position)
@@ -595,7 +616,7 @@ final class GardenSceneController {
     }
 
     private func setBook(open: Bool) {
-        guard let book = bookNode else { return }
+        guard character.usesBookHinge, let book = bookNode else { return }
         let left = book.childNode(withName: "BookHalf_Left", recursively: true)
         let right = book.childNode(withName: "BookHalf_Right", recursively: true)
         let angle: CGFloat = open ? 1.15 : 0
@@ -900,7 +921,110 @@ final class GardenSceneController {
     func setDress(_ preset: GardenWardrobe.Preset) {
         dress = preset
         UserDefaults.standard.set(preset.rawValue, forKey: GardenWardrobe.defaultsKey)
-        applyDress(preset)
+        if character.dressPickerEnabled { applyDress(preset) }
+    }
+
+    func setCharacter(_ next: GardenRoster.Character) {
+        guard next != character else { return }
+        let clip = currentClip
+        let position = veraRoot.position
+        let savedYaw = yaw
+        character = next
+        persistRoster()
+        loadCharacter()
+        veraRoot.position = position
+        plantedPosition = position
+        yaw = savedYaw
+        veraRoot.eulerAngles = SCNVector3(0, savedYaw, 0)
+        play(clip: clipPlayers[clip] == nil ? "idle" : clip)
+        if character.dressPickerEnabled { applyDress(dress) }
+        swapReadingProp()
+    }
+
+    func setStage(_ next: GardenRoster.Stage) {
+        guard next != stage else { return }
+        let waypoint = machine.snapshot.waypoint
+        let clip = currentClip
+        stage = next
+        persistRoster()
+        clearStageNodes()
+        layout = GardenAssetLoader.loadLayout(stage: stage) ?? layout
+        cameraHome = GardenCamera.pose(from: layout.camera)
+        cameraPose = cameraHome
+        assembleStageProps()
+        lighting.resetOutdoorLights()
+        lighting.setIndoor(!stage.isOutdoor)
+        placeOutdoorLightsIfNeeded()
+        if let point = layout.waypoints[waypoint]?.position ?? layout.waypoints["wp_center"]?.position {
+            veraRoot.position = SCNVector3(point.x, 0, point.z)
+            plantedPosition = veraRoot.position
+        }
+        play(clip: clipPlayers[clip] == nil ? "idle" : clip)
+        applyCamera(animated: true)
+        applyAtmosphere(
+            sample: GardenLighting.sample(hourValue: lighting.resolvedHour, mode: lighting.mode, evenLight: lighting.evenLight),
+            evenLight: lighting.evenLight,
+            animated: true)
+        rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: true)
+    }
+
+    private func persistRoster() {
+        GardenRoster.persist(GardenRoster.Selection(character: character, stage: stage))
+    }
+
+    private func swapReadingProp() {
+        let rest = layout.anchors["book_rest"] ?? layout.anchors["tablet_rest"]
+        bookNode?.removeFromParentNode()
+        let node = GardenAssetLoader.loadNode(asset: character.readingPropFile) {
+            GardenAssetLoader.placeholderProp(id: character.readingPropID)
+        }
+        node.name = character.readingPropID
+        if let rest {
+            node.position = scn(rest.position)
+            node.eulerAngles = SCNVector3(0, rest.rotationY, 0)
+            node.scale = SCNVector3(rest.scale, rest.scale, rest.scale)
+        }
+        scene.rootNode.addChildNode(node)
+        bookNode = node
+        propNodes["prop_hinged_book"] = node
+        propNodes[character.readingPropID] = node
+        if machine.snapshot.hold == .book || machine.snapshot.clip == "sit_lounge_read" {
+            pickBook()
+            setBook(open: true)
+        }
+    }
+
+    private func clearStageNodes() {
+        for (_, node) in propNodes {
+            node.removeFromParentNode()
+        }
+        propNodes.removeAll()
+        teacupNode = nil
+        bookNode = nil
+        for id in ["lamp_west", "lamp_east", "lamp_back", GardenLantern.propID] {
+            scene.rootNode.childNode(withName: id, recursively: false)?.removeFromParentNode()
+        }
+    }
+
+    private func placeOutdoorLightsIfNeeded() {
+        guard stage.showsLanterns else { return }
+        placeTrellisLantern()
+        placeGardenLampposts()
+    }
+
+    private func applyAtmosphere(sample: GardenLighting.Sample, evenLight: Bool, animated: Bool) {
+        if stage.showsFireflies {
+            fireflies.apply(sample: sample, evenLight: evenLight, animated: animated)
+        } else {
+            fireflies.apply(sample: sample, evenLight: true, animated: animated)
+        }
+        if stage.showsDayLife {
+            daytimeLife.apply(sample: sample, evenLight: evenLight, animated: animated)
+        } else {
+            daytimeLife.root.opacity = 0
+            daytimeLife.root.isHidden = true
+        }
+        rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: animated)
     }
 
     func setCatVisible(_ on: Bool) {
@@ -1105,7 +1229,7 @@ final class GardenSceneController {
     private func containsVera(_ node: SCNNode) -> Bool {
         var current: SCNNode? = node
         while let item = current {
-            if item === veraRoot || item.name == "Vera" { return true }
+            if item === veraRoot || item.name == "Vera" || item.name == "Mia" { return true }
             current = item.parent
         }
         return false

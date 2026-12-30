@@ -10,10 +10,13 @@ final class GardenLightingController {
     private(set) var mode: GardenLighting.Mode = .auto
     private(set) var evenLight = false
     private(set) var timeOfDay = GardenTimeOfDay()
+    private(set) var indoor = false
     private let sunNode = SCNNode()
     private let ambientNode = SCNNode()
     private let lanternNode = SCNNode()
     private let radioGlowNode = SCNNode()
+    private let indoorRimNode = SCNNode()
+    private let indoorFillNode = SCNNode()
     private weak var lanternGlass: SCNNode?
     private var lampNodes: [SCNNode] = []
     private var lampGlasses: [SCNNode] = []
@@ -59,6 +62,25 @@ final class GardenLightingController {
         radioGlowNode.name = "RadioDialGlow"
         scene.rootNode.addChildNode(radioGlowNode)
 
+        let rim = SCNLight()
+        rim.type = .directional
+        rim.color = NSColor(srgbRed: 0.42, green: 0.82, blue: 0.95, alpha: 1)
+        rim.intensity = 0
+        indoorRimNode.light = rim
+        indoorRimNode.eulerAngles = SCNVector3(-0.35, 2.4, 0)
+        indoorRimNode.name = "ApartmentRim"
+        scene.rootNode.addChildNode(indoorRimNode)
+
+        let fill = SCNLight()
+        fill.type = .omni
+        fill.color = NSColor(srgbRed: 1.0, green: 0.82, blue: 0.62, alpha: 1)
+        fill.intensity = 0
+        fill.attenuationEndDistance = 7.5
+        indoorFillNode.light = fill
+        indoorFillNode.position = SCNVector3(-0.4, 2.4, 0.2)
+        indoorFillNode.name = "ApartmentFill"
+        scene.rootNode.addChildNode(indoorFillNode)
+
         restorePreferences()
         apply(animated: false)
         startClock()
@@ -73,6 +95,11 @@ final class GardenLightingController {
     func setEvenLight(_ on: Bool) {
         evenLight = on
         UserDefaults.standard.set(on, forKey: Self.evenLightKey)
+        apply(animated: true)
+    }
+
+    func setIndoor(_ on: Bool) {
+        indoor = on
         apply(animated: true)
     }
 
@@ -131,6 +158,13 @@ final class GardenLightingController {
         apply(animated: false)
     }
 
+    func resetOutdoorLights() {
+        lampNodes.removeAll()
+        lampGlasses.removeAll()
+        lanternGlass = nil
+        lanternNode.light?.intensity = 0
+    }
+
     func attachLamppost(to post: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
         let light = SCNNode()
         configureWarmOmni(light, name: "GardenLampLight",
@@ -181,7 +215,10 @@ final class GardenLightingController {
 
     func apply(animated: Bool) {
         let hourValue = resolvedHour
-        let sample = GardenLighting.sample(hourValue: hourValue, mode: mode, evenLight: evenLight)
+        var sample = GardenLighting.sample(hourValue: hourValue, mode: mode, evenLight: evenLight)
+        if indoor {
+            sample = GardenLighting.indoorSample(from: sample, evenLight: evenLight)
+        }
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.8 : 0
         sunNode.light?.color = color(sample.sunColor)
@@ -200,13 +237,15 @@ final class GardenLightingController {
         scene?.fogStartDistance = CGFloat(GardenTimeOfDay.fogStart(hour: hourValue, evenLight: evenLight))
         scene?.fogEndDistance = CGFloat(GardenTimeOfDay.fogEnd(hour: hourValue, evenLight: evenLight))
         _ = GardenTimeOfDay.fogDensity(hour: hourValue, evenLight: evenLight)
-        let lanternGlow = evenLight ? 0 : sample.lanternIntensity
-        let lampGlow = evenLight ? 0 : sample.lampIntensity
+        let lanternGlow = (evenLight || indoor) ? 0 : sample.lanternIntensity
+        let lampGlow = (evenLight || indoor) ? 0 : sample.lampIntensity
+        indoorRimNode.light?.intensity = indoor ? CGFloat(evenLight ? 280 : 220) : 0
+        indoorFillNode.light?.intensity = indoor ? CGFloat(evenLight ? 260 : (sample.period == .night ? 180 : 210)) : 0
         lanternNode.light?.intensity = CGFloat(lanternGlow)
         for lamp in lampNodes {
             lamp.light?.intensity = CGFloat(lampGlow)
         }
-        let emission = evenLight ? 0 : sample.lanternEmission
+        let emission = (evenLight || indoor) ? 0 : sample.lanternEmission
         paintGlass(lanternGlass, emission: emission)
         for glass in lampGlasses {
             paintGlass(glass, emission: emission)

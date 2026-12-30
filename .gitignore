@@ -49,6 +49,7 @@ dogfood-output/
 # Vera City USDZ assets are ~105 MB and copied onto the Mac at build time.
 # garden_layout.json stays in git; the meshes do not.
 assets/vera-city/usdz/**/*.usdz
+assets/vera-city/mia/**/*.usdz
 
 # The web panel's on-disk key and state files (keyring_file.KeyStore and the
 # /api/direct state). Keys are plaintext at rest by design — 0600, user-owned —

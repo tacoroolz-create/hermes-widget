@@ -10,7 +10,12 @@ enum GardenAssetLoader {
     }
 
     static func loadLayout() -> GardenLayout? {
-        guard let url = GardenAssetPaths.layoutURL(bundleResource: Bundle.main.resourceURL) else {
+        loadLayout(stage: .teaGarden)
+    }
+
+    static func loadLayout(stage: GardenRoster.Stage) -> GardenLayout? {
+        guard let url = GardenAssetPaths.layoutURL(
+            stage: stage, bundleResource: Bundle.main.resourceURL) else {
             return fallbackLayout()
         }
         return (try? GardenLayout.load(from: url)) ?? fallbackLayout()
@@ -144,6 +149,12 @@ enum GardenAssetLoader {
             tea.geometry?.materials = [teaMat]
             tea.position = SCNVector3(0, 0.02, 0)
             node.addChildNode(tea)
+        case "prop_tablet":
+            let tablet = SCNBox(width: 0.16, height: 0.008, length: 0.11, chamferRadius: 0.004)
+            mat.diffuse.contents = NSColor(calibratedRed: 0.18, green: 0.22, blue: 0.28, alpha: 1)
+            mat.emission.contents = NSColor(calibratedRed: 0.35, green: 0.72, blue: 0.88, alpha: 0.55)
+            tablet.materials = [mat]
+            node.geometry = tablet
         case "prop_hinged_book":
             let root = SCNNode()
             root.name = "BookRoot"
