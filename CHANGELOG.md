@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-30
+- The trellis lantern is the night light source. Its warm omni sits inside the glass at the layout bulb offset, USDZ lights and SceneKit default lighting are stripped, and night moonlight stays soft with no center-stage hotspot.
 - Garden tempo is a calm 75%: walk is 1.039 m/s, idle and emotes play at 0.75, and yoga always chains into stretch-yawn at 0.65 as a sunrise salutation. Fidgets wait 25–45s and strolls wait 30–55s. Night lighting is softer moonlight plus a warm trellis lantern; Even Light stays gentle.
 - Vera's garden walk is CMU graceful_lady_walk at 1.385 m/s. Standing idle uses graceful_lady_wait, with yoga, stretch-yawn, and look-around fidgets, and laugh, shrug, sad, and bow emotes from chat expressions or the hamburger menu. The root stays planted for every clip except walk.
 

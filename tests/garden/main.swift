@@ -31,6 +31,19 @@ do {
 let issues = layout.validate()
 expect(issues.isEmpty, "layout issues: \(issues.joined(separator: "; "))")
 expect(layout.props.count >= 10, "expected stage + 8 props (two chairs), got \(layout.props.count)")
+expect(layout.anchors["trellis_lantern"] != nil, "trellis_lantern anchor decoded")
+expect(abs(layout.anchors["trellis_lantern"]!.position.y - 2.64) < 0.001, "trellis lantern y")
+expect(abs(layout.anchors["trellis_lantern"]!.position.z + 3.75) < 0.001, "trellis lantern z")
+expect(abs((layout.anchors["trellis_lantern"]!.bulbOffset?.y ?? 0) + 0.30) < 0.001, "bulb offset y")
+let bulb = GardenLantern.bulbWorld(in: layout)
+expect(abs(bulb.x - 0.0) < 0.001 && abs(bulb.y - 2.34) < 0.001 && abs(bulb.z + 3.75) < 0.001,
+       "lantern bulb world position")
+expect(!GardenLantern.isCenterStage(bulb), "night lantern is not a center-stage light")
+expect(GardenLantern.isCenterStage(GardenVec3(x: 0, y: 0.4, z: 0)), "lawn origin counts as center stage")
+let nightLights = [
+    GardenLantern.bulbWorld(in: layout),
+]
+expect(nightLights.allSatisfy { !GardenLantern.isCenterStage($0) }, "no center-stage night light")
 expect(layout.prop(id: "chair_vera") != nil && layout.prop(id: "chair_guest") != nil, "two garden chairs")
 expect(layout.anchors.count >= 5, "five anchors")
 for id in GardenLayout.requiredAnchors {
@@ -138,9 +151,9 @@ let midnight = GardenLighting.sample(hour: 0, minute: 0)
 let predawn = GardenLighting.sample(hour: 5, minute: 0)
 expect(noon.sunIntensity > midnight.sunIntensity, "noon brighter than midnight")
 expect(midnight.lantern && !noon.lantern, "lantern at night only")
-expect(midnight.ambientIntensity >= 220 && midnight.ambientIntensity <= 280, "soft night ambient")
-expect(midnight.sunIntensity >= 220 && midnight.sunIntensity <= 300, "soft night moon")
-expect(midnight.lanternIntensity >= 700 && midnight.lanternIntensity <= 900, "night lantern intensity")
+expect(midnight.ambientIntensity >= 180 && midnight.ambientIntensity <= 220, "soft night ambient")
+expect(midnight.sunIntensity >= 150 && midnight.sunIntensity <= 200, "soft night moon")
+expect(midnight.lanternIntensity >= 950 && midnight.lanternIntensity <= 1100, "night lantern intensity")
 expect(noon.lanternIntensity == 0, "lantern off at noon")
 expect(GardenLighting.sample(hour: 8, minute: 0, mode: .morning).period == .morning, "override morning")
 expect(GardenLighting.sample(hour: 8, minute: 0, mode: .night).lantern, "override night lantern")

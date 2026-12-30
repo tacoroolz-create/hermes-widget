@@ -62,10 +62,10 @@ enum GardenLighting {
     }
 
     private static let keys: [Key] = [
-        Key(hour: 0, period: .night, elev: 48, azim: 28,
-            sun: RGB(r: 0.55, g: 0.62, b: 0.88), sunI: 250,
-            amb: RGB(r: 0.28, g: 0.32, b: 0.48), ambI: 240,
-            sky: RGB(r: 0.06, g: 0.08, b: 0.16), lantern: true, lanternI: 820, lanternE: 0.85),
+        Key(hour: 0, period: .night, elev: 18, azim: 28,
+            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 170,
+            amb: RGB(r: 0.22, g: 0.26, b: 0.42), ambI: 200,
+            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 1020, lanternE: 1.0),
         Key(hour: 6, period: .morning, elev: 15, azim: -70,
             sun: RGB(r: 1.0, g: 0.82, b: 0.62), sunI: 750,
             amb: RGB(r: 0.75, g: 0.72, b: 0.72), ambI: 350,
@@ -82,14 +82,14 @@ enum GardenLighting {
             sun: RGB(r: 1.0, g: 0.55, b: 0.32), sunI: 620,
             amb: RGB(r: 0.58, g: 0.42, b: 0.42), ambI: 260,
             sky: RGB(r: 0.93, g: 0.52, b: 0.38), lantern: true, lanternI: 280, lanternE: 0.30),
-        Key(hour: 20, period: .night, elev: 48, azim: 28,
-            sun: RGB(r: 0.55, g: 0.62, b: 0.88), sunI: 250,
-            amb: RGB(r: 0.28, g: 0.32, b: 0.48), ambI: 240,
-            sky: RGB(r: 0.06, g: 0.08, b: 0.16), lantern: true, lanternI: 820, lanternE: 0.85),
-        Key(hour: 24, period: .night, elev: 48, azim: 28,
-            sun: RGB(r: 0.55, g: 0.62, b: 0.88), sunI: 250,
-            amb: RGB(r: 0.28, g: 0.32, b: 0.48), ambI: 240,
-            sky: RGB(r: 0.06, g: 0.08, b: 0.16), lantern: true, lanternI: 820, lanternE: 0.85),
+        Key(hour: 20, period: .night, elev: 18, azim: 28,
+            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 170,
+            amb: RGB(r: 0.22, g: 0.26, b: 0.42), ambI: 200,
+            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 1020, lanternE: 1.0),
+        Key(hour: 24, period: .night, elev: 18, azim: 28,
+            sun: RGB(r: 0.48, g: 0.56, b: 0.82), sunI: 170,
+            amb: RGB(r: 0.22, g: 0.26, b: 0.42), ambI: 200,
+            sky: RGB(r: 0.05, g: 0.07, b: 0.14), lantern: true, lanternI: 1020, lanternE: 1.0),
     ]
 
     static func period(hour: Int) -> Mode {

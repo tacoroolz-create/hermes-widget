@@ -23,7 +23,7 @@ final class GardenLightingController {
         self.scene = scene
         let sun = SCNLight()
         sun.type = .directional
-        sun.castsShadow = true
+        sun.castsShadow = false
         sun.shadowMode = .deferred
         sun.shadowSampleCount = 8
         sun.shadowRadius = 4
@@ -41,13 +41,12 @@ final class GardenLightingController {
         lantern.type = .omni
         lantern.color = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.48, alpha: 1)
         lantern.intensity = 0
-        lantern.attenuationStartDistance = 0.8
-        lantern.attenuationEndDistance = 8.5
-        lantern.attenuationFalloffExponent = 1.6
+        lantern.attenuationStartDistance = 0.6
+        lantern.attenuationEndDistance = 12.0
+        lantern.attenuationFalloffExponent = 1.3
         lanternNode.light = lantern
-        lanternNode.position = SCNVector3(0.0, 2.4, -3.2)
+        lanternNode.position = SCNVector3(0.0, -0.30, 0.0)
         lanternNode.name = "TrellisLanternLight"
-        scene.rootNode.addChildNode(lanternNode)
 
         let radio = SCNLight()
         radio.type = .omni
@@ -88,10 +87,18 @@ final class GardenLightingController {
         evenLight = UserDefaults.standard.bool(forKey: Self.evenLightKey)
     }
 
-    func placeTrellisLantern(at position: SCNVector3, glass: SCNNode?) {
-        lanternNode.position = position
+    /// Parent the warm omni to the lantern itself at `bulb_offset`, so the
+    /// light cannot drift to the middle of the stage.
+    func attachTrellisLantern(to lantern: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
+        lanternNode.removeFromParentNode()
+        lanternNode.position = bulbOffset
+        lantern.addChildNode(lanternNode)
         lanternGlass = glass
         apply(animated: false)
+    }
+
+    var lanternWorldPosition: SCNVector3 {
+        lanternNode.worldPosition
     }
 
     func setMusicPlaying(_ playing: Bool) {
@@ -130,6 +137,7 @@ final class GardenLightingController {
         SCNTransaction.animationDuration = animated ? 0.8 : 0
         sunNode.light?.color = color(sample.sunColor)
         sunNode.light?.intensity = CGFloat(sample.sunIntensity)
+        sunNode.light?.castsShadow = sample.period != .night && !evenLight
         let elev = CGFloat(sample.sunElevation) * .pi / 180
         let azim = CGFloat(sample.sunAzimuth) * .pi / 180
         sunNode.eulerAngles = SCNVector3(-elev, azim, 0)

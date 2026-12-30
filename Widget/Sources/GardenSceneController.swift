@@ -558,30 +558,36 @@ final class GardenSceneController {
     }
 
     private func placeTrellisLantern() {
-        let anchor = layout.anchors["trellis_lantern"]
-        let position = anchor?.position ?? GardenVec3(x: 0.0, y: 2.4, z: -3.2)
-        let bulb = anchor?.bulbOffset ?? GardenVec3(x: 0, y: -0.12, z: 0)
-        var lanternNode = propNodes["prop_trellis_lantern"]
+        let position = GardenLantern.position(in: layout)
+        let bulb = GardenLantern.bulbOffset(in: layout)
+        var lanternNode = propNodes[GardenLantern.propID]
         if lanternNode == nil,
            let root = GardenAssetLoader.resourceRoot(),
            GardenAssetPaths.resolveUSDZ("prop_trellis_lantern.usdz", root: root) != nil {
             let node = GardenAssetLoader.loadNode(asset: "prop_trellis_lantern.usdz") {
                 SCNNode()
             }
-            node.name = "prop_trellis_lantern"
-            node.position = scn(position)
-            node.eulerAngles = SCNVector3(0, anchor?.rotationY ?? 0, 0)
-            let scale = anchor?.scale ?? 1
-            node.scale = SCNVector3(scale, scale, scale)
+            node.name = GardenLantern.propID
             scene.rootNode.addChildNode(node)
-            propNodes["prop_trellis_lantern"] = node
+            propNodes[GardenLantern.propID] = node
             lanternNode = node
-        } else if let lanternNode {
-            lanternNode.position = scn(position)
         }
-        let glass = lanternNode?.childNode(withName: "LanternGlass", recursively: true)
-        let bulbWorld = SCNVector3(position.x + bulb.x, position.y + bulb.y, position.z + bulb.z)
-        lighting.placeTrellisLantern(at: bulbWorld, glass: glass)
+        let host = lanternNode ?? {
+            let placeholder = SCNNode()
+            placeholder.name = GardenLantern.propID
+            scene.rootNode.addChildNode(placeholder)
+            propNodes[GardenLantern.propID] = placeholder
+            return placeholder
+        }()
+        host.position = scn(position)
+        host.eulerAngles = SCNVector3(0, layout.anchors[GardenLantern.anchorID]?.rotationY ?? 0, 0)
+        let scale = layout.anchors[GardenLantern.anchorID]?.scale
+            ?? layout.prop(id: GardenLantern.propID)?.scale
+            ?? 1
+        host.scale = SCNVector3(scale, scale, scale)
+        GardenAssetLoader.stripEmbeddedLights(host)
+        let glass = host.childNode(withName: "LanternGlass", recursively: true)
+        lighting.attachTrellisLantern(to: host, bulbOffset: scn(bulb), glass: glass)
     }
 
     private func scn(_ v: GardenVec3) -> SCNVector3 {

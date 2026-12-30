@@ -156,6 +156,18 @@
       "rotationY": 0.0,
       "scale": 1.01852,
       "note": "Closed, resting on the side stool. Origin is at the spine, so it is offset from the stool center."
+    },
+    {
+      "id": "prop_trellis_lantern",
+      "asset": "usdz/prop_trellis_lantern.usdz",
+      "position": [
+        0.0,
+        2.64,
+        -3.75
+      ],
+      "rotationY": 0.0,
+      "scale": 1.0,
+      "note": "Hanging under the garden trellis. The warm night light sits at bulb_offset inside the glass."
     }
   ],
   "anchors": {
@@ -211,6 +223,21 @@
       "rotationY": 0.0,
       "scale": 1.01852,
       "note": "Resting transform of prop_hinged_book on the side stool. Origin is the BookRoot spine; the book is closed."
+    },
+    "trellis_lantern": {
+      "position": [
+        0.0,
+        2.64,
+        -3.75
+      ],
+      "rotationY": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [
+        0.0,
+        -0.30,
+        0.0
+      ],
+      "note": "Lantern origin under the trellis. bulb_offset is inside the glass, world (0.0, 2.34, -3.75)."
     }
   },
   "waypoints": {

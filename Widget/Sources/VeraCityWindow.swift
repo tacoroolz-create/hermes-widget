@@ -125,6 +125,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         scnView.allowsCameraControl = true
         scnView.preferredFramesPerSecond = 30
         scnView.antialiasingMode = .multisampling4X
+        scnView.autoenablesDefaultLighting = false
         scnView.isPlaying = true
         scnView.loops = true
         scnView.backgroundColor = NSColor(calibratedRed: 0.62, green: 0.80, blue: 0.95, alpha: 1)

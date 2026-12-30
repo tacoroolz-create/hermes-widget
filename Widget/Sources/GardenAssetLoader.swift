@@ -30,7 +30,16 @@ enum GardenAssetLoader {
         if container.childNodes.isEmpty {
             container.addChildNode(scene.rootNode.clone())
         }
+        stripEmbeddedLights(container)
         return container
+    }
+
+    /// USDZ exports sometimes carry their own lights. Those become stray
+    /// hotspots, so the garden lighting controller owns every SCNLight.
+    static func stripEmbeddedLights(_ root: SCNNode) {
+        walk(root) { node in
+            if node.light != nil { node.light = nil }
+        }
     }
 
     static func walk(_ node: SCNNode, _ body: (SCNNode) -> Void) {
