@@ -42,6 +42,21 @@ enum GardenAssetLoader {
         return container
     }
 
+    /// Character USDZ files can carry faceted specular and decimated normal
+    /// maps. Flatten those so garden and apartment lights do not fracture her.
+    static func sanitizeCharacterMaterials(_ root: SCNNode) {
+        walk(root) { node in
+            guard let materials = node.geometry?.materials else { return }
+            for material in materials {
+                material.isDoubleSided = true
+                material.roughness.contents = 1.0
+                material.metalness.contents = 0.0
+                material.normal.contents = nil
+                material.specular.contents = NSColor.black
+            }
+        }
+    }
+
     /// Garden USDZ materials can be too glossy. Raise roughness and keep
     /// specular dark so night lanterns read as a warm glow, not wet plastic.
     static func softenGardenMaterials(_ root: SCNNode) {

@@ -9,10 +9,12 @@ enum GardenCamera {
         case teaCorner
         case chaiseLounge
 
-        var menuTitle: String {
+        var menuTitle: String { menuTitle(for: .vera) }
+
+        func menuTitle(for character: GardenRoster.Character) -> String {
             switch self {
             case .fullGarden: return "Full Garden"
-            case .closeOnVera: return "Close on Vera"
+            case .closeOnVera: return "Close on \(character.menuTitle)"
             case .teaCorner: return "Tea Corner"
             case .chaiseLounge: return "Chaise Lounge"
             }
@@ -29,15 +31,16 @@ enum GardenCamera {
         var followVera: Bool
     }
 
-    static let minDistance = 3.55
-    static let maxDistance = 13.6
-    static let minPitch = 0.24
-    static let maxPitch = 0.74
-    static let orbitYawLimit = 0.52
+    static let minDistance = 2.2
+    static let maxDistance = 13.5
+    static let minPitch = 8.0 * Double.pi / 180.0
+    static let maxPitch = 68.0 * Double.pi / 180.0
+    static let orbitYawLimit = Double.pi
     static let zoomStep = 0.62
     static let scrollSensitivity = 0.085
     static let pinchSensitivity = 4.4
     static let dragSensitivity = 0.0048
+    static let invertHorizontalOrbit = true
     static let clickSlopPoints = 5.0
     static let followHeight = 0.92
     static let closeDistance = 4.35
@@ -53,8 +56,11 @@ enum GardenCamera {
     }
 
     static func clampYaw(_ yaw: Double, around home: Double) -> Double {
-        let delta = GardenMath.shortestAngle(from: home, to: yaw)
-        return home + GardenMath.clamp(delta, -orbitYawLimit, orbitYawLimit)
+        _ = home
+        var wrapped = yaw.truncatingRemainder(dividingBy: 2 * Double.pi)
+        if wrapped > Double.pi { wrapped -= 2 * Double.pi }
+        if wrapped < -Double.pi { wrapped += 2 * Double.pi }
+        return wrapped
     }
 
     static func pose(from camera: GardenLayout.Camera) -> Pose {
@@ -92,9 +98,11 @@ enum GardenCamera {
     static func zoomIn(_ pose: Pose) -> Pose { zoom(pose, delta: -zoomStep) }
     static func zoomOut(_ pose: Pose) -> Pose { zoom(pose, delta: zoomStep) }
 
-    static func orbit(_ pose: Pose, deltaX: Double, homeYaw: Double) -> Pose {
+    static func orbit(_ pose: Pose, deltaX: Double, deltaY: Double = 0, homeYaw: Double) -> Pose {
         var next = pose
-        next.yaw = clampYaw(pose.yaw + deltaX * dragSensitivity, around: homeYaw)
+        let signedX = invertHorizontalOrbit ? -deltaX : deltaX
+        next.yaw = clampYaw(pose.yaw + signedX * dragSensitivity, around: homeYaw)
+        next.pitch = clampPitch(pose.pitch + deltaY * dragSensitivity)
         next.followVera = pose.preset == .closeOnVera
         return next
     }

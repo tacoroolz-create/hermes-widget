@@ -11,6 +11,7 @@ final class GardenSceneController {
     let daytimeLife = GardenDayLifeController()
     let rain = GardenRainController()
     let cat = GardenCatController()
+    let apartmentFiller = GardenApartmentFillerController()
     let ambienceEngine = GardenAmbienceEngine()
     private(set) var layout: GardenLayout
     private(set) var cameraPose: GardenCamera.Pose
@@ -179,6 +180,8 @@ final class GardenSceneController {
         scene.rootNode.addChildNode(fireflies.root)
         scene.rootNode.addChildNode(daytimeLife.root)
         scene.rootNode.addChildNode(rain.root)
+        scene.rootNode.addChildNode(apartmentFiller.root)
+        apartmentFiller.setVisible(GardenApartmentFiller.isVisible(stage: stage))
         if cat.assetPresent {
             scene.rootNode.addChildNode(cat.root)
         }
@@ -241,6 +244,7 @@ final class GardenSceneController {
         let idle = GardenAssetLoader.loadNode(asset: idleAsset) {
             GardenAssetLoader.placeholderVera()
         }
+        GardenAssetLoader.sanitizeCharacterMaterials(idle)
         for child in idle.childNodes { veraRoot.addChildNode(child) }
         if veraRoot.childNodes.isEmpty { veraRoot.addChildNode(idle) }
         importedRoot = veraRoot.childNodes.first
@@ -865,8 +869,8 @@ final class GardenSceneController {
     func zoomIn() { zoomCamera(delta: -GardenCamera.zoomStep) }
     func zoomOut() { zoomCamera(delta: GardenCamera.zoomStep) }
 
-    func orbitCamera(deltaX: Double) {
-        cameraPose = GardenCamera.orbit(cameraPose, deltaX: deltaX, homeYaw: cameraHome.yaw)
+    func orbitCamera(deltaX: Double, deltaY: Double = 0) {
+        cameraPose = GardenCamera.orbit(cameraPose, deltaX: deltaX, deltaY: deltaY, homeYaw: cameraHome.yaw)
         applyCamera(animated: false)
     }
 
@@ -966,6 +970,7 @@ final class GardenSceneController {
             evenLight: lighting.evenLight,
             animated: true)
         rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: true)
+        apartmentFiller.setVisible(GardenApartmentFiller.isVisible(stage: stage))
     }
 
     private func persistRoster() {

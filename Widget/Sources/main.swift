@@ -207,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             chat.onMemoryUser = { [weak self, weak memory] text in
                 self?.generation?.noteNewUserTurn()
                 guard let memory, let item = memory.rememberExplicit(text) else { return }
-                self?.chat?.system("◆ Remembered in Vera's native memory: \(item.summary)")
+                self?.chat?.system("◆ Remembered in \(Character.current?.label ?? "Vera")'s native memory: \(item.summary)")
             }
             chat.onMemoryTurn = { [weak self, weak memory] user, assistant in
                 memory?.allowsImageProposals = self?.generation?.proactiveEnabled ?? false
@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             // Chat remains usable if its optional memory database cannot open.
             // The Memory menu gives the actual error rather than a blank pane.
-            NSLog("Vera memory unavailable: %@", error.localizedDescription)
+            NSLog("%@ memory unavailable: %@", Character.current?.label ?? "Vera", error.localizedDescription)
         }
 
         do {
@@ -680,7 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             item.button?.title = "H"
         }
-        item.button?.toolTip = "Vera City"
+        item.button?.toolTip = GardenPrompts.windowTitle(GardenRoster.restore().character)
         item.button?.target = self
         item.button?.action = #selector(openStatusMenu(_:))
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -2549,6 +2549,28 @@ extension AppDelegate: VeraCityHost {
     func veraCityPrepareVoiceMenu() {
         Voicebox.refresh(voice.voiceboxURL)
         SpeechService.refreshVoices(voice.voiceboxURL)
+    }
+
+    func veraCitySelectPersona(_ id: String) {
+        let name = id == "mia" ? "mia" : "vera"
+        if Character.saved != name {
+            setCharacter(named: name)
+        } else {
+            applyCharacterSettings(Character.current)
+        }
+        let gardenPrompt = GardenPrompts.load(GardenRoster.character(raw: name))
+        if !gardenPrompt.isEmpty {
+            chat?.applyCharacterSettings(model: Character.current?.model ?? "", prompt: gardenPrompt)
+        }
+    }
+
+    func veraCityApplyGardenPrompt(_ prompt: String) {
+        Character.reload()
+        if prompt.isEmpty {
+            applyCharacterSettings(Character.current)
+        } else {
+            chat?.applyCharacterSettings(model: Character.current?.model ?? "", prompt: prompt)
+        }
     }
 
     func veraCityVoiceAction(_ action: VeraCityVoiceAction) {

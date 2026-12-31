@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-31
+- Choosing Mia renames the Vera City chrome, chat labels, and placeholder to Mia, switches the model persona, and adds a Character Prompt sheet with separate saved prompts for Vera and Mia.
+- The Synthwave Apartment gains a plum area rug, a glowing tabletop lava lamp, and pulsing floor circuit traces. These stay hidden in the Tea Garden.
+- Garden camera orbit is no longer inverted or clamped to a narrow yaw. Horizontal drag can spin a full 360°, pitch runs from about 8° to 68°, and zoom reaches 2.2 m to 13.5 m.
+- Mutually exclusive menu buttons clear their siblings on click, and action buttons such as Reset Camera and Laugh do not stay highlighted.
+- The right pane restyles with the stage: rounded sage-and-blush garden chrome, or sharp neon teal-and-purple apartment chrome.
+- Spotify OAuth tokens now live in a private `0600` file under Application Support/VeraCity, so a rebuilt app no longer asks for the macOS login password on every launch.
+- Character USDZ materials are sanitized to matte double-sided surfaces with no normal-map seams.
+
 ## 2026-12-30
 - Vera City has independent Character and Stage pickers. Vera or Mia can stand in the Tea Garden or Synthwave Apartment; Mia reads a tablet, Vera keeps the hinged book, and the Dress picker stays Vera-only.
 - `build.sh` copies Mia's apartment layout, scene USDZ files, and animation USDZ files into `VeraCity.app/Contents/Resources/vera-city/mia/` when they are present.

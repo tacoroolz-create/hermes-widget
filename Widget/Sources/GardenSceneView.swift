@@ -4,7 +4,7 @@ import SceneKit
 /// Garden view with clamped zoom, gentle orbit, and click-versus-drag picking.
 final class GardenSceneView: SCNView {
     var onZoom: ((Double) -> Void)?
-    var onOrbit: ((Double) -> Void)?
+    var onOrbit: ((Double, Double) -> Void)?
     var onClick: ((NSPoint) -> Void)?
 
     private var dragStart: NSPoint?
@@ -39,7 +39,7 @@ final class GardenSceneView: SCNView {
             dragged = true
         }
         if dragged {
-            onOrbit?(Double(point.x - last.x))
+            onOrbit?(Double(point.x - last.x), Double(point.y - last.y))
         }
         lastDrag = point
     }

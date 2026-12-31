@@ -34,6 +34,8 @@ protocol VeraCityHost: AnyObject {
     func veraCityVoiceSnapshot() -> VeraCityVoiceSnapshot
     func veraCityVoiceAction(_ action: VeraCityVoiceAction)
     func veraCityPrepareVoiceMenu()
+    func veraCitySelectPersona(_ id: String)
+    func veraCityApplyGardenPrompt(_ prompt: String)
 }
 
 /// Split window: SceneKit garden on the left, status + chat on the right.
@@ -66,6 +68,13 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let miaCharacterButton = VeraCityControlButton(title: "Mia", target: nil, action: nil)
     private let gardenStageButton = VeraCityControlButton(title: "Tea Garden", target: nil, action: nil)
     private let apartmentStageButton = VeraCityControlButton(title: "Synthwave Apartment", target: nil, action: nil)
+    private let promptButton = VeraCityControlButton(title: "Character Prompt…", target: nil, action: nil)
+    private var cameraPresetButtons: [NSButton] = []
+    private var dressButtons: [NSButton] = []
+    private var titleLabel = NSTextField(labelWithString: "Vera City")
+    private var paneView: NSView?
+    private var transcriptScroll: NSScrollView?
+    static var currentTheme = GardenTheme.tokens(for: .teaGarden)
     private let toastLabel = NSTextField(labelWithString: "")
     private let focusLabel = NSTextField(labelWithString: "")
     private let voiceDot = NSView()
@@ -85,7 +94,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
-        window.title = "Vera City"
+        window.title = GardenPrompts.windowTitle(GardenRoster.restore().character)
         window.minSize = NSSize(width: 900, height: 560)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("VeraCityWindow")
@@ -99,6 +108,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         refreshEvenLightButtons()
         refreshCompanionButtons()
         refreshMusicChrome()
+        applyChrome()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -108,6 +118,8 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     func showGarden() {
         scnView.isPlaying = true
         garden.setAmbienceRain(garden.ambience.rain)
+        host?.veraCitySelectPersona(garden.character.rawValue)
+        applyChrome()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         onShown?()
@@ -130,7 +142,9 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         if transcript.string.hasSuffix(line) { return }
         append(prefix: "You", text: text)
     }
-    func appendVera(_ text: String) { append(prefix: "Vera", text: text) }
+    func appendVera(_ text: String) {
+        append(prefix: GardenPrompts.senderLabel(garden.character), text: text)
+    }
     func appendSystem(_ text: String) { append(prefix: nil, text: text) }
 
     func insert(_ text: String) {
@@ -171,7 +185,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         scnView.loops = true
         scnView.backgroundColor = NSColor(calibratedRed: 0.62, green: 0.80, blue: 0.95, alpha: 1)
         scnView.onZoom = { [weak self] delta in self?.garden.zoomCamera(delta: delta) }
-        scnView.onOrbit = { [weak self] dx in self?.garden.orbitCamera(deltaX: dx) }
+        scnView.onOrbit = { [weak self] dx, dy in self?.garden.orbitCamera(deltaX: dx, deltaY: dy) }
         scnView.onClick = { [weak self] point in self?.handleGardenClick(point) }
 
         gardenHost.wantsLayer = true
@@ -203,8 +217,10 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         pane.wantsLayer = true
         pane.appearance = NSAppearance(named: .aqua)
         pane.layer?.backgroundColor = Self.beige.cgColor
+        paneView = pane
 
-        let title = NSTextField(labelWithString: "Vera City")
+        let title = NSTextField(labelWithString: GardenPrompts.windowTitle(garden.character))
+        titleLabel = title
         title.font = Self.serif(22, weight: .semibold)
         title.textColor = Self.ink
         title.drawsBackground = false
@@ -271,9 +287,10 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         scroll.documentView = transcript
         scroll.borderType = .bezelBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        transcriptScroll = scroll
 
         input.placeholderAttributedString = NSAttributedString(
-            string: "Talk to Vera…",
+            string: GardenPrompts.inputPlaceholder(garden.character),
             attributes: [
                 .foregroundColor: NSColor(srgbRed: 0.35, green: 0.32, blue: 0.28, alpha: 1),
                 .font: Self.sans(13, weight: .regular),
@@ -352,6 +369,10 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         let characters = NSStackView(views: [veraCharacterButton, miaCharacterButton])
         characters.spacing = 4
         menuStack.addArrangedSubview(characters)
+        promptButton.target = self
+        promptButton.action = #selector(promptPressed)
+        styleControl(promptButton, title: "Character Prompt…")
+        menuStack.addArrangedSubview(promptButton)
         menuStack.addArrangedSubview(label("Stage"))
         gardenStageButton.target = self
         gardenStageButton.action = #selector(gardenStagePressed)
@@ -392,9 +413,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.addArrangedSubview(label("Camera"))
         let presets = NSStackView()
         presets.spacing = 4
+        cameraPresetButtons.removeAll()
         for preset in GardenCamera.Preset.allCases {
-            let b = styledButton(preset.menuTitle, #selector(cameraPresetPressed(_:)))
+            let b = styledButton(preset.menuTitle(for: garden.character), #selector(cameraPresetPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(preset.rawValue)
+            cameraPresetButtons.append(b)
             presets.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(presets)
@@ -426,9 +449,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         dressStack.spacing = 4
         dressStack.orientation = .vertical
         dressStack.alignment = .leading
+        dressButtons.removeAll()
         for preset in GardenWardrobe.Preset.allCases {
             let b = styledButton(preset.menuTitle, #selector(dressPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(preset.rawValue)
+            dressButtons.append(b)
             dressStack.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(dressStack)
@@ -768,10 +793,14 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         guard let raw = sender.identifier?.rawValue,
               let preset = GardenCamera.Preset(rawValue: raw) else { return }
         garden.applyCameraPreset(preset)
+        refreshCompanionButtons()
     }
     @objc private func zoomInPressed() { garden.zoomIn() }
     @objc private func zoomOutPressed() { garden.zoomOut() }
-    @objc private func resetCameraPressed() { garden.resetCamera() }
+    @objc private func resetCameraPressed() {
+        garden.resetCamera()
+        refreshCompanionButtons()
+    }
     @objc private func rainChanged() { garden.setAmbienceRain(rainSlider.doubleValue / 100) }
     @objc private func breezeChanged() { garden.setAmbienceBreeze(breezeSlider.doubleValue / 100) }
     @objc private func wildlifeChanged() { garden.setAmbienceWildlife(wildlifeSlider.doubleValue / 100) }
@@ -785,10 +814,12 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
     @objc private func veraCharacterPressed() {
         garden.setCharacter(.vera)
+        host?.veraCitySelectPersona(garden.character.rawValue)
         refreshCompanionButtons()
     }
     @objc private func miaCharacterPressed() {
         garden.setCharacter(.mia)
+        host?.veraCitySelectPersona(garden.character.rawValue)
         refreshCompanionButtons()
     }
     @objc private func gardenStagePressed() {
@@ -915,6 +946,145 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         let dressOn = garden.character.dressPickerEnabled
         dressLabel.isHidden = !dressOn
         dressStack.isHidden = !dressOn
+        for button in cameraPresetButtons {
+            let active = button.identifier?.rawValue == garden.cameraPose.preset.rawValue
+            if let preset = GardenCamera.Preset(rawValue: button.identifier?.rawValue ?? "") {
+                styleControl(button, title: preset.menuTitle(for: garden.character), active: active)
+            }
+            button.target = self
+            button.action = #selector(cameraPresetPressed(_:))
+        }
+        for button in dressButtons {
+            let active = button.identifier?.rawValue == garden.dress.rawValue
+            if let preset = GardenWardrobe.Preset(rawValue: button.identifier?.rawValue ?? "") {
+                styleControl(button, title: preset.menuTitle, active: active)
+            }
+            button.target = self
+            button.action = #selector(dressPressed(_:))
+        }
+        applyChrome()
+    }
+
+    private func applyChrome() {
+        let theme = GardenTheme.tokens(for: garden.stage)
+        Self.currentTheme = theme
+        window?.title = GardenPrompts.windowTitle(garden.character)
+        titleLabel.stringValue = GardenPrompts.windowTitle(garden.character)
+        titleLabel.textColor = ns(theme.text)
+        titleLabel.font = themeFont(22, weight: .semibold, header: true)
+        paneView?.layer?.backgroundColor = ns(theme.background).cgColor
+        menuPanel.layer?.backgroundColor = ns(theme.card).cgColor
+        menuPanel.layer?.borderColor = ns(theme.border).cgColor
+        nowPlayingCard.layer?.backgroundColor = ns(theme.card).cgColor
+        nowPlayingCard.layer?.borderColor = ns(theme.border).cgColor
+        nowPlaying.textColor = ns(theme.text)
+        nowPlaying.font = themeFont(13, weight: .medium)
+        focusLabel.textColor = ns(theme.text)
+        toastLabel.textColor = ns(theme.text)
+        transcript.textColor = ns(theme.text)
+        transcript.backgroundColor = ns(theme.card)
+        transcript.font = themeFont(13, weight: .regular)
+        input.textColor = ns(theme.text)
+        input.backgroundColor = ns(theme.card)
+        input.font = themeFont(13, weight: .regular)
+        input.placeholderAttributedString = NSAttributedString(
+            string: GardenPrompts.inputPlaceholder(garden.character),
+            attributes: [
+                .foregroundColor: ns(theme.mutedText),
+                .font: themeFont(13, weight: .regular),
+            ])
+        voiceStatus.textColor = ns(theme.text)
+        timeLabel.textColor = ns(theme.text)
+        restyleTree(menuStack)
+        restyleTree(paneView)
+    }
+
+    private func restyleTree(_ view: NSView?) {
+        guard let view else { return }
+        if let button = view as? NSButton {
+            let active = (button as? VeraCityControlButton)?.activeFill ?? (button.state == .on)
+            styleControl(button, title: button.title, active: active)
+        } else if let field = view as? NSTextField, field !== input {
+            field.textColor = ns(Self.currentTheme.text)
+            if field.font?.pointSize ?? 0 >= 13 {
+                field.font = themeFont(field.font?.pointSize ?? 13, weight: .semibold, header: true)
+            }
+        }
+        if let stack = view as? NSStackView {
+            stack.arrangedSubviews.forEach(restyleTree)
+        } else {
+            view.subviews.forEach(restyleTree)
+        }
+    }
+
+    private func themeFont(_ size: CGFloat, weight: NSFont.Weight, header: Bool = false) -> NSFont {
+        switch Self.currentTheme.fontKind {
+        case .rounded:
+            let base = NSFont.systemFont(ofSize: size, weight: weight)
+            if let rounded = base.fontDescriptor.withDesign(.rounded) {
+                return NSFont(descriptor: rounded, size: size) ?? base
+            }
+            return base
+        case .tech:
+            if header {
+                return NSFont(name: "Futura-Bold", size: size)
+                    ?? NSFont(name: "DIN Alternate", size: size)
+                    ?? NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
+            }
+            return NSFont.monospacedSystemFont(ofSize: size, weight: weight == .regular ? .regular : .medium)
+        }
+    }
+
+    private func ns(_ rgb: GardenTheme.RGB) -> NSColor {
+        NSColor(srgbRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1)
+    }
+
+    @objc private func promptPressed() {
+        presentPromptSheet()
+    }
+
+    private func presentPromptSheet() {
+        let alert = NSAlert()
+        alert.messageText = "Character Prompt"
+        alert.informativeText = "Saved separately for Vera and Mia, and sent with the next chat."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 86, width: 280, height: 26), pullsDown: false)
+        picker.addItems(withTitles: ["Vera", "Mia"])
+        picker.selectItem(withTitle: garden.character.menuTitle)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: 80))
+        let text = NSTextView(frame: scroll.bounds)
+        text.isRichText = false
+        text.font = themeFont(12, weight: .regular)
+        let selected = picker.titleOfSelectedItem == "Mia" ? GardenRoster.Character.mia : .vera
+        text.string = GardenPrompts.load(selected)
+        scroll.documentView = text
+        scroll.hasVerticalScroller = true
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 118))
+        box.addSubview(picker)
+        box.addSubview(scroll)
+        picker.target = self
+        alert.accessoryView = box
+        picker.action = #selector(promptCharacterChanged(_:))
+        promptEditor = text
+        promptPicker = picker
+        if alert.runModal() == .alertFirstButtonReturn {
+            let character = picker.titleOfSelectedItem == "Mia" ? GardenRoster.Character.mia : .vera
+            GardenPrompts.save(text.string, for: character)
+            if character == garden.character {
+                host?.veraCityApplyGardenPrompt(GardenPrompts.load(character))
+            }
+        }
+        promptEditor = nil
+        promptPicker = nil
+    }
+
+    private var promptEditor: NSTextView?
+    private var promptPicker: NSPopUpButton?
+
+    @objc private func promptCharacterChanged(_ sender: NSPopUpButton) {
+        let character = sender.titleOfSelectedItem == "Mia" ? GardenRoster.Character.mia : .vera
+        promptEditor?.string = GardenPrompts.load(character)
     }
 
     private func refreshMusicChrome() {
@@ -1064,22 +1234,38 @@ private final class VeraCityControlButton: NSButton {
     }
 
     func refreshChrome() {
+        let theme = VeraCityWindowController.currentTheme
         let fill: NSColor
         if activeFill || state == .on {
-            fill = VeraCityWindowController.sage
+            fill = NSColor(srgbRed: CGFloat(theme.buttonActive.r), green: CGFloat(theme.buttonActive.g),
+                           blue: CGFloat(theme.buttonActive.b), alpha: 1)
         } else if hovering || isHighlighted {
-            fill = VeraCityWindowController.parchmentHover
+            fill = NSColor(srgbRed: CGFloat(theme.accent.r), green: CGFloat(theme.accent.g),
+                           blue: CGFloat(theme.accent.b), alpha: 0.28)
         } else {
-            fill = VeraCityWindowController.parchment
+            fill = NSColor(srgbRed: CGFloat(theme.buttonFill.r), green: CGFloat(theme.buttonFill.g),
+                           blue: CGFloat(theme.buttonFill.b), alpha: 1)
         }
         layer?.backgroundColor = fill.cgColor
-        layer?.cornerRadius = 6
+        let radius = theme.usesPillButtons ? max(bounds.height / 2, 14) : CGFloat(theme.cornerRadius)
+        layer?.cornerRadius = radius
         layer?.borderWidth = 1
-        layer?.borderColor = VeraCityWindowController.warmBorder.cgColor
-        contentTintColor = VeraCityWindowController.ink
+        layer?.borderColor = NSColor(srgbRed: CGFloat(theme.border.r), green: CGFloat(theme.border.g),
+                                     blue: CGFloat(theme.border.b), alpha: 1).cgColor
+        let ink = NSColor(srgbRed: CGFloat(theme.text.r), green: CGFloat(theme.text.g),
+                          blue: CGFloat(theme.text.b), alpha: 1)
+        contentTintColor = ink
+        let font: NSFont
+        switch theme.fontKind {
+        case .rounded:
+            let base = NSFont.systemFont(ofSize: 12, weight: .medium)
+            font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 12) } ?? base
+        case .tech:
+            font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        }
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .foregroundColor: VeraCityWindowController.ink,
-            .font: VeraCityWindowController.sans(12, weight: .medium),
+            .foregroundColor: ink,
+            .font: font,
         ])
     }
 }
