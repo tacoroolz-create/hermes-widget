@@ -202,8 +202,10 @@ final class GardenLightingController {
     func startClock() {
         timer?.invalidate()
         let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
-            guard let self, self.timeOfDay.liveClock, self.mode == .auto else { return }
-            self.apply(animated: true)
+            GardenActor.onMain {
+                guard let self, self.timeOfDay.liveClock, self.mode == .auto else { return }
+                self.apply(animated: true)
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -211,7 +213,7 @@ final class GardenLightingController {
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                self?.apply(animated: true)
+                GardenActor.onMain { self?.apply(animated: true) }
             }
         }
     }
@@ -241,9 +243,10 @@ final class GardenLightingController {
         view?.environment.background = .color(sky)
         var skyMaterial = GardenReality.unlit(sky)
         skyMaterial.faceCulling = .none
-        var model = skyDome.model
-        model.materials = [skyMaterial]
-        skyDome.model = model
+        if var model = skyDome.model {
+            model.materials = [skyMaterial]
+            skyDome.model = model
+        }
         let env = max(0.03, sample.environmentIntensity)
         view?.environment.lighting.intensityExponent = Float(log2(env) + sample.exposureOffset)
         _ = GardenTimeOfDay.fogStart(hour: hourValue, evenLight: evenLight)

@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-31
+- RealityKit garden compile fixes: macOS `ARView` uses `init(frame:)`, MainActor garden calls hop through the main actor, and sky-dome materials unwrap `ModelComponent`.
 - Vera City's 3D garden now renders in RealityKit: USDZ clips load from the app bundle, lighting uses a shadowed sun plus lantern point lights, and the AppKit view keeps orbit, zoom, click menus, wardrobe, and both stages.
 - Desktop thought-bubble submenus overlap their parent and stay open for 400 ms while the pointer crosses the seam.
 - The Profile menu lists Hermes profiles plus Vera and Mia prompt editors, and Model Presets lists saved presets, model setup, and New Preset.

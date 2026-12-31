@@ -15,8 +15,6 @@ final class GardenSceneView: ARView {
 
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        cameraMode = .nonAR
-        automaticallyConfigureSession = false
     }
 
     convenience init() {
@@ -25,14 +23,6 @@ final class GardenSceneView: ARView {
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        cameraMode = .nonAR
-        automaticallyConfigureSession = false
-    }
-
-    required init(frame frameRect: NSRect, cameraMode: ARView.CameraMode, automaticallyConfigureSession: Bool) {
-        super.init(frame: frameRect, cameraMode: cameraMode, automaticallyConfigureSession: automaticallyConfigureSession)
-        self.cameraMode = .nonAR
-        self.automaticallyConfigureSession = false
     }
 
     override func scrollWheel(with event: NSEvent) {

@@ -286,7 +286,7 @@ enum GardenAssetLoader {
         if let pbr = material as? PhysicallyBasedMaterial { return pbr }
         var converted = PhysicallyBasedMaterial()
         if let simple = material as? SimpleMaterial {
-            converted.baseColor = .init(tint: simple.tintColor)
+            converted.baseColor = .init(tint: simple.color.tint)
             converted.roughness = .init(floatLiteral: scalar(simple.roughness))
             converted.metallic = .init(floatLiteral: scalar(simple.metallic))
         } else if material is UnlitMaterial {

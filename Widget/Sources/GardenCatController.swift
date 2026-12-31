@@ -55,8 +55,10 @@ final class GardenCatController {
         breathTimer?.invalidate()
         started = Date()
         let timer = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
-            guard let self, self.root.isEnabled else { return }
-            self.tick()
+            GardenActor.onMain {
+                guard let self, self.root.isEnabled else { return }
+                self.tick()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         breathTimer = timer

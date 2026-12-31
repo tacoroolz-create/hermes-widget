@@ -363,7 +363,7 @@ final class GardenSceneController {
     private func startWalkTimer() {
         walkTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.stepWalk()
+            GardenActor.onMain { self?.stepWalk() }
         }
         RunLoop.main.add(timer, forMode: .common)
         walkTimer = timer
@@ -520,9 +520,11 @@ final class GardenSceneController {
     private func startStandLock() {
         standLockTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            guard GardenLocomotion.shouldCancelWalk(playing: self.currentClip) else { return }
-            self.lockStanding()
+            GardenActor.onMain {
+                guard let self else { return }
+                guard GardenLocomotion.shouldCancelWalk(playing: self.currentClip) else { return }
+                self.lockStanding()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         standLockTimer = timer
@@ -761,13 +763,15 @@ final class GardenSceneController {
         }
         let start = Date()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            let t = min(1, Date().timeIntervalSince(start) / GardenRoutine.turnDuration)
-            let eased = t * t * (3 - 2 * t)
-            let current = GardenMath.lerpAngle(from: from, to: desired, t: eased)
-            self.veraRoot.orientation = GardenReality.yaw(current)
-            if t >= 1 {
-                timer.invalidate()
+            GardenActor.onMain {
+                guard let self else { timer.invalidate(); return }
+                let t = min(1, Date().timeIntervalSince(start) / GardenRoutine.turnDuration)
+                let eased = t * t * (3 - 2 * t)
+                let current = GardenMath.lerpAngle(from: from, to: desired, t: eased)
+                self.veraRoot.orientation = GardenReality.yaw(current)
+                if t >= 1 {
+                    timer.invalidate()
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1081,13 +1085,15 @@ final class GardenSceneController {
         let endPos = GardenReality.vec(position)
         let started = Date()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            let t = min(1, Date().timeIntervalSince(started) / 0.55)
-            let eased = Float(t * t * (3 - 2 * t))
-            let pos = startPos + (endPos - startPos) * eased
-            self.cameraEntity.look(at: startLook, from: pos, relativeTo: nil)
-            self.cameraEntity.camera.fieldOfViewInDegrees = Float(self.cameraPose.fovDegrees)
-            if t >= 1 { timer.invalidate() }
+            GardenActor.onMain {
+                guard let self else { timer.invalidate(); return }
+                let t = min(1, Date().timeIntervalSince(started) / 0.55)
+                let eased = Float(t * t * (3 - 2 * t))
+                let pos = startPos + (endPos - startPos) * eased
+                self.cameraEntity.look(at: startLook, from: pos, relativeTo: nil)
+                self.cameraEntity.camera.fieldOfViewInDegrees = Float(self.cameraPose.fovDegrees)
+                if t >= 1 { timer.invalidate() }
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         cameraLerp = timer

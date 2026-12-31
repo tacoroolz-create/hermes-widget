@@ -28,7 +28,7 @@ final class GardenApartmentFillerController {
         started = Date()
         timer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.tick()
+            GardenActor.onMain { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer

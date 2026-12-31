@@ -57,7 +57,7 @@ final class GardenDayLifeController {
         started = Date()
         timer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.tick()
+            GardenActor.onMain { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -208,7 +208,7 @@ final class GardenDayLifeController {
             let sign: Float = index % 2 == 0 ? 1 : -1
             wing.orientation = GardenReality.euler(x: 0, y: 0, z: sign * 0.12 * Float(flutter))
         }
-        let cycle = item.spec.path.indices.reduce(0.0) { $0 + item.spec.hover + item.spec.dart }
+        let cycle = Double(item.spec.path.count) * (item.spec.hover + item.spec.dart)
         var local = time.truncatingRemainder(dividingBy: max(cycle, 0.1))
         for index in item.spec.path.indices {
             if local <= item.spec.hover {

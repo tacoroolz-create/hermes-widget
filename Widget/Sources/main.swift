@@ -593,7 +593,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The desktop pet uses the same Vera / Mia roster entry as the City window.
     private func syncDesktopPetCharacter() {
-        let name = GardenPetSync.spriteCharacter(for: veraCity?.garden.character ?? GardenRoster.restore().character)
+        let gardenCharacter = MainActor.assumeIsolated {
+            veraCity?.garden.character ?? GardenRoster.restore().character
+        }
+        let name = GardenPetSync.spriteCharacter(for: gardenCharacter)
         if Character.saved != name {
             Character.saved = name
         }
@@ -2449,7 +2452,9 @@ extension AppDelegate: VeraCityHost {
         case "roam":
             chatHoldUntil = .distantPast
             gardenListening = false
-            veraCity?.garden.requestRoam()
+            MainActor.assumeIsolated {
+                veraCity?.garden.requestRoam()
+            }
             refreshGarden()
         default:
             break

@@ -4,6 +4,13 @@ import simd
 
 /// Shared RealityKit helpers for the Vera City garden. AppKit `NSColor` is the
 /// macOS RealityKit color type (`SimpleMaterial.Color`, light colors, tints).
+enum GardenActor {
+    /// Timers and AppKit callbacks already run on the main thread.
+    static func onMain(_ body: @MainActor () -> Void) {
+        MainActor.assumeIsolated(body)
+    }
+}
+
 @MainActor
 enum GardenReality {
     static func vec(_ v: GardenVec3) -> SIMD3<Float> {
