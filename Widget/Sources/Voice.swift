@@ -153,7 +153,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         // lists live in another process that may have gained one since last
         // launch. Which of the two shapes answers is what decides the sections.
         Voicebox.refresh(voiceboxURL)
-        SpeechService.refreshVoices(voiceboxURL)
+        SpeechService.refreshVoices(resolvedSpeechURL)
         // The engine outlives every reply, and CoreAudio reconfiguring under it
         // — a speaker appearing, the system default changing, Bluetooth waking —
         // silently returns it to the default device. This is the only warning.
@@ -372,9 +372,21 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// server address, different shape on the wire — which one is decided by
     /// the prefix on the voice, because that is what the person picked.
     var speechVoice: String? {
-        guard !voiceboxURL.isEmpty, voiceIdentifier.hasPrefix(Self.kokoroPrefix)
+        guard voiceIdentifier.hasPrefix(Self.kokoroPrefix), !resolvedSpeechURL.isEmpty
         else { return nil }
         return String(voiceIdentifier.dropFirst(Self.kokoroPrefix.count))
+    }
+
+    /// Kokoro's usual local address. Used when a character is set to a
+    /// `kokoro:` voice and the Endpoints field is still empty, so she does
+    /// not silently fall back to the Mac system voice.
+    static let defaultKokoroURL = "http://127.0.0.1:8021"
+
+    var resolvedSpeechURL: String {
+        let saved = voiceboxURL
+        if !saved.isEmpty { return saved }
+        if voiceIdentifier.hasPrefix(Self.kokoroPrefix) { return Self.defaultKokoroURL }
+        return ""
     }
 
     /// Where speech is generated. Empty is `AVSpeechSynthesizer`; anything else
@@ -413,7 +425,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// only happens when we have no process of our own.
     func ensureSpeechServers() {
         LocalServer.ensure(LocalServer.speaking, command: speakingCommand,
-                           probe: SpeechService.endpoint(voiceboxURL, ""))
+                           probe: SpeechService.endpoint(resolvedSpeechURL, ""))
         LocalServer.ensure(LocalServer.listening, command: listeningCommand,
                            probe: SpeechService.endpoint(speechURL, ""))
     }
@@ -493,7 +505,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             // say it, which is long enough for a second reply to arrive.
             spoken += 1
             let mine = spoken
-            SpeechService.speak(clean, to: voiceboxURL, voice: named) {
+            SpeechService.speak(clean, to: resolvedSpeechURL, voice: named) {
                 [weak self] audio in
                 guard let self, mine == self.spoken else { return }
                 guard let audio else { return self.speakWithApple(clean) }

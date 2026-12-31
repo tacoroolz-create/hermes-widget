@@ -303,7 +303,7 @@ final class EndpointsController: NSWindowController, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self else { return }
             Voicebox.refresh(self.voice.voiceboxURL) { self.showVoices() }
-            SpeechService.refreshVoices(self.voice.voiceboxURL) { self.showVoices() }
+            SpeechService.refreshVoices(self.voice.resolvedSpeechURL) { self.showVoices() }
         }
     }
 

@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-31
+- Garden walks survive the 0.5s intent refresh, orbit and zoom follow natural macOS drag, sun shadows stay locked to the stage, apartment circuits stay on the floor, and Kokoro voices use the local speech server instead of falling back to the Mac default.
 - Viseme vowel counting uses `Swift.Character` so the garden roster `Character` type no longer shadows the dictionary key.
 - VRoid Vera and Mia look up while the chat field is being typed, play the full `Fcl_*` emote set, and lip-sync the five vowel visemes from live speech level and word timing.
 - RealityKit now supports the VRoid Vera and Mia rigs: VRoid joints, `Fcl_*` blinks and emote faces, dress-only wardrobe tint, and macOS 27 skirt cloth, with the Meshy rigs still loading as before.

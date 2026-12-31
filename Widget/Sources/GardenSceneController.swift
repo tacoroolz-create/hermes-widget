@@ -129,12 +129,19 @@ final class GardenSceneController {
         let previous = machine.snapshot.activity
         let cues = machine.apply(intent)
         let activity = machine.snapshot.activity
-        if activity != .roam {
+        // refreshGarden reapplies the same intent every 0.5s. Cancelling the
+        // turn on those repeats stopped the walk before it started: she faced
+        // the radio, chair, or lounge and never left the spot.
+        if activity != previous {
+            if activity != .roam {
+                userOverride = true
+                cancelAutonomousWork()
+                cancelTeaSip()
+            } else if previous != .roam {
+                userOverride = false
+            }
+        } else if activity != .roam {
             userOverride = true
-            cancelAutonomousWork()
-            cancelTeaSip()
-        } else if previous != .roam {
-            userOverride = false
         }
         run(cues)
         lighting.setMusicPlaying(intent.musicPlaying)

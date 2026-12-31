@@ -44,7 +44,7 @@ expect(stepped.distance < home.distance, "plus zoom moves closer")
 expect(GardenCamera.zoomOut(home).distance > home.distance, "minus zoom pulls back")
 let orbited = GardenCamera.orbit(home, deltaX: 400, homeYaw: home.yaw)
 let yawDelta = GardenMath.shortestAngle(from: home.yaw, to: orbited.yaw)
-expect(yawDelta < 0, "dragging right orbits with the reversed horizontal sign")
+expect(yawDelta > 0, "dragging right orbits with the natural horizontal sign")
 let spun = GardenCamera.orbit(home, deltaX: -500, homeYaw: home.yaw)
 expect(abs(GardenMath.shortestAngle(from: home.yaw, to: spun.yaw)) > 1.0, "orbit can travel past the old scenic clamp")
 let tilted = GardenCamera.orbit(home, deltaX: 0, deltaY: 800, homeYaw: home.yaw)
@@ -284,6 +284,9 @@ expect(GardenApartmentFiller.lavaBlobCount >= 4 && GardenApartmentFiller.lavaBlo
 expect(abs(GardenApartmentFiller.lavaLightIntensity - 145) < 0.0001, "lava lamp light intensity")
 expect(GardenApartmentFiller.pulseCount >= 6 && GardenApartmentFiller.pulseCount <= 8, "six to eight circuit pulses")
 expect(GardenApartmentFiller.circuitSegments.count >= 4, "circuit traces run the apartment perimeter")
+expect(GardenApartmentFiller.circuitSegments.allSatisfy {
+    GardenApartmentFiller.isOnFloor($0.start) && GardenApartmentFiller.isOnFloor($0.end)
+}, "circuit traces stay on the apartment floor")
 
 let characterHighlight = GardenButtonHighlight.highlight(group: "character", selected: "mia")
 expect(characterHighlight["mia"] == true && characterHighlight["vera"] == false, "character buttons are exclusive")

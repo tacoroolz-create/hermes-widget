@@ -26,14 +26,16 @@ final class GardenSceneView: ARView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let delta = Double(event.scrollingDeltaY) * GardenCamera.scrollSensitivity
+        let raw = GardenCamera.invertScrollZoom ? -event.scrollingDeltaY : event.scrollingDeltaY
+        let delta = Double(raw) * GardenCamera.scrollSensitivity
         if abs(delta) > 0.0001 {
             onZoom?(delta)
         }
     }
 
     override func magnify(with event: NSEvent) {
-        let delta = -Double(event.magnification) * GardenCamera.pinchSensitivity
+        let raw = GardenCamera.invertScrollZoom ? event.magnification : -event.magnification
+        let delta = Double(raw) * GardenCamera.pinchSensitivity
         if abs(delta) > 0.0001 {
             onZoom?(delta)
         }

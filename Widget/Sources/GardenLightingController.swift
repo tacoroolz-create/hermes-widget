@@ -233,7 +233,7 @@ final class GardenLightingController {
         sun.light.color = color(sample.sunColor)
         sun.light.intensity = sunLux(sample)
         let castsShadow = sample.period != .night && !evenLight
-        sun.shadow = castsShadow ? DirectionalLightComponent.Shadow() : nil
+        sun.shadow = castsShadow ? stageShadow() : nil
         aimSun(elevation: sample.sunElevation, azimuth: sample.sunAzimuth)
 
         ambientFill.light.color = color(sample.ambientColor)
@@ -322,7 +322,17 @@ final class GardenLightingController {
             sin(azim) * cos(elev) * 8,
             max(0.4, sin(elev) * 8),
             cos(azim) * cos(elev) * 8)
+        // Keep the shadow frustum locked to the stage center so orbiting the
+        // camera cannot walk the cascade off the lawn or apartment floor.
         sun.look(at: .zero, from: from, relativeTo: nil)
+        sun.position = from
+    }
+
+    private func stageShadow() -> DirectionalLightComponent.Shadow {
+        var shadow = DirectionalLightComponent.Shadow()
+        shadow.shadowProjection = .automatic(maximumDistance: 28)
+        shadow.depthBias = 2.5
+        return shadow
     }
 
     private func sunLux(_ sample: GardenLighting.Sample) -> Float {

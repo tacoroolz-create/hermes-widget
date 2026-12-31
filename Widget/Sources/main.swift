@@ -2601,7 +2601,7 @@ extension AppDelegate: VeraCityHost {
 
     func veraCityPrepareVoiceMenu() {
         Voicebox.refresh(voice.voiceboxURL)
-        SpeechService.refreshVoices(voice.voiceboxURL)
+        SpeechService.refreshVoices(voice.resolvedSpeechURL)
     }
 
     func veraCitySelectPersona(_ id: String) {
@@ -2785,7 +2785,7 @@ extension AppDelegate: NSMenuDelegate {
             guard let self else { return }
             menu.deepItem(withTag: Tag.voices)?.submenu = self.voiceMenu()
         }
-        SpeechService.refreshVoices(voice.voiceboxURL) { [weak self] in
+        SpeechService.refreshVoices(voice.resolvedSpeechURL) { [weak self] in
             guard let self else { return }
             menu.deepItem(withTag: Tag.voices)?.submenu = self.voiceMenu()
         }
