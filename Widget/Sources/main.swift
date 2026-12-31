@@ -115,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         self.proxy = proxy
+        radio.setVolume(Float(veraCityVolume()) / 100)
 
         // serve.py's provider catalog, fetched once at launch so the setup
         // pane lists what the proxy actually knows. Until it answers — and
@@ -141,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.sprite = sprite
         self.chat = chat
         self.veraCity = veraCity
+        syncDesktopPetCharacter()
 
         focus.onTick = { [weak self] text in
             self?.sprite?.setFocusCountdown(text)
@@ -206,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             chat.onMemoryUser = { [weak self, weak memory] text in
                 self?.generation?.noteNewUserTurn()
                 guard let memory, let item = memory.rememberExplicit(text) else { return }
-                self?.chat?.system("◆ Remembered in Vera's native memory: \(item.summary)")
+                self?.chat?.system("◆ Remembered in \(Character.current?.label ?? "Vera")'s native memory: \(item.summary)")
             }
             chat.onMemoryTurn = { [weak self, weak memory] user, assistant in
                 memory?.allowsImageProposals = self?.generation?.proactiveEnabled ?? false
@@ -219,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             // Chat remains usable if its optional memory database cannot open.
             // The Memory menu gives the actual error rather than a blank pane.
-            NSLog("Vera memory unavailable: %@", error.localizedDescription)
+            NSLog("%@ memory unavailable: %@", Character.current?.label ?? "Vera", error.localizedDescription)
         }
 
         do {
@@ -582,10 +584,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cityDidHide() {
         guard let sprite, !gardenHopping else { return }
+        syncDesktopPetCharacter()
         gardenHopping = true
         DesktopHopTransition.hopOut(sprite: sprite) { [weak self] in
             self?.gardenHopping = false
         }
+    }
+
+    /// The desktop pet uses the same Vera / Mia roster entry as the City window.
+    private func syncDesktopPetCharacter() {
+        let name = GardenPetSync.spriteCharacter(for: veraCity?.garden.character ?? GardenRoster.restore().character)
+        if Character.saved != name {
+            Character.saved = name
+        }
+        Character.reload()
+        Character.apply()
+        sprite?.refresh()
+        chat?.setCharacter(name)
     }
 
     private func cityDidShow() {
@@ -679,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             item.button?.title = "H"
         }
-        item.button?.toolTip = "Vera City"
+        item.button?.toolTip = GardenPrompts.windowTitle(GardenRoster.restore().character)
         item.button?.target = self
         item.button?.action = #selector(openStatusMenu(_:))
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -717,7 +732,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agent.addItem(submenu(backends, titled: "Backend", tag: Tag.backends))
         // Populated on open: the roster comes from the proxy, which may not be
         // up yet when this menu is built.
-        agent.addItem(submenu(NSMenu(), titled: "Profile", tag: Tag.profiles))
+        let profiles = NSMenu()
+        profiles.delegate = self
+        agent.addItem(submenu(profiles, titled: "Profile", tag: Tag.profiles))
         agent.addItem(withTitle: "Working Folder…", action: #selector(menuSetFolder),
                       keyEquivalent: "").tag = Tag.folder
         agent.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
@@ -726,7 +743,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       keyEquivalent: "").tag = Tag.memory
         agent.addItem(withTitle: "Generation…", action: #selector(menuGeneration),
                       keyEquivalent: "").tag = Tag.generation
-        agent.addItem(submenu(NSMenu(), titled: "Model Presets", tag: Tag.presets))
+        let presets = NSMenu()
+        presets.delegate = self
+        agent.addItem(submenu(presets, titled: "Model Presets", tag: Tag.presets))
         agent.addItem(withTitle: "Spotify Login…",
                       action: #selector(menuSpotifyLogin), keyEquivalent: "").tag = Tag.spotify
         let spotifyOutputs = NSMenu()
@@ -1055,6 +1074,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // belonging to it. Reloading re-reads both rather than leaving one
             // agent's conversation on screen under the other's name.
             self?.chat?.reload()
+        }
+    }
+
+    @objc private func menuEditVeraPrompt() { editGardenPrompt(.vera) }
+    @objc private func menuEditMiaPrompt() { editGardenPrompt(.mia) }
+
+    private func editGardenPrompt(_ character: GardenRoster.Character) {
+        let alert = NSAlert()
+        alert.messageText = "\(character.menuTitle) Prompt"
+        alert.informativeText = "Saved for \(character.menuTitle) and sent with the next chat."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+        field.stringValue = GardenPrompts.load(character)
+        alert.accessoryView = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        GardenPrompts.save(field.stringValue, for: character)
+        if GardenRoster.restore().character == character {
+            veraCityApplyGardenPrompt(GardenPrompts.load(character))
         }
     }
 
@@ -2421,6 +2459,69 @@ extension AppDelegate: VeraCityHost {
     func veraCityNowPlayingPause() { executeVoiceCommand(.pauseMedia) }
     func veraCityNowPlayingStop() { executeVoiceCommand(.stopRadio) }
     func veraCityNowPlayingSkip() { executeVoiceCommand(.nextTrack) }
+    func veraCityNowPlayingPrevious() { executeVoiceCommand(.previousTrack) }
+
+    func veraCityNowPlayingPlayPause() {
+        if radio.isPlaying {
+            executeVoiceCommand(.pauseMedia)
+            return
+        }
+        if radio.userPaused {
+            executeVoiceCommand(.resumeMedia)
+            return
+        }
+        if let player = spotifyPlayer, player.hasPlaybackControl {
+            if player.isPlaying { player.userPause() } else { player.userResume() }
+            return
+        }
+        if veraCityMusicSource() == .spotify {
+            executeVoiceCommand(.resumeMedia)
+            return
+        }
+        executeVoiceCommand(.playRadio(""))
+    }
+
+    func veraCitySetVolume(_ percent: Int) {
+        let clamped = GardenMusicPanel.clampVolume(percent)
+        UserDefaults.standard.set(clamped, forKey: GardenMusicPanel.volumeKey)
+        radio.setVolume(Float(clamped) / 100)
+        if SpotifyController.Output.saved == .vera {
+            _ = spotifyPlayer?.setVolume(percent: clamped)
+        }
+    }
+
+    func veraCityVolume() -> Int {
+        if UserDefaults.standard.object(forKey: GardenMusicPanel.volumeKey) != nil {
+            return GardenMusicPanel.clampVolume(UserDefaults.standard.integer(forKey: GardenMusicPanel.volumeKey))
+        }
+        return 80
+    }
+
+    func veraCityStations() -> [(id: String, name: String)] {
+        radio.favorites().map { ($0.url.absoluteString, $0.name) }
+    }
+
+    func veraCityPlayStation(_ id: String) {
+        guard let station = radio.favorites().first(where: { $0.url.absoluteString == id }) else { return }
+        playStations([station], at: 0)
+        veraCitySetMusicSource(.radio)
+    }
+
+    func veraCityMusicSource() -> GardenMusicPanel.Source {
+        GardenMusicPanel.Source(rawValue: UserDefaults.standard.string(forKey: GardenMusicPanel.sourceKey) ?? "")
+            ?? .radio
+    }
+
+    func veraCitySetMusicSource(_ source: GardenMusicPanel.Source) {
+        UserDefaults.standard.set(source.rawValue, forKey: GardenMusicPanel.sourceKey)
+        if source == .spotify, SpotifyController.Output.saved == .vera {
+            spotifyPlayer?.show()
+        }
+    }
+
+    func veraCityMusicPlaying() -> Bool {
+        radio.isPlaying || (spotifyPlayer?.isPlaying ?? false)
+    }
 
     func veraCitySetBackend(_ id: String) {
         Backend.select(id, proxy: proxy) { [weak self] ok, changed in
@@ -2485,6 +2586,29 @@ extension AppDelegate: VeraCityHost {
     func veraCityPrepareVoiceMenu() {
         Voicebox.refresh(voice.voiceboxURL)
         SpeechService.refreshVoices(voice.voiceboxURL)
+    }
+
+    func veraCitySelectPersona(_ id: String) {
+        let name = id == "mia" ? "mia" : "vera"
+        if Character.saved != name {
+            setCharacter(named: name)
+        } else {
+            applyCharacterSettings(Character.current)
+        }
+        syncDesktopPetCharacter()
+        let gardenPrompt = GardenPrompts.load(GardenRoster.character(raw: name))
+        if !gardenPrompt.isEmpty {
+            chat?.applyCharacterSettings(model: Character.current?.model ?? "", prompt: gardenPrompt)
+        }
+    }
+
+    func veraCityApplyGardenPrompt(_ prompt: String) {
+        Character.reload()
+        if prompt.isEmpty {
+            applyCharacterSettings(Character.current)
+        } else {
+            chat?.applyCharacterSettings(model: Character.current?.model ?? "", prompt: prompt)
+        }
     }
 
     func veraCityVoiceAction(_ action: VeraCityVoiceAction) {
@@ -2563,7 +2687,10 @@ extension AppDelegate: NSMenuDelegate {
         thoughtMenu.close()
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    func menuNeedsUpdate(_ opened: NSMenu) {
+        // Profile and Model Presets are submenus with their own delegate.
+        // Their tags live on the root menu, so refresh that whole tree.
+        let menu = statusMenu ?? opened
         if let item = menu.deepItem(withTag: Tag.chat) {
             item.title = (veraCity?.isShown ?? false) ? "Hide Vera City" : "Show Vera City"
             // Advertised only when it registered — another launcher may own
@@ -2603,13 +2730,21 @@ extension AppDelegate: NSMenuDelegate {
             // away between two openings of this menu.
             let draw = { (live: String, all: [String]) in
                 profiles.removeAllItems()
-                for name in all {
+                let names = all.isEmpty ? ["default"] : all
+                for name in names {
                     let entry = NSMenuItem(title: name, action: #selector(self.menuSetProfile),
                                            keyEquivalent: "")
                     entry.representedObject = name
                     entry.state = name == live ? .on : .off
                     profiles.addItem(entry)
                 }
+                profiles.addItem(.separator())
+                profiles.addItem(withTitle: "Vera Prompt…", action: #selector(self.menuEditVeraPrompt),
+                                 keyEquivalent: "")
+                profiles.addItem(withTitle: "Mia Prompt…", action: #selector(self.menuEditMiaPrompt),
+                                 keyEquivalent: "")
+                profiles.addItem(withTitle: "Character Settings…",
+                                 action: #selector(self.menuCharacterSettings), keyEquivalent: "")
             }
             draw(Profile.saved, Profile.roster)
             Profile.refreshLive(proxy: proxy) { draw($0, $1) }
@@ -2685,6 +2820,8 @@ extension AppDelegate: NSMenuDelegate {
                 presets.addItem(entry)
             }
             presets.addItem(.separator())
+            presets.addItem(withTitle: "Set Up Model…", action: #selector(menuSetUpModel),
+                            keyEquivalent: "")
             presets.addItem(withTitle: "New Preset…", action: #selector(menuAddModelPreset),
                             keyEquivalent: "")
             if !DirectProvider.savedPreset.isEmpty {

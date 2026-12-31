@@ -103,6 +103,26 @@ if [ -d assets/vera-city/usdz ]; then
 	fi
 	find "$VERA_CITY" -name '.gitkeep' -delete
 fi
+if [ -d assets/vera-city/textures ]; then
+	echo "==> bundling Vera City textures"
+	mkdir -p "$VERA_CITY/textures"
+	find assets/vera-city/textures -name '*.png' -exec cp {} "$VERA_CITY/textures/" \;
+fi
+# Mia and the Synthwave Apartment stay in their own tree so the garden
+# bundle above is unchanged. Layout JSON ships even when the USDZ drop is absent.
+if [ -d assets/vera-city/mia ]; then
+	echo "==> bundling Mia and Synthwave Apartment"
+	mkdir -p "$VERA_CITY/mia/scene" "$VERA_CITY/mia/animations"
+	if [ -f assets/vera-city/mia/scene/apartment_layout.json ]; then
+		cp assets/vera-city/mia/scene/apartment_layout.json "$VERA_CITY/mia/scene/"
+	fi
+	if [ -d assets/vera-city/mia/scene/usdz ]; then
+		find assets/vera-city/mia/scene/usdz -name '*.usdz' -exec cp {} "$VERA_CITY/mia/scene/" \;
+	fi
+	if [ -d assets/vera-city/mia/animations/usdz ]; then
+		find assets/vera-city/mia/animations/usdz -name '*.usdz' -exec cp {} "$VERA_CITY/mia/animations/" \;
+	fi
+fi
 
 # The web UI, verbatim — the widget loads the same index.html the browser does,
 # with ?widget=1. serve.py serves whatever sits next to it, so this directory is

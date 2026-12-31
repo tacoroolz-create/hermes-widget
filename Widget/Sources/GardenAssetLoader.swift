@@ -10,7 +10,12 @@ enum GardenAssetLoader {
     }
 
     static func loadLayout() -> GardenLayout? {
-        guard let url = GardenAssetPaths.layoutURL(bundleResource: Bundle.main.resourceURL) else {
+        loadLayout(stage: .teaGarden)
+    }
+
+    static func loadLayout(stage: GardenRoster.Stage) -> GardenLayout? {
+        guard let url = GardenAssetPaths.layoutURL(
+            stage: stage, bundleResource: Bundle.main.resourceURL) else {
             return fallbackLayout()
         }
         return (try? GardenLayout.load(from: url)) ?? fallbackLayout()
@@ -35,6 +40,21 @@ enum GardenAssetLoader {
         stripEmbeddedLights(container)
         softenGardenMaterials(container)
         return container
+    }
+
+    /// Character USDZ files can carry faceted specular and decimated normal
+    /// maps. Flatten those so garden and apartment lights do not fracture her.
+    static func sanitizeCharacterMaterials(_ root: SCNNode) {
+        walk(root) { node in
+            guard let materials = node.geometry?.materials else { return }
+            for material in materials {
+                material.isDoubleSided = true
+                material.roughness.contents = 1.0
+                material.metalness.contents = 0.0
+                material.normal.contents = nil
+                material.specular.contents = NSColor.black
+            }
+        }
     }
 
     /// Garden USDZ materials can be too glossy. Raise roughness and keep
@@ -144,6 +164,12 @@ enum GardenAssetLoader {
             tea.geometry?.materials = [teaMat]
             tea.position = SCNVector3(0, 0.02, 0)
             node.addChildNode(tea)
+        case "prop_tablet":
+            let tablet = SCNBox(width: 0.16, height: 0.008, length: 0.11, chamferRadius: 0.004)
+            mat.diffuse.contents = NSColor(calibratedRed: 0.18, green: 0.22, blue: 0.28, alpha: 1)
+            mat.emission.contents = NSColor(calibratedRed: 0.35, green: 0.72, blue: 0.88, alpha: 0.55)
+            tablet.materials = [mat]
+            node.geometry = tablet
         case "prop_hinged_book":
             let root = SCNNode()
             root.name = "BookRoot"

@@ -163,7 +163,8 @@ struct GardenLayout: Equatable, Sendable {
         } else {
             items = []
         }
-        guard !items.isEmpty else { return fallbackLampposts }
+        if raw == nil { return fallbackLampposts }
+        guard !items.isEmpty else { return [] }
         return items.enumerated().map { index, item in
             let bulb = item["bulb_offset"] == nil
                 ? GardenVec3(x: 0, y: 1.85, z: 0)

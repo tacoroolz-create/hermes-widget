@@ -186,7 +186,10 @@ final class ThoughtMenuController {
     // MARK: Levels
 
     private func makeLevel(menu: NSMenu, anchor: ThoughtLayout.Point,
-                           screen: ThoughtLayout.Rect) -> ThoughtLevel? {
+                           screen: ThoughtLayout.Rect,
+                           parent: ThoughtLayout.Rect? = nil,
+                           submenu: Bool = false,
+                           side: ThoughtLayout.Side = .right) -> ThoughtLevel? {
         let items = visibleItems(menu)
         guard !items.isEmpty else { return nil }
         let width = contentWidth(items)
@@ -195,7 +198,14 @@ final class ThoughtMenuController {
             contentWidth: width,
             contentHeight: ThoughtLayout.contentHeight(specs: specs),
             maxHeight: screen.height - ThoughtLayout.margin * 2)
-        let placed = ThoughtLayout.place(anchor: anchor, bubble: size, screen: screen)
+        let placed: ThoughtLayout.Placement
+        if submenu, let parent {
+            placed = ThoughtLayout.placeSubmenu(
+                parent: parent, anchor: anchor, bubble: size, screen: screen,
+                side: side)
+        } else {
+            placed = ThoughtLayout.place(anchor: anchor, bubble: size, screen: screen)
+        }
         let frame = nsBox(placed.origin, placed.size)
         let panel = ThoughtMenuPanel(frame: frame)
         let view = ThoughtMenuView(frame: NSRect(origin: .zero, size: frame.size))
@@ -261,13 +271,21 @@ final class ThoughtMenuController {
         }
         closeChildren(of: level, keeping: nil)
         isUpdating = true
+        if let root = levels.first?.menu {
+            root.update()
+        }
         sub.update()
         enableReachableItems(sub)
         isUpdating = false
+        if visibleItems(sub).isEmpty {
+            sub.addItem(withTitle: "Nothing to show yet", action: nil, keyEquivalent: "")
+        }
         guard let point = submenuAnchor(item, in: level),
               let visible = level.panel.screen?.visibleFrame ?? visibleFrame(containing: point),
               visible.width > 1, visible.height > 1,
-              let child = makeLevel(menu: sub, anchor: layoutPoint(point), screen: layoutRect(visible))
+              let child = makeLevel(menu: sub, anchor: layoutPoint(point), screen: layoutRect(visible),
+                                    parent: layoutRect(level.panel.frame), submenu: true,
+                                    side: level.side)
         else { return }
         wire(child)
         levels.append(child)
@@ -293,7 +311,7 @@ final class ThoughtMenuController {
 
     private func pointerLeft(_ level: ThoughtLevel) {
         exitTimer?.invalidate()
-        exitTimer = Timer.scheduledTimer(withTimeInterval: 0.28, repeats: false) { [weak self, weak level] _ in
+        exitTimer = Timer.scheduledTimer(withTimeInterval: ThoughtLayout.submenuExitGrace, repeats: false) { [weak self, weak level] _ in
             guard let self, let level else { return }
             if self.pointerInside(level.panel) || self.pointerInsideDescendants(of: level) { return }
             self.closeChildren(of: level, keeping: nil)
@@ -301,7 +319,7 @@ final class ThoughtMenuController {
     }
 
     private func pointerInside(_ panel: NSPanel) -> Bool {
-        panel.frame.contains(NSEvent.mouseLocation)
+        panel.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
     }
 
     private func pointerInsideDescendants(of level: ThoughtLevel) -> Bool {
@@ -368,7 +386,7 @@ final class ThoughtMenuController {
 
     private func eventIsInside(_ event: NSEvent) -> Bool {
         let point = NSEvent.mouseLocation
-        if levels.contains(where: { $0.panel.frame.contains(point) }) { return true }
+        if levels.contains(where: { $0.panel.frame.insetBy(dx: -6, dy: -6).contains(point) }) { return true }
         if event.type == .rightMouseDown, let anchorWindow, anchorWindow.frame.contains(point) {
             return true
         }
@@ -475,7 +493,15 @@ final class ThoughtMenuController {
             contentWidth: width,
             contentHeight: ThoughtLayout.contentHeight(specs: specs(for: items)),
             maxHeight: level.screen.height - ThoughtLayout.margin * 2)
-        let placed = ThoughtLayout.place(anchor: level.anchor, bubble: size, screen: level.screen)
+        let placed: ThoughtLayout.Placement
+        if let index = levels.firstIndex(where: { $0 === level }), index > 0 {
+            let parent = layoutRect(levels[index - 1].panel.frame)
+            placed = ThoughtLayout.placeSubmenu(
+                parent: parent, anchor: level.anchor, bubble: size, screen: level.screen,
+                side: level.side)
+        } else {
+            placed = ThoughtLayout.place(anchor: level.anchor, bubble: size, screen: level.screen)
+        }
         level.laidWidth = width
         level.side = placed.side
         level.view.items = items

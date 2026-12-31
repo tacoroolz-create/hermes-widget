@@ -8,7 +8,7 @@ import AppKit
 /// in a bundled file so there is nothing to keep in sync in build.sh; it is a
 /// page long, and README.md remains the place for anything longer.
 final class HelpWindow: NSWindowController {
-    static let text = """
+    static var text: String { HelpContent.veraCity + """
         **Hermes**
 
         She lives in the menu bar. Everything below is in that menu. \
@@ -315,6 +315,7 @@ final class HelpWindow: NSWindowController {
         gets stuck; **Restart Hermes** relaunches the whole app, proxy and all, \
         for when it is stuck deeper than that.
         """
+    }
 
     convenience init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),

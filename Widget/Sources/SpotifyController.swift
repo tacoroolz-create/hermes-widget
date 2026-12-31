@@ -94,7 +94,7 @@ final class SpotifyController: NSObject {
     }
 
     private static var storedTokens: Tokens? {
-        let raw = Keychain.key(for: keychainTokens)
+        let raw = SpotifyTokenFile.loadOrMigrate(keychainJSON: Keychain.key(for: keychainTokens)) ?? ""
         guard !raw.isEmpty else { return nil }
         guard let data = raw.data(using: .utf8) else { return nil }
         let decoder = JSONDecoder()
@@ -106,7 +106,9 @@ final class SpotifyController: NSObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(tokens) else { return }
-        Keychain.setKey(String(decoding: data, as: UTF8.self), for: keychainTokens)
+        let json = String(decoding: data, as: UTF8.self)
+        _ = SpotifyTokenFile.save(json)
+        Keychain.setKey(json, for: keychainTokens)
     }
 
     // MARK: - In-flight token

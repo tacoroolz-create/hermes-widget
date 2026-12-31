@@ -102,7 +102,38 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/GardenFireflies.swift \
 		Widget/Sources/GardenDayLife.swift \
 		Widget/Sources/GardenRoutine.swift \
+		Widget/Sources/GardenTimeOfDay.swift \
+		Widget/Sources/GardenRoster.swift \
 		Widget/Sources/GardenAssetPaths.swift && build/garden_test"
+	run "vera city companion" "swiftc -o build/companion_test \
+		tests/companion/main.swift \
+		Widget/Sources/GardenMath.swift \
+		Widget/Sources/GardenLayout.swift \
+		Widget/Sources/GardenPath.swift \
+		Widget/Sources/GardenLighting.swift \
+		Widget/Sources/GardenTimeOfDay.swift \
+		Widget/Sources/GardenCamera.swift \
+		Widget/Sources/GardenLock.swift \
+		Widget/Sources/GardenClickMenu.swift \
+		Widget/Sources/GardenAmbience.swift \
+		Widget/Sources/GardenSway.swift \
+		Widget/Sources/GardenTeaSip.swift \
+		Widget/Sources/GardenWardrobe.swift \
+		Widget/Sources/GardenCat.swift \
+		Widget/Sources/GardenMusicPanel.swift \
+		Widget/Sources/GardenLocomotion.swift \
+		Widget/Sources/GardenEmotes.swift \
+		Widget/Sources/GardenFireflies.swift \
+		Widget/Sources/GardenDayLife.swift \
+		Widget/Sources/GardenRoster.swift \
+		Widget/Sources/GardenPrompts.swift \
+		Widget/Sources/GardenTheme.swift \
+		Widget/Sources/GardenApartmentFiller.swift \
+		Widget/Sources/SpotifyTokenFile.swift \
+		Widget/Sources/GardenPetSync.swift \
+		Widget/Sources/GardenDesktopMenu.swift \
+		Widget/Sources/HelpContent.swift \
+		Widget/Sources/GardenAssetPaths.swift && build/companion_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \
 		Widget/Sources/StreamList.swift && build/stream_test"

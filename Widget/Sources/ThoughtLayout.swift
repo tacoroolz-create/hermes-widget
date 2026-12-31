@@ -89,6 +89,11 @@ enum ThoughtLayout {
     static let closeDuration = 0.10
     static let closeStagger = 0.045
     static let submenuDelay = 0.18
+    /// Child menus overlap the parent by a few points so the pointer never
+    /// crosses a dead seam. 3 pt sits inside the requested 2–4 px overlap.
+    static let submenuOverlap = 3.0
+    /// Keep a submenu open while the pointer crosses from parent to child.
+    static let submenuExitGrace = 0.40
 
     static let padX = 14.0
     static let padY = 12.0
@@ -137,6 +142,27 @@ enum ThoughtLayout {
         let edge = Point(x: actual == .right ? x : x + bubble.width, y: edgeY)
         return Placement(origin: Point(x: x, y: y), size: bubble, side: actual,
                          trail: trailPoints(from: anchor, to: edge, side: actual))
+    }
+
+    /// Place a child bubble flush against its parent, overlapping the seam.
+    static func placeSubmenu(parent: Rect, anchor: Point, bubble: Size,
+                             screen: Rect, side: Side) -> Placement {
+        var x = side == .right
+            ? parent.maxX - submenuOverlap
+            : parent.x - bubble.width + submenuOverlap
+        var y = anchor.y - bubble.height * 0.42
+        x = clamp(x, screen.x + margin, screen.maxX - margin - bubble.width)
+        y = clamp(y, screen.y + margin, screen.maxY - margin - bubble.height)
+        let actual: Side = (x + bubble.width / 2) >= parent.x + parent.width / 2 ? .right : .left
+        return Placement(origin: Point(x: x, y: y), size: bubble, side: actual, trail: [])
+    }
+
+    static func seamContains(_ parent: Rect, _ child: Rect, point: Point, pad: Double = 6) -> Bool {
+        let grownParent = Rect(x: parent.x - pad, y: parent.y - pad,
+                               width: parent.width + pad * 2, height: parent.height + pad * 2)
+        let grownChild = Rect(x: child.x - pad, y: child.y - pad,
+                              width: child.width + pad * 2, height: child.height + pad * 2)
+        return grownParent.contains(point) || grownChild.contains(point)
     }
 
     static func trailPoints(from anchor: Point, to edge: Point, side: Side) -> [Point] {

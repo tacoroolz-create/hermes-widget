@@ -9,10 +9,14 @@ final class GardenLightingController {
 
     private(set) var mode: GardenLighting.Mode = .auto
     private(set) var evenLight = false
+    private(set) var timeOfDay = GardenTimeOfDay()
+    private(set) var indoor = false
     private let sunNode = SCNNode()
     private let ambientNode = SCNNode()
     private let lanternNode = SCNNode()
     private let radioGlowNode = SCNNode()
+    private let indoorRimNode = SCNNode()
+    private let indoorFillNode = SCNNode()
     private weak var lanternGlass: SCNNode?
     private var lampNodes: [SCNNode] = []
     private var lampGlasses: [SCNNode] = []
@@ -58,6 +62,25 @@ final class GardenLightingController {
         radioGlowNode.name = "RadioDialGlow"
         scene.rootNode.addChildNode(radioGlowNode)
 
+        let rim = SCNLight()
+        rim.type = .directional
+        rim.color = NSColor(srgbRed: 0.42, green: 0.82, blue: 0.95, alpha: 1)
+        rim.intensity = 0
+        indoorRimNode.light = rim
+        indoorRimNode.eulerAngles = SCNVector3(-0.35, 2.4, 0)
+        indoorRimNode.name = "ApartmentRim"
+        scene.rootNode.addChildNode(indoorRimNode)
+
+        let fill = SCNLight()
+        fill.type = .omni
+        fill.color = NSColor(srgbRed: 1.0, green: 0.82, blue: 0.62, alpha: 1)
+        fill.intensity = 0
+        fill.attenuationEndDistance = 7.5
+        indoorFillNode.light = fill
+        indoorFillNode.position = SCNVector3(-0.4, 2.4, 0.2)
+        indoorFillNode.name = "ApartmentFill"
+        scene.rootNode.addChildNode(indoorFillNode)
+
         restorePreferences()
         apply(animated: false)
         startClock()
@@ -75,6 +98,29 @@ final class GardenLightingController {
         apply(animated: true)
     }
 
+    func setIndoor(_ on: Bool) {
+        indoor = on
+        apply(animated: true)
+    }
+
+    func setLiveClock(_ on: Bool) {
+        timeOfDay.setLiveClock(on)
+        if on { mode = .auto }
+        persistTimeOfDay()
+        apply(animated: true)
+    }
+
+    func scrubHour(_ hour: Double) {
+        timeOfDay.scrub(hour)
+        mode = .auto
+        persistTimeOfDay()
+        apply(animated: true)
+    }
+
+    var resolvedHour: Double { timeOfDay.resolvedHour() }
+
+    var timeLabel: String { timeOfDay.label() }
+
     func toggleEvenLight() {
         setEvenLight(!evenLight)
     }
@@ -85,6 +131,21 @@ final class GardenLightingController {
             mode = saved
         }
         evenLight = UserDefaults.standard.bool(forKey: Self.evenLightKey)
+        if UserDefaults.standard.object(forKey: GardenTimeOfDay.liveClockKey) != nil {
+            timeOfDay.liveClock = UserDefaults.standard.bool(forKey: GardenTimeOfDay.liveClockKey)
+        } else {
+            timeOfDay.liveClock = true
+        }
+        if UserDefaults.standard.object(forKey: GardenTimeOfDay.sliderHourKey) != nil {
+            timeOfDay.sliderHour = GardenTimeOfDay.clampHour(
+                UserDefaults.standard.double(forKey: GardenTimeOfDay.sliderHourKey))
+        }
+    }
+
+    private func persistTimeOfDay() {
+        UserDefaults.standard.set(timeOfDay.liveClock, forKey: GardenTimeOfDay.liveClockKey)
+        UserDefaults.standard.set(timeOfDay.sliderHour, forKey: GardenTimeOfDay.sliderHourKey)
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.modeKey)
     }
 
     /// Parent the warm omni to the lantern itself at `bulb_offset`, so the
@@ -95,6 +156,13 @@ final class GardenLightingController {
         lantern.addChildNode(lanternNode)
         lanternGlass = glass
         apply(animated: false)
+    }
+
+    func resetOutdoorLights() {
+        lampNodes.removeAll()
+        lampGlasses.removeAll()
+        lanternGlass = nil
+        lanternNode.light?.intensity = 0
     }
 
     func attachLamppost(to post: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
@@ -125,8 +193,9 @@ final class GardenLightingController {
 
     func startClock() {
         timer?.invalidate()
-        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            self?.apply(animated: true)
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+            guard let self, self.timeOfDay.liveClock, self.mode == .auto else { return }
+            self.apply(animated: true)
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -145,11 +214,11 @@ final class GardenLightingController {
     }
 
     func apply(animated: Bool) {
-        let now = Date()
-        let cal = Calendar.current
-        let hour = cal.component(.hour, from: now)
-        let minute = cal.component(.minute, from: now)
-        let sample = GardenLighting.sample(hour: hour, minute: minute, mode: mode, evenLight: evenLight)
+        let hourValue = resolvedHour
+        var sample = GardenLighting.sample(hourValue: hourValue, mode: mode, evenLight: evenLight)
+        if indoor {
+            sample = GardenLighting.indoorSample(from: sample, evenLight: evenLight)
+        }
         SCNTransaction.begin()
         SCNTransaction.animationDuration = animated ? 0.8 : 0
         sunNode.light?.color = color(sample.sunColor)
@@ -163,13 +232,20 @@ final class GardenLightingController {
         scene?.background.contents = color(sample.sky)
         scene?.lightingEnvironment.contents = color(sample.sky)
         scene?.lightingEnvironment.intensity = CGFloat(sample.environmentIntensity)
-        let lanternGlow = evenLight ? 0 : sample.lanternIntensity
-        let lampGlow = evenLight ? 0 : sample.lampIntensity
+        scene?.fogColor = color(sample.sky)
+        scene?.fogDensityExponent = 1.1
+        scene?.fogStartDistance = CGFloat(GardenTimeOfDay.fogStart(hour: hourValue, evenLight: evenLight))
+        scene?.fogEndDistance = CGFloat(GardenTimeOfDay.fogEnd(hour: hourValue, evenLight: evenLight))
+        _ = GardenTimeOfDay.fogDensity(hour: hourValue, evenLight: evenLight)
+        let lanternGlow = (evenLight || indoor) ? 0 : sample.lanternIntensity
+        let lampGlow = (evenLight || indoor) ? 0 : sample.lampIntensity
+        indoorRimNode.light?.intensity = indoor ? CGFloat(evenLight ? 280 : 220) : 0
+        indoorFillNode.light?.intensity = indoor ? CGFloat(evenLight ? 260 : (sample.period == .night ? 180 : 210)) : 0
         lanternNode.light?.intensity = CGFloat(lanternGlow)
         for lamp in lampNodes {
             lamp.light?.intensity = CGFloat(lampGlow)
         }
-        let emission = evenLight ? 0 : sample.lanternEmission
+        let emission = (evenLight || indoor) ? 0 : sample.lanternEmission
         paintGlass(lanternGlass, emission: emission)
         for glass in lampGlasses {
             paintGlass(glass, emission: emission)
@@ -210,11 +286,8 @@ final class GardenLightingController {
     }
 
     private func applyRadioGlow(animated: Bool, sample: GardenLighting.Sample? = nil) {
-        let now = Date()
-        let cal = Calendar.current
         let resolved = sample ?? GardenLighting.sample(
-            hour: cal.component(.hour, from: now),
-            minute: cal.component(.minute, from: now),
+            hourValue: resolvedHour,
             mode: mode,
             evenLight: evenLight)
         let on = musicPlaying && (evenLight

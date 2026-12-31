@@ -1,6 +1,29 @@
 # Changelog
 
+## 2026-12-31
+- Desktop thought-bubble submenus overlap their parent and stay open for 400 ms while the pointer crosses the seam.
+- The Profile menu lists Hermes profiles plus Vera and Mia prompt editors, and Model Presets lists saved presets, model setup, and New Preset.
+- Help now describes Vera City stages, characters, camera, lighting, lock menu, ambience, voice menu, focus, and the matching desktop pet.
+- Minimizing Vera City shows the desktop pet for the character currently selected, and switching character keeps that pet in sync.
+- Choosing Mia renames the Vera City chrome, chat labels, and placeholder to Mia, switches the model persona, and adds a Character Prompt sheet with separate saved prompts for Vera and Mia.
+- The Synthwave Apartment gains a plum area rug, a glowing tabletop lava lamp, and pulsing floor circuit traces. These stay hidden in the Tea Garden.
+- Garden camera orbit is no longer inverted or clamped to a narrow yaw. Horizontal drag can spin a full 360°, pitch runs from about 8° to 68°, and zoom reaches 2.2 m to 13.5 m.
+- Mutually exclusive menu buttons clear their siblings on click, and action buttons such as Reset Camera and Laugh do not stay highlighted.
+- The right pane restyles with the stage: rounded sage-and-blush garden chrome, or sharp neon teal-and-purple apartment chrome.
+- Spotify OAuth tokens now live in a private `0600` file under Application Support/VeraCity, so a rebuilt app no longer asks for the macOS login password on every launch.
+- Character USDZ materials are sanitized to matte double-sided surfaces with no normal-map seams.
+
 ## 2026-12-30
+- Vera City has independent Character and Stage pickers. Vera or Mia can stand in the Tea Garden or Synthwave Apartment; Mia reads a tablet, Vera keeps the hinged book, and the Dress picker stays Vera-only.
+- `build.sh` copies Mia's apartment layout, scene USDZ files, and animation USDZ files into `VeraCity.app/Contents/Resources/vera-city/mia/` when they are present.
+- Lock-to-spot walking no longer shadows `walk(to:)`: the Bool flag is `shouldWalk`, so the Mac build can call the garden walk method.
+- The Vera City garden camera zooms with the scroll wheel or pinch, orbits gently on click-drag, and offers Full Garden, Close on Vera, Tea Corner, and Chaise Lounge presets plus Reset Camera.
+- A Time of Day slider sits beside Even Light. Live Clock stays on by default; dragging the slider scrubs lighting, fog, lanterns, fireflies, and daytime life while keeping the approved night mood.
+- Left-clicking Vera opens a native menu for emotes, Move & Lock Here spots, Stay Put Here, and Resume Calm Routine. A lock pauses the autonomous chair routine until it is cleared.
+- The right pane has a Now Playing card with transport and volume, Radio and Spotify source pills, and saved station buttons. Garden Ambience mixes procedural rain, breeze, and birds or crickets, all silent until turned up.
+- Sway to Music is on by default: while radio or Spotify plays and Vera is standing idle, she uses the dance clip when it is bundled. Seated tea sips play every 45–90 seconds when the sip clip is present.
+- Dress presets swap Classic Cream, Sage Garden, Dusty Rose, Midnight Velvet, and Terracotta Linen, and `build.sh` copies `assets/vera-city/textures/*.png` into the app bundle.
+- An optional garden cat can curl by the tea table, breathe slowly, and purr when clicked. The Garden Cat toggle hides or shows her.
 - The Vera City right pane has a Voice menu under the chat: listen on/off, listen now, stop output, voice replies only, voice, microphone, speaker, and voice settings, with a live status line that stays in sync with the menu bar.
 - Vera's garden routine is unhurried: she stays in the center for a few minutes, plays a calm idle movement, sits in the tea chair, stands, then lounges, with smooth turns and no overlapping wander timers. User chat, radio, focus, and emotes cancel the routine and hand back to stillness.
 - Daytime garden life stays sparse: four butterflies, two dragonflies, a few drifting petals, and two ladybugs. They show in daylight and Even Light, then fade out as dusk fireflies fade in.
