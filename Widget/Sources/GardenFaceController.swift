@@ -207,7 +207,7 @@ final class GardenFaceController {
             "Fcl_MTH_A": 0, "Fcl_MTH_I": 0, "Fcl_MTH_U": 0, "Fcl_MTH_E": 0, "Fcl_MTH_O": 0,
         ]
         guard open > 0.03 else { return closed }
-        var counts: [Character: Float] = ["a": 0, "i": 0, "u": 0, "e": 0, "o": 0]
+        var counts: [Swift.Character: Float] = ["a": 0, "i": 0, "u": 0, "e": 0, "o": 0]
         for scalar in snippet.lowercased() {
             switch scalar {
             case "a": counts["a", default: 0] += 1

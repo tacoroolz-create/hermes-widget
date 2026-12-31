@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-31
+- Viseme vowel counting uses `Swift.Character` so the garden roster `Character` type no longer shadows the dictionary key.
 - VRoid Vera and Mia look up while the chat field is being typed, play the full `Fcl_*` emote set, and lip-sync the five vowel visemes from live speech level and word timing.
 - RealityKit now supports the VRoid Vera and Mia rigs: VRoid joints, `Fcl_*` blinks and emote faces, dress-only wardrobe tint, and macOS 27 skirt cloth, with the Meshy rigs still loading as before.
 - RealityKit garden compile fixes: macOS `ARView` uses `init(frame:)`, MainActor garden calls hop through the main actor, and sky-dome materials unwrap `ModelComponent`.
