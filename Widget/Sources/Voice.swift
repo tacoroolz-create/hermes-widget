@@ -26,6 +26,12 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// Fires when she finishes speaking a reply — used to resume media that
     /// was paused on the wake word.
     var onDoneSpeaking: (() -> Void)?
+    /// Live speech envelope and the word currently being spoken, for garden
+    /// visemes. Level is 0…1 and falls to 0 as soon as playback stops.
+    var onSpeechFrame: ((Float, String) -> Void)?
+    private(set) var speechLevel: Float = 0
+    private var speechSnippet = ""
+    private var speechTapInstalled = false
     /// The speech timeline's own expression: fired with the reply's dominant
     /// mood when audio actually starts, and with "neutral" when it ends. This
     /// is the voice-mode counterpart to the text-stream `onExpression` — the
@@ -491,6 +497,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
                 [weak self] audio in
                 guard let self, mine == self.spoken else { return }
                 guard let audio else { return self.speakWithApple(clean) }
+                self.speechSnippet = clean
                 self.play(audio)
             }
             return
@@ -505,6 +512,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
                 [weak self] audio in
                 guard let self, mine == self.spoken else { return }
                 guard let audio else { return self.speakWithApple(clean) }
+                self.speechSnippet = clean
                 self.play(audio)
             }
             return
@@ -518,6 +526,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         let utterance = AVSpeechUtterance(string: clean)
         utterance.voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier)
         liveUtterance = utterance
+        speechSnippet = clean
         guard !outputUID.isEmpty else {
             synth.speak(utterance)   // the system default, chosen on purpose
             return
@@ -595,6 +604,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             self.finishOutput()
         }
 
+        speechSnippet = utterance.speechString
         synth.write(utterance) { [weak self] buffer in
             guard let pcm = buffer as? AVAudioPCMBuffer else { return }
             // The callback is not promised a queue, and everything it touches
@@ -646,6 +656,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
         speechLength = Double(sound.length) / sound.processingFormat.sampleRate
         speechStart = Date()
+        installSpeechTap()
         NSLog(String(format: "voice: playing %.2fs @ %.0f Hz out of %@ (hardware %.0f Hz)",
                      speechLength, sound.processingFormat.sampleRate,
                      outputUID.isEmpty ? "the system default" : outputUID,
@@ -674,7 +685,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
                 return finishOutput()   // device gone or busy; say nothing
             }
             player.play()
+            installSpeechTap()
         }
+        publishSpeech(level: Self.envelope(pcm))
         queued += 1
         player.scheduleBuffer(pcm, at: nil, options: [],
                               completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -718,6 +731,52 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             try? FileManager.default.removeItem(at: playbackFile)
             self.playbackFile = nil
         }
+        removeSpeechTap()
+        publishSpeech(level: 0, text: "")
+    }
+
+    private func installSpeechTap() {
+        guard !speechTapInstalled else { return }
+        let mixer = output.mainMixerNode
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: mixer.outputFormat(forBus: 0)) {
+            [weak self] buffer, _ in
+            let level = Self.envelope(buffer)
+            DispatchQueue.main.async { self?.publishSpeech(level: level) }
+        }
+        speechTapInstalled = true
+    }
+
+    private func removeSpeechTap() {
+        guard speechTapInstalled else { return }
+        output.mainMixerNode.removeTap(onBus: 0)
+        speechTapInstalled = false
+    }
+
+    private func publishSpeech(level: Float, text: String? = nil) {
+        if let text { speechSnippet = text }
+        speechLevel = speaking ? max(0, min(1, level)) : 0
+        onSpeechFrame?(speechLevel, speechSnippet)
+    }
+
+    private static func envelope(_ buffer: AVAudioPCMBuffer) -> Float {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return 0 }
+        if let channels = buffer.floatChannelData {
+            var sum: Float = 0
+            let data = channels[0]
+            for index in 0..<frames { sum += data[index] * data[index] }
+            return min(1, sqrt(sum / Float(frames)) * 4.2)
+        }
+        if let channels = buffer.int16ChannelData {
+            var sum: Float = 0
+            let data = channels[0]
+            for index in 0..<frames {
+                let sample = Float(data[index]) / 32768
+                sum += sample * sample
+            }
+            return min(1, sqrt(sum / Float(frames)) * 4.2)
+        }
+        return 0
     }
 
     /// Break a paragraph into ≤max-char pieces at sentence boundaries (. ! ?),
@@ -864,6 +923,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         remaining.removeAll()
         stopOutput()
         speaking = false
+        publishSpeech(level: 0, text: "")
         if wasConversation { onConversation?(false) }
     }
 
@@ -877,6 +937,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         speaking = false
         spoken += 1
         expectingSpeech = false
+        publishSpeech(level: 0, text: "")
         // A server voice has no `didCancel` to reach `doneSpeaking`, so the
         // mood would linger on the sprite after an interrupt. Clear it here.
         pendingExpression = nil
@@ -1501,7 +1562,24 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// its hands off it.
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart u: AVSpeechUtterance) {
         speaking = true
+        speechSnippet = u.speechString
+        publishSpeech(level: max(speechLevel, 0.35), text: u.speechString)
         fireExpression()   // Apple voice: the first word is about to be spoken
+    }
+
+    func speechSynthesizer(
+        _ s: AVSpeechSynthesizer,
+        willSpeakRangeOfSpeechString characterRange: NSRange,
+        utterance: AVSpeechUtterance
+    ) {
+        let text = utterance.speechString as NSString
+        guard characterRange.location != NSNotFound,
+              NSMaxRange(characterRange) <= text.length
+        else { return }
+        let word = text.substring(with: characterRange)
+        let pause = word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || word.rangeOfCharacter(from: CharacterSet(charactersIn: ".,!?;:")) != nil
+        publishSpeech(level: pause ? 0.04 : 0.72, text: word)
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
@@ -1523,6 +1601,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         speaking = false
         pendingExpression = nil
         expectingSpeech = false
+        publishSpeech(level: 0, text: "")
         onExpression?("neutral")
         // Whatever half-word was mid-flight when she started talking is stale.
         if session.isRunning && speechURL.isEmpty { restartTask() }

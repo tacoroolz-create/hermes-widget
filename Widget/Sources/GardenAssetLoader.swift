@@ -145,6 +145,11 @@ enum GardenAssetLoader {
             ?? fuzzyJoint(root, tokens: ["head"], reject: ["end", "top"])
     }
 
+    static func findNeck(_ root: Entity) -> Entity? {
+        findJoint(root, vroid: ["J_Bip_C_Neck"], meshy: ["Neck", "neck"])
+            ?? fuzzyJoint(root, tokens: ["neck"], reject: ["end"])
+    }
+
     static func findHips(_ root: Entity) -> Entity? {
         findJoint(root, vroid: ["J_Bip_C_Hips"], meshy: ["Hips", "hips", "Pelvis"])
             ?? fuzzyJoint(root, tokens: ["hips", "pelvis"], reject: ["end"])

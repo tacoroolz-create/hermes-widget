@@ -12,13 +12,15 @@ final class GardenFaceController {
     private var expression: [String: Float] = [:]
     private var expressionTarget: [String: Float] = [:]
     private var speaking = false
-    private var started = Date()
+    private var speechLevel: Float = 0
+    private var speechSnippet = ""
+    private var viseme: [String: Float] = [:]
 
     func attach(to root: Entity) {
         faceEntity = findFace(in: root)
         expression = [:]
         expressionTarget = relaxedSmile()
-        started = Date()
+        viseme = [:]
         scheduleBlink()
         start()
         applyWeights()
@@ -31,20 +33,53 @@ final class GardenFaceController {
         expression = [:]
         expressionTarget = [:]
         speaking = false
+        speechLevel = 0
+        speechSnippet = ""
+        viseme = [:]
     }
 
     func setSpeaking(_ on: Bool) {
         speaking = on
+        if !on {
+            speechLevel = 0
+            speechSnippet = ""
+            viseme = [:]
+        }
+    }
+
+    func setSpeech(level: Float, snippet: String) {
+        speechLevel = max(0, min(1, level))
+        speechSnippet = snippet
+        speaking = speaking || speechLevel > 0.02
+        viseme = Self.visemes(snippet: snippet, open: speechLevel)
     }
 
     func setClip(_ clip: String) {
         expressionTarget = weights(for: clip)
     }
 
+    func setMood(_ raw: String) {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "happy", "excited", "joy":
+            expressionTarget = ["Fcl_ALL_Joy": 0.88, "Fcl_ALL_Fun": 0.32]
+        case "sad", "flustered", "sorrow":
+            expressionTarget = ["Fcl_ALL_Sorrow": 0.86]
+        case "surprised", "thinking", "confused":
+            expressionTarget = ["Fcl_ALL_Surprised": 0.62]
+        case "angry":
+            expressionTarget = ["Fcl_ALL_Angry": 0.8]
+        case "neutral":
+            expressionTarget = relaxedSmile()
+        default:
+            break
+        }
+    }
+
     func petReaction() {
         expressionTarget = [
-            "Fcl_ALL_Joy": 0.85,
-            "Fcl_ALL_Fun": 0.45,
+            "Fcl_ALL_Joy": 0.72,
+            "Fcl_ALL_Fun": 0.38,
         ]
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             self?.expressionTarget = self?.relaxedSmile() ?? [:]
@@ -63,6 +98,7 @@ final class GardenFaceController {
     private func tick() {
         guard faceEntity != nil else { return }
         blendExpression()
+        blendViseme()
         updateBlink()
         applyWeights()
         if Date() >= nextBlink, blinkStarted == nil, !eyesClosedByExpression {
@@ -76,6 +112,19 @@ final class GardenFaceController {
             let current = expression[key] ?? 0
             let target = expressionTarget[key] ?? 0
             expression[key] = current + (target - current) * 0.18
+        }
+    }
+
+    private func blendViseme() {
+        let target = speaking ? viseme : [:]
+        let keys = Set(viseme.keys).union(["Fcl_MTH_A", "Fcl_MTH_I", "Fcl_MTH_U", "Fcl_MTH_E", "Fcl_MTH_O"])
+        for key in keys {
+            let current = viseme[key] ?? 0
+            let goal = target[key] ?? 0
+            viseme[key] = current + (goal - current) * (speaking ? 0.45 : 0.55)
+        }
+        if !speaking, (viseme.values.max() ?? 0) < 0.02 {
+            viseme = [:]
         }
     }
 
@@ -107,11 +156,16 @@ final class GardenFaceController {
         if !eyesClosedByExpression {
             weights["Fcl_EYE_Close"] = max(weights["Fcl_EYE_Close"] ?? 0, blinkWeight)
         }
-        if speaking {
-            let t = Date().timeIntervalSince(started)
-            weights["Fcl_MTH_A"] = Float(0.18 + 0.22 * (0.5 + 0.5 * sin(t * 11.0)))
-            weights["Fcl_MTH_O"] = Float(0.10 + 0.16 * (0.5 + 0.5 * sin(t * 8.4 + 0.8)))
-            weights["Fcl_MTH_E"] = Float(0.08 + 0.12 * (0.5 + 0.5 * sin(t * 13.2 + 1.6)))
+        if speaking || (viseme.values.max() ?? 0) > 0.02 {
+            for (name, value) in viseme {
+                weights[name] = max(weights[name] ?? 0, value)
+            }
+        } else {
+            weights["Fcl_MTH_A"] = 0
+            weights["Fcl_MTH_I"] = 0
+            weights["Fcl_MTH_U"] = 0
+            weights["Fcl_MTH_E"] = 0
+            weights["Fcl_MTH_O"] = 0
         }
         setWeights(weights, on: faceEntity)
     }
@@ -123,17 +177,21 @@ final class GardenFaceController {
 
     private func weights(for clip: String) -> [String: Float] {
         switch clip {
-        case "laugh", "dance", "sit_chair_tea_sip":
-            return clip == "sit_chair_tea_sip"
-                ? relaxedSmile()
-                : ["Fcl_ALL_Joy": 0.9, "Fcl_ALL_Fun": 0.35]
+        case "laugh", "dance":
+            return ["Fcl_ALL_Joy": 0.9, "Fcl_ALL_Fun": 0.35]
         case "sad":
             return ["Fcl_ALL_Sorrow": 0.85]
         case "shrug":
-            return ["Fcl_ALL_Surprised": 0.4]
+            return ["Fcl_ALL_Surprised": 0.48]
         case "look_around":
-            return ["Fcl_ALL_Fun": 0.28]
-        case "idle", "walk", "sit_chair_tea", "sit_lounge_read":
+            return ["Fcl_ALL_Fun": 0.28, "Fcl_ALL_Surprised": 0.12]
+        case "bow":
+            return ["Fcl_ALL_Fun": 0.34]
+        case "sunrise_salutation", "yoga", "stretch_yawn", "stretch":
+            return ["Fcl_ALL_Fun": 0.22]
+        case "sit_chair_tea_sip", "sit_chair_tea":
+            return relaxedSmile()
+        case "idle", "walk", "sit_lounge_read", "turn_radio":
             return relaxedSmile()
         default:
             return relaxedSmile()
@@ -141,7 +199,40 @@ final class GardenFaceController {
     }
 
     private func relaxedSmile() -> [String: Float] {
-        ["Fcl_ALL_Fun": 0.16, "Fcl_MTH_A": 0.04]
+        ["Fcl_ALL_Fun": 0.16]
+    }
+
+    static func visemes(snippet: String, open: Float) -> [String: Float] {
+        let closed: [String: Float] = [
+            "Fcl_MTH_A": 0, "Fcl_MTH_I": 0, "Fcl_MTH_U": 0, "Fcl_MTH_E": 0, "Fcl_MTH_O": 0,
+        ]
+        guard open > 0.03 else { return closed }
+        var counts: [Character: Float] = ["a": 0, "i": 0, "u": 0, "e": 0, "o": 0]
+        for scalar in snippet.lowercased() {
+            switch scalar {
+            case "a": counts["a", default: 0] += 1
+            case "i", "y": counts["i", default: 0] += 1
+            case "u", "w": counts["u", default: 0] += 1
+            case "e": counts["e", default: 0] += 1
+            case "o": counts["o", default: 0] += 1
+            default: break
+            }
+        }
+        let total = counts.values.reduce(0, +)
+        let gain = min(1, open)
+        if total <= 0 {
+            return [
+                "Fcl_MTH_A": 0.55 * gain,
+                "Fcl_MTH_I": 0, "Fcl_MTH_U": 0, "Fcl_MTH_E": 0, "Fcl_MTH_O": 0.12 * gain,
+            ]
+        }
+        return [
+            "Fcl_MTH_A": (counts["a"] ?? 0) / total * gain,
+            "Fcl_MTH_I": (counts["i"] ?? 0) / total * gain,
+            "Fcl_MTH_U": (counts["u"] ?? 0) / total * gain,
+            "Fcl_MTH_E": (counts["e"] ?? 0) / total * gain,
+            "Fcl_MTH_O": (counts["o"] ?? 0) / total * gain,
+        ]
     }
 
     private func findFace(in root: Entity) -> Entity? {

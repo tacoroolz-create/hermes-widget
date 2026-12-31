@@ -150,6 +150,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     func insert(_ text: String) {
         input.stringValue = input.stringValue.isEmpty ? text : input.stringValue + " " + text
         window?.makeFirstResponder(input)
+        garden.noteTyping()
     }
 
     func setLighting(_ mode: GardenLighting.Mode) {
@@ -702,6 +703,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         input.stringValue = ""
+        garden.endTypingAttention()
         host?.veraCitySubmit(text)
     }
 
@@ -1129,6 +1131,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             return true
         }
         return false
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSTextField) === input else { return }
+        garden.noteTyping()
     }
 
     // MARK: - Window

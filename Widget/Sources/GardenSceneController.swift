@@ -1,5 +1,6 @@
 import AppKit
 import RealityKit
+import simd
 
 /// Assembles the tea garden, plays Vera's clips, and walks her along the
 /// waypoint graph. All RealityKit mutation stays on the main actor.
@@ -50,8 +51,12 @@ final class GardenSceneController {
     private var rightHand: Entity?
     private var leftHand: Entity?
     private var headJoint: Entity?
+    private var neckJoint: Entity?
     private var hipsJoint: Entity?
     private var speaking = false
+    private var attentionUntil = Date.distantPast
+    private var lookAmount: Float = 0
+    private var attentionTimer: Timer?
     private var walkTimer: Timer?
     private var standLockTimer: Timer?
     private var routineWork: DispatchWorkItem?
@@ -133,7 +138,7 @@ final class GardenSceneController {
         }
         run(cues)
         lighting.setMusicPlaying(intent.musicPlaying)
-        face.setSpeaking(speaking || intent.chatting)
+        face.setSpeaking(speaking)
         refreshAmbience()
         updateSway()
         onSnapshot?(machine.snapshot)
@@ -177,6 +182,7 @@ final class GardenSceneController {
     }
 
     func playExpression(_ expression: String) {
+        face.setMood(expression)
         guard let emote = GardenEmotes.emote(forExpression: expression) else { return }
         playEmote(emote, manual: false)
     }
@@ -298,7 +304,9 @@ final class GardenSceneController {
         rightHand = GardenAssetLoader.findRightHand(veraRoot)
         leftHand = GardenAssetLoader.findLeftHand(veraRoot)
         headJoint = GardenAssetLoader.findHead(veraRoot)
+        neckJoint = GardenAssetLoader.findNeck(veraRoot)
         hipsJoint = GardenAssetLoader.findHips(veraRoot)
+        startAttention()
         GardenReality.enableCollision(veraRoot)
         GardenReality.addCollisionBox(veraRoot, size: SIMD3(0.55, 1.7, 0.45))
         veraRoot.position.y = 0
@@ -979,7 +987,47 @@ final class GardenSceneController {
 
     func setSpeaking(_ on: Bool) {
         speaking = on
-        face.setSpeaking(on || lastIntent.chatting)
+        face.setSpeaking(on)
+        if !on { face.setSpeech(level: 0, snippet: "") }
+    }
+
+    func setSpeech(level: Float, snippet: String) {
+        face.setSpeech(level: level, snippet: snippet)
+    }
+
+    /// Chat typing: look up toward the camera. No mouse-cursor tracking.
+    func noteTyping() {
+        attentionUntil = Date().addingTimeInterval(2.6)
+    }
+
+    func endTypingAttention() {
+        attentionUntil = Date()
+    }
+
+    private func startAttention() {
+        attentionTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            GardenActor.onMain { self?.tickAttention() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        attentionTimer = timer
+    }
+
+    private func tickAttention() {
+        let want: Float = Date() < attentionUntil ? 1 : 0
+        lookAmount += (want - lookAmount) * 0.16
+        if lookAmount < 0.01, want == 0 {
+            lookAmount = 0
+            return
+        }
+        let neckPitch = -0.10 * lookAmount
+        let headPitch = -0.16 * lookAmount
+        if let neckJoint {
+            neckJoint.orientation = neckJoint.orientation * simd_quatf(angle: neckPitch, axis: SIMD3<Float>(1, 0, 0))
+        }
+        if let headJoint {
+            headJoint.orientation = headJoint.orientation * simd_quatf(angle: headPitch, axis: SIMD3<Float>(1, 0, 0))
+        }
     }
 
     private func persistRoster() {

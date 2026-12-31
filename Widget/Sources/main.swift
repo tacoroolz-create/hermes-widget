@@ -365,6 +365,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // clean match to fire.
         voice.onNearWake = { [weak self] in self?.radio.duckVolume() }
 
+        voice.onSpeechFrame = { [weak self] level, snippet in
+            MainActor.assumeIsolated {
+                self?.veraCity?.garden.setSpeech(level: level, snippet: snippet)
+            }
+        }
         voice.onDoneSpeaking = { [weak self] in
             self?.media.resume()
             self?.spotifyPlayer?.unduck()
@@ -576,6 +581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let music = radio.isPlaying || (spotifyPlayer?.isPlaying ?? false)
         MainActor.assumeIsolated {
             veraCity?.garden.setSpeaking(voice.speaking)
+            if !voice.speaking {
+                veraCity?.garden.setSpeech(level: 0, snippet: "")
+            }
         }
         veraCity?.apply(intent: GardenIntent(
             chatting: chatting,
