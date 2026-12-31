@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-31
+- Desktop thought-bubble submenus overlap their parent and stay open for 400 ms while the pointer crosses the seam.
+- The Profile menu lists Hermes profiles plus Vera and Mia prompt editors, and Model Presets lists saved presets, model setup, and New Preset.
+- Help now describes Vera City stages, characters, camera, lighting, lock menu, ambience, voice menu, focus, and the matching desktop pet.
+- Minimizing Vera City shows the desktop pet for the character currently selected, and switching character keeps that pet in sync.
 - Choosing Mia renames the Vera City chrome, chat labels, and placeholder to Mia, switches the model persona, and adds a Character Prompt sheet with separate saved prompts for Vera and Mia.
 - The Synthwave Apartment gains a plum area rug, a glowing tabletop lava lamp, and pulsing floor circuit traces. These stay hidden in the Tea Garden.
 - Garden camera orbit is no longer inverted or clamped to a narrow yaw. Horizontal drag can spin a full 360°, pitch runs from about 8° to 68°, and zoom reaches 2.2 m to 13.5 m.

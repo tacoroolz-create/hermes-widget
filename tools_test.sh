@@ -130,6 +130,9 @@ if command -v swiftc >/dev/null 2>&1; then
 		Widget/Sources/GardenTheme.swift \
 		Widget/Sources/GardenApartmentFiller.swift \
 		Widget/Sources/SpotifyTokenFile.swift \
+		Widget/Sources/GardenPetSync.swift \
+		Widget/Sources/GardenDesktopMenu.swift \
+		Widget/Sources/HelpContent.swift \
 		Widget/Sources/GardenAssetPaths.swift && build/companion_test"
 	run "stream parser" "swiftc -o build/stream_test \
 		tests/stream/main.swift \

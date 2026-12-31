@@ -156,4 +156,27 @@ assert(ThoughtLayout.match(prefix: "V", titles: titles) == 2, "voice")
 assert(ThoughtLayout.match(prefix: "", titles: titles) == nil, "empty prefix")
 assert(ThoughtLayout.match(prefix: "z", titles: titles) == nil, "miss")
 
+assert(ThoughtLayout.submenuOverlap >= 2 && ThoughtLayout.submenuOverlap <= 4, "submenu overlap")
+assert(ThoughtLayout.submenuExitGrace >= 0.35 && ThoughtLayout.submenuExitGrace <= 0.45, "submenu grace")
+
+let parentMenu = ThoughtLayout.Rect(x: 100, y: 200, width: 220, height: 180)
+let childBubble = ThoughtLayout.Size(width: 200, height: 140)
+let childPlace = ThoughtLayout.placeSubmenu(
+    parent: parentMenu, anchor: ThoughtLayout.Point(x: 320, y: 300),
+    bubble: childBubble, screen: desktop, side: .right)
+near(childPlace.origin.x, parentMenu.maxX - ThoughtLayout.submenuOverlap, "submenu flush right")
+assert(childPlace.origin.x < parentMenu.maxX, "submenu overlaps parent")
+assert(childPlace.trail.isEmpty, "submenu has no trail gap")
+let seam = ThoughtLayout.Point(x: parentMenu.maxX + 1, y: 300)
+assert(ThoughtLayout.seamContains(parentMenu,
+                                  ThoughtLayout.Rect(x: childPlace.origin.x, y: childPlace.origin.y,
+                                                     width: childPlace.size.width, height: childPlace.size.height),
+                                  point: seam), "seam stays inside the hover bridge")
+
+let leftParent = ThoughtLayout.Rect(x: 400, y: 200, width: 220, height: 180)
+let leftChild = ThoughtLayout.placeSubmenu(
+    parent: leftParent, anchor: ThoughtLayout.Point(x: 400, y: 300),
+    bubble: childBubble, screen: desktop, side: .left)
+near(leftChild.origin.x + leftChild.size.width, leftParent.x + ThoughtLayout.submenuOverlap, "submenu flush left")
+
 print("thought menu ok")

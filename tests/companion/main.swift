@@ -311,4 +311,28 @@ expect(SpotifyTokenFile.permissions(of: SpotifyTokenFile.directory(base: tokenRo
 expect(SpotifyTokenFile.permissions(of: SpotifyTokenFile.fileURL(base: tokenRoot)) == 0o600, "token file is 0600")
 try? FileManager.default.removeItem(at: tokenRoot)
 
+expect(GardenPetSync.spriteCharacter(for: .vera) == "vera", "minimized pet follows Vera")
+expect(GardenPetSync.spriteCharacter(for: .mia) == "mia", "minimized pet follows Mia")
+expect(GardenPetSync.spriteDirectory(for: .vera) == "characters/vera", "Vera desktop sprites")
+expect(GardenPetSync.spriteDirectory(for: .mia) == "body_sprites", "Mia desktop sprites")
+expect(FileManager.default.fileExists(atPath: cwd.appendingPathComponent("characters/vera/neutral.png").path),
+       "Vera desktop sprite is in the repo")
+expect(FileManager.default.fileExists(atPath: cwd.appendingPathComponent("body_sprites/neutral.png").path),
+       "Mia desktop sprite is in the repo")
+
+let profileTitles = GardenDesktopMenu.profileTitles(roster: [])
+expect(profileTitles.contains("default"), "empty profile roster still lists default")
+expect(profileTitles.contains("Vera Prompt…") && profileTitles.contains("Mia Prompt…"),
+       "Profile opens the character prompt editors")
+expect(profileTitles.contains("Character Settings…"), "Profile opens character settings")
+let presetTitles = GardenDesktopMenu.presetTitles(saved: ["Local Ollama"])
+expect(presetTitles.contains("Default") && presetTitles.contains("Local Ollama"),
+       "Model Presets lists saved presets")
+expect(presetTitles.contains("Set Up Model…") && presetTitles.contains("New Preset…"),
+       "Model Presets can open setup and add a preset")
+
+for phrase in HelpContent.requiredPhrases {
+    expect(HelpContent.veraCity.contains(phrase), "help mentions \(phrase)")
+}
+
 print("companion tests passed")
