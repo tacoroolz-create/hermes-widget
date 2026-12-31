@@ -154,6 +154,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         // launch. Which of the two shapes answers is what decides the sections.
         Voicebox.refresh(voiceboxURL)
         SpeechService.refreshVoices(resolvedSpeechURL)
+        refreshKokoroHealth(force: true)
         // The engine outlives every reply, and CoreAudio reconfiguring under it
         // — a speaker appearing, the system default changing, Bluetooth waking —
         // silently returns it to the default device. This is the only warning.
@@ -416,6 +417,56 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         set { UserDefaults.standard.set(newValue, forKey: "voice.stt.command") }
     }
 
+    /// True when a `kokoro:` voice is selected and the speech server answered.
+    private(set) var kokoroReachable = false
+    private var kokoroProbeAt = Date.distantPast
+
+    /// Probe the Kokoro / speech server and start it when a local launcher exists.
+    func refreshKokoroHealth(force: Bool = false) {
+        guard voiceIdentifier.hasPrefix(Self.kokoroPrefix) else {
+            kokoroReachable = false
+            return
+        }
+        if !force, Date().timeIntervalSince(kokoroProbeAt) < 4 { return }
+        kokoroProbeAt = Date()
+        ensureSpeechServers()
+        guard let url = SpeechService.endpoint(resolvedSpeechURL, "v1/audio/voices")
+                ?? SpeechService.endpoint(resolvedSpeechURL, "")
+        else {
+            kokoroReachable = false
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.6
+        URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in
+            DispatchQueue.main.async {
+                self?.kokoroReachable = response != nil
+            }
+        }.resume()
+    }
+
+    var kokoroStatusLabel: String {
+        guard voiceIdentifier.hasPrefix(Self.kokoroPrefix) else { return "" }
+        if kokoroReachable { return "" }
+        return "Kokoro offline (macOS voice)"
+    }
+
+    /// Common local launchers. Empty when the user starts Kokoro themselves.
+    static func discoveredKokoroCommand() -> String {
+        let home = NSHomeDirectory()
+        let scripts = [
+            "\(home)/kokoro_server.py",
+            "\(home)/kokoro-fastapi/kokoro_server.py",
+            "\(home)/.local/bin/kokoro-server",
+        ]
+        for path in scripts where FileManager.default.isExecutableFile(atPath: path)
+            || FileManager.default.fileExists(atPath: path) {
+            if path.hasSuffix(".py") { return "python3 \(path)" }
+            return path
+        }
+        return ""
+    }
+
     /// Start whichever voice servers have a command and are not already up.
     ///
     /// Called when voice mode starts and again before every line she speaks: a
@@ -424,7 +475,12 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// moment she needs it is cheap — `isRunning` is a field read, and the probe
     /// only happens when we have no process of our own.
     func ensureSpeechServers() {
-        LocalServer.ensure(LocalServer.speaking, command: speakingCommand,
+        var command = speakingCommand
+        if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           voiceIdentifier.hasPrefix(Self.kokoroPrefix) {
+            command = Self.discoveredKokoroCommand()
+        }
+        LocalServer.ensure(LocalServer.speaking, command: command,
                            probe: SpeechService.endpoint(resolvedSpeechURL, ""))
         LocalServer.ensure(LocalServer.listening, command: listeningCommand,
                            probe: SpeechService.endpoint(speechURL, ""))
@@ -508,7 +564,11 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             SpeechService.speak(clean, to: resolvedSpeechURL, voice: named) {
                 [weak self] audio in
                 guard let self, mine == self.spoken else { return }
-                guard let audio else { return self.speakWithApple(clean) }
+                guard let audio else {
+                    self.kokoroReachable = false
+                    return self.speakWithApple(clean)
+                }
+                self.kokoroReachable = true
                 self.speechSnippet = clean
                 self.play(audio)
             }

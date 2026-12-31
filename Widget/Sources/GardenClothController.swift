@@ -55,7 +55,7 @@ final class GardenClothController {
 
         var simulation = ClothSimulationComponent()
         simulation.gravity = SIMD3<Float>(0, -6.4, 0)
-        simulation.dampingFactor = 0.22
+        simulation.dampingFactor = 0.34
         characterRoot.components.set(simulation)
         simulationRoot = characterRoot
         applyWind(breeze: breeze, outdoor: outdoor)
@@ -81,9 +81,10 @@ final class GardenClothController {
             let clothMesh = try ClothMeshResource(from: model.mesh)
             var body = ClothBodyComponent(mesh: clothMesh)
             let pinned = waistVertices(in: clothMesh)
-            if !pinned.isEmpty {
-                body.motionTypes.set(vertexIndices: pinned, value: .kinematic)
-            }
+            // A loose waist lets the cloth proxy drift off the skinned bodice.
+            // If the seam band cannot be pinned, keep the baked skin weights.
+            guard pinned.count >= 6 else { return false }
+            body.motionTypes.set(vertexIndices: pinned, value: .kinematic)
             skirt.components.set(body)
             return true
         } catch {
@@ -106,11 +107,20 @@ final class GardenClothController {
             minY = min(minY, position.y)
         }
         let span = max(0.001, maxY - minY)
-        let band = max(0.035, span * 0.15)
+        let band = max(0.06, span * 0.24)
         var pinned: [UInt32] = []
         for (index, position) in positions.enumerated() {
-            if position.y >= maxY - band || (maxY - position.y) <= 0.04 {
+            if position.y >= maxY - band {
                 pinned.append(UInt32(index))
+            }
+        }
+        if pinned.count < 6 {
+            let wider = max(band, span * 0.32)
+            pinned.removeAll()
+            for (index, position) in positions.enumerated() {
+                if position.y >= maxY - wider {
+                    pinned.append(UInt32(index))
+                }
             }
         }
         return pinned

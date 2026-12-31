@@ -14,6 +14,7 @@ struct VeraCityVoiceSnapshot: Equatable, Sendable {
     var inputs: [VeraCityVoiceChoice]
     var outputID: String
     var outputs: [VeraCityVoiceChoice]
+    var speechFallback: String = ""
 }
 
 struct VeraCityVoiceChoice: Equatable, Sendable {
@@ -52,6 +53,9 @@ enum VeraCityVoiceMenu {
             state = "Listening"
         } else {
             state = "Mic Off"
+        }
+        if !snapshot.speechFallback.isEmpty {
+            return "\(state) · \(snapshot.speechFallback)"
         }
         let voice = snapshot.voiceName.isEmpty ? "System Default" : snapshot.voiceName
         return "\(state) · \(voice)"

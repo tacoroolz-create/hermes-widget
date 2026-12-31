@@ -3,7 +3,7 @@ import WebKit
 
 /// Owns Vera's dedicated Spotify Web Playback SDK page. This is deliberately
 /// not the chat webview: chat reloads and WebKit suspension must not kill audio.
-/// Tokens arrive from SpotifyController's Keychain-backed refresh flow and are
+/// Tokens arrive from SpotifyController's file-backed refresh flow and are
 /// never written into the HTML, localStorage, or logs.
 final class SpotifyPlayerController: NSObject, WKScriptMessageHandler,
                                      WKNavigationDelegate, NSWindowDelegate {

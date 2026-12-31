@@ -165,39 +165,128 @@ enum GardenAssetLoader {
         return named.first { wanted.contains(normalizeJoint($0.name)) }
     }
 
+    static func ancestryLabel(_ entity: Entity) -> String {
+        var names = [entity.name]
+        var parent = entity.parent
+        while let current = parent {
+            names.append(current.name)
+            parent = current.parent
+        }
+        return names.joined(separator: "/")
+    }
+
+    static func isProtectedBodyPart(_ label: String) -> Bool {
+        let text = label.lowercased()
+        return text.contains("skin") || text.contains("face") || text.contains("hair")
+            || text.contains("boot") || text.contains("eye") || text.contains("brow")
+            || text.contains("lash")
+    }
+
     static func hasVRoidDress(_ root: Entity) -> Bool {
         var found = false
         walk(root) { entity in
-            let name = entity.name
-            if name.contains("VeraDress_BodiceSleeves")
-                || name.contains("Dress_SkirtCloth")
-                || name.contains("SkirtCloth")
-                || name.contains("Mat_VeraDress_Cotton") {
-                found = true
-            }
+            if isVRoidDressEntity(entity) { found = true }
         }
         return found
     }
 
     static func isVRoidDressEntity(_ entity: Entity) -> Bool {
-        let name = entity.name
-        if name.contains("VeraDress_BodiceSleeves")
-            || name.contains("Dress_SkirtCloth")
-            || name.contains("SkirtCloth")
-            || name.contains("Mat_VeraDress_Cotton") {
-            return true
-        }
-        return false
+        let label = ancestryLabel(entity)
+        if isProtectedBodyPart(label) { return false }
+        return label.contains("VeraDress_BodiceSleeves")
+            || label.contains("Dress_SkirtCloth")
+            || label.contains("SkirtCloth")
+            || label.contains("Mat_VeraDress_Cotton")
+            || label.contains("VeraDress")
+            || (label.contains("Bodice") && label.contains("Dress"))
     }
 
     static func skirtClothEntities(in root: Entity) -> [Entity] {
         var found: [Entity] = []
         walk(root) { entity in
-            if entity.name.contains("SkirtCloth"), entity.components[ModelComponent.self] != nil {
-                found.append(entity)
+            let label = ancestryLabel(entity)
+            guard entity.components[ModelComponent.self] != nil else { return }
+            guard label.contains("SkirtCloth") else { return }
+            guard !label.contains("Bodice") else { return }
+            found.append(entity)
+        }
+        return found
+    }
+
+    /// RealityKit keeps USDZ joints on the skeleton, not as child entities.
+    static func skeletalEntity(in root: Entity) -> Entity? {
+        var found: Entity?
+        walk(root) { entity in
+            guard found == nil else { return }
+            if let model = entity as? ModelEntity, !model.jointNames.isEmpty {
+                found = model
+            } else if #available(macOS 15.0, *),
+                      entity.components[SkeletalPosesComponent.self] != nil {
+                found = entity
             }
         }
         return found
+    }
+
+    static func jointNames(of entity: Entity) -> [String] {
+        if let model = entity as? ModelEntity, !model.jointNames.isEmpty {
+            return model.jointNames
+        }
+        if #available(macOS 15.0, *),
+           let poses = entity.components[SkeletalPosesComponent.self],
+           let pose = poses.poses.default {
+            return pose.jointNames.map { String(describing: $0) }
+        }
+        return []
+    }
+
+    static func jointTransform(of entity: Entity, index: Int) -> Transform? {
+        if let model = entity as? ModelEntity,
+           index >= 0, index < model.jointTransforms.count {
+            return model.jointTransforms[index]
+        }
+        if #available(macOS 15.0, *),
+           let poses = entity.components[SkeletalPosesComponent.self],
+           let pose = poses.poses.default,
+           index >= 0, index < pose.jointTransforms.count {
+            return pose.jointTransforms[index]
+        }
+        return nil
+    }
+
+    static func jointIndex(in entity: Entity, matching names: [String]) -> Int? {
+        let joints = jointNames(of: entity)
+        let wanted = names.map { normalizeJoint($0) }
+        if let exact = joints.firstIndex(where: { wanted.contains(normalizeJoint($0)) }) {
+            return exact
+        }
+        return joints.firstIndex { joint in
+            let normalized = normalizeJoint(joint)
+            return wanted.contains { normalized.contains($0) || $0.contains(normalized) }
+        }
+    }
+
+    static func rightHandJointIndex(in entity: Entity) -> Int? {
+        jointIndex(in: entity, matching: [
+            "J_Bip_R_Hand", "RightHand", "rightHand", "Hand_R", "R_Hand",
+        ])
+    }
+
+    static func skeletalHand(in root: Entity) -> (Entity, Int)? {
+        var match: (Entity, Int)?
+        walk(root) { entity in
+            guard match == nil else { return }
+            if let index = rightHandJointIndex(in: entity) {
+                match = (entity, index)
+            }
+        }
+        return match
+    }
+
+    static func worldJointTransform(model: Entity, index: Int) -> Transform? {
+        guard let local = jointTransform(of: model, index: index) else { return nil }
+        let world = model.transformMatrix(relativeTo: nil) * local.matrix
+        return Transform(matrix: world)
     }
 
     private static func fuzzyJoint(_ root: Entity, tokens: [String], reject: [String]) -> Entity? {

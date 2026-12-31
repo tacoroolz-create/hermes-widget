@@ -48,8 +48,8 @@ final class SpotifyController: NSObject {
 
     // MARK: - Configuration
 
-    /// Keychain kinds. The client ID is public and harmless, but storing it
-    /// alongside the tokens keeps the setup to one menu item.
+    /// File-backed credential names kept for older call sites. Spotify never
+    /// reads or writes the macOS Keychain.
     static let keychainClientID = "spotify-client-id"
     static let keychainTokens = "spotify-tokens"
 
@@ -65,9 +65,40 @@ final class SpotifyController: NSObject {
 
     /// The Spotify developer app's client ID, or nil when unset.
     static var clientID: String? {
-        let id = Keychain.key(for: keychainClientID)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return id.isEmpty ? nil : id
+        if let id = SpotifyTokenFile.loadRecord()?.clientID
+            .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            return id
+        }
+        // Older installs kept the public client ID outside the token file.
+        // Reading this home file never opens the macOS Keychain.
+        let homeFile = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".spotify_client_id")
+        if let raw = try? String(contentsOf: homeFile, encoding: .utf8) {
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty {
+                saveClientID(id)
+                return id
+            }
+        }
+        return nil
+    }
+
+    static func saveClientID(_ id: String) {
+        var record = SpotifyTokenFile.loadRecord() ?? SpotifyTokenFile.Record(
+            clientID: "", accessToken: "", refreshToken: "", expiresAt: nil)
+        record.clientID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = SpotifyTokenFile.saveRecord(record)
+    }
+
+    /// Honest connection line for the Vera City chrome.
+    static var connectionStatus: String {
+        if clientID == nil {
+            return "Spotify needs a Client ID. Open Spotify Login and paste it."
+        }
+        if !isAuthorized {
+            return "Spotify needs you to log in. Open Spotify Login."
+        }
+        return "Spotify connected"
     }
 
     /// Whether the user has entered a client ID. Tokens may or may not be
@@ -83,10 +114,8 @@ final class SpotifyController: NSObject {
 
     // MARK: - Token storage
 
-    /// Tokens persisted in the Keychain as JSON. The access token expires in
-    /// about an hour; the refresh token has no expiry. Both travel together
-    /// because the refresh is useless without knowing which client ID to
-    /// present it to.
+    /// Tokens persisted in the private Application Support file. The access
+    /// token expires in about an hour; the refresh token has no expiry.
     private struct Tokens: Codable {
         var accessToken: String
         var refreshToken: String
@@ -94,21 +123,20 @@ final class SpotifyController: NSObject {
     }
 
     private static var storedTokens: Tokens? {
-        let raw = SpotifyTokenFile.loadOrMigrate(keychainJSON: Keychain.key(for: keychainTokens)) ?? ""
-        guard !raw.isEmpty else { return nil }
-        guard let data = raw.data(using: .utf8) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(Tokens.self, from: data)
+        guard let record = SpotifyTokenFile.loadRecord(), record.hasRefreshToken else { return nil }
+        return Tokens(
+            accessToken: record.accessToken,
+            refreshToken: record.refreshToken,
+            expiresAt: record.expiresAt ?? .distantPast)
     }
 
     private static func saveTokens(_ tokens: Tokens) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(tokens) else { return }
-        let json = String(decoding: data, as: UTF8.self)
-        _ = SpotifyTokenFile.save(json)
-        Keychain.setKey(json, for: keychainTokens)
+        var record = SpotifyTokenFile.loadRecord() ?? SpotifyTokenFile.Record(
+            clientID: "", accessToken: "", refreshToken: "", expiresAt: nil)
+        record.accessToken = tokens.accessToken
+        record.refreshToken = tokens.refreshToken
+        record.expiresAt = tokens.expiresAt
+        _ = SpotifyTokenFile.saveRecord(record)
     }
 
     // MARK: - In-flight token

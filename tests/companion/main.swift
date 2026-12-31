@@ -300,6 +300,10 @@ expect(gardenTheme.fontKind == .rounded && gardenTheme.usesPillButtons, "tea gar
 expect(abs(gardenTheme.cornerRadius - 14) < 0.0001, "tea garden corner radius")
 expect(gardenTheme.background == GardenTheme.rgb(0xF3F7F1), "tea garden sage-cream background")
 expect(gardenTheme.text == GardenTheme.rgb(0x1F2D24), "tea garden forest-charcoal text")
+expect(gardenTheme.accentAlt == GardenTheme.rgb(0xD9899A), "tea garden includes a soft pink accent")
+expect(gardenTheme.border == GardenTheme.rgb(0xD9899A), "tea garden borders use the pink accent")
+let lightingHighlight = GardenButtonHighlight.highlight(group: "lighting", selected: "night")
+expect(lightingHighlight["night"] == true && lightingHighlight["day"] == false, "lighting buttons are exclusive")
 let apartmentTheme = GardenTheme.tokens(for: .synthwaveApartment)
 expect(apartmentTheme.fontKind == .tech && !apartmentTheme.usesPillButtons, "apartment uses blocky tech type")
 expect(apartmentTheme.cornerRadius <= 2, "apartment buttons stay sharp")
@@ -312,6 +316,11 @@ expect(SpotifyTokenFile.save("{\"refreshToken\":\"abc\"}", base: tokenRoot), "sp
 expect(SpotifyTokenFile.load(base: tokenRoot) == "{\"refreshToken\":\"abc\"}", "spotify token file loads silently")
 expect(SpotifyTokenFile.permissions(of: SpotifyTokenFile.directory(base: tokenRoot)) == 0o700, "token directory is 0700")
 expect(SpotifyTokenFile.permissions(of: SpotifyTokenFile.fileURL(base: tokenRoot)) == 0o600, "token file is 0600")
+expect(SpotifyTokenFile.saveRecord(
+    SpotifyTokenFile.Record(clientID: "abc", accessToken: "tok", refreshToken: "ref", expiresAt: nil),
+    base: tokenRoot), "spotify credential record saves")
+expect(SpotifyTokenFile.loadRecord(base: tokenRoot)?.clientID == "abc", "spotify client ID stays in the token file")
+expect(SpotifyTokenFile.loadRecord(base: tokenRoot)?.refreshToken == "ref", "spotify refresh token stays in the token file")
 try? FileManager.default.removeItem(at: tokenRoot)
 
 expect(GardenPetSync.spriteCharacter(for: .vera) == "vera", "minimized pet follows Vera")

@@ -36,6 +36,7 @@ protocol VeraCityHost: AnyObject {
     func veraCityPrepareVoiceMenu()
     func veraCitySelectPersona(_ id: String)
     func veraCityApplyGardenPrompt(_ prompt: String)
+    func veraCityRefreshSpeechHealth()
 }
 
 /// Split window: RealityKit garden on the left, status + chat on the right.
@@ -48,12 +49,14 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let split = NSSplitView()
     private let transcript = NSTextView()
     private let input = NSTextField()
-    private let nowPlaying = NSTextField(labelWithString: "Nothing playing")
-    private let nowPlayingCard = NSView()
-    private let volumeSlider = NSSlider(value: 80, minValue: 0, maxValue: 100, target: nil, action: nil)
-    private let stationGrid = NSStackView()
-    private let radioSourceButton = VeraCityControlButton(title: "Radio", target: nil, action: nil)
-    private let spotifySourceButton = VeraCityControlButton(title: "Spotify", target: nil, action: nil)
+    private let nowPlayingBar = NSView()
+    private let nowPlayingMarquee = GardenMarqueeLabel()
+    private let nowPlayingPrev = NSButton()
+    private let nowPlayingPlay = NSButton()
+    private let nowPlayingNext = NSButton()
+    private var menuScroll: NSScrollView?
+    private var lightingButtons: [NSButton] = []
+    private var backendButtons: [NSButton] = []
     private let timeSlider = NSSlider(value: 12, minValue: 0, maxValue: 24, target: nil, action: nil)
     private let timeLabel = NSTextField(labelWithString: "Live")
     private let liveClockButton = VeraCityControlButton(title: "Live Clock: On", target: nil, action: nil)
@@ -107,7 +110,6 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         garden.onToast = { [weak self] text in self?.showToast(text) }
         refreshEvenLightButtons()
         refreshCompanionButtons()
-        refreshMusicChrome()
         applyChrome()
     }
 
@@ -187,6 +189,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         gardenView.translatesAutoresizingMaskIntoConstraints = false
         gardenHost.addSubview(gardenView)
         buildCameraOverlay()
+        buildNowPlayingBar()
         NSLayoutConstraint.activate([
             gardenView.leadingAnchor.constraint(equalTo: gardenHost.leadingAnchor),
             gardenView.trailingAnchor.constraint(equalTo: gardenHost.trailingAnchor),
@@ -244,10 +247,6 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         fillMenu()
         styleMenuPanel()
 
-        nowPlaying.font = Self.sans(13, weight: .medium)
-        nowPlaying.textColor = Self.ink
-        nowPlaying.drawsBackground = false
-        nowPlaying.lineBreakMode = .byTruncatingTail
         focusLabel.font = Self.sans(22, weight: .medium)
         focusLabel.textColor = Self.ink
         focusLabel.drawsBackground = false
@@ -255,8 +254,6 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         toastLabel.textColor = Self.ink
         toastLabel.drawsBackground = false
         toastLabel.isHidden = true
-        let musicCard = buildMusicCard()
-
         let chips = NSStackView(views: [
             styledButton("Chat", #selector(chipChat)),
             styledButton("Radio", #selector(chipRadio)),
@@ -265,7 +262,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         ])
         chips.spacing = 6
 
-        let status = NSStackView(views: [musicCard, toastLabel, focusLabel, chips])
+        let status = NSStackView(views: [toastLabel, focusLabel, chips])
         status.orientation = .vertical
         status.alignment = .leading
         status.spacing = 8
@@ -335,7 +332,6 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             voiceFooter.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             header.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
             menuPanel.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
-            nowPlayingCard.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24),
         ])
         return pane
     }
@@ -344,9 +340,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.addArrangedSubview(label("Backend"))
         let backends = NSStackView()
         backends.spacing = 4
+        backendButtons.removeAll()
         for (title, id) in Backend.all {
             let b = styledButton(title, #selector(backendPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(id)
+            backendButtons.append(b)
             backends.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(backends)
@@ -400,9 +398,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         menuStack.addArrangedSubview(timeRow)
         menuStack.addArrangedSubview(timeSlider)
         timeSlider.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        lightingButtons.removeAll()
         for mode in GardenLighting.Mode.allCases {
             let b = styledButton(mode.menuTitle, #selector(lightingPressed(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(mode.rawValue)
+            lightingButtons.append(b)
             menuStack.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(label("Camera"))
@@ -467,49 +467,54 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         refreshCompanionButtons()
     }
 
-    private func buildMusicCard() -> NSView {
-        nowPlayingCard.wantsLayer = true
-        nowPlayingCard.layer?.backgroundColor = Self.parchment.cgColor
-        nowPlayingCard.layer?.cornerRadius = 8
-        nowPlayingCard.layer?.borderWidth = 1
-        nowPlayingCard.layer?.borderColor = Self.warmBorder.cgColor
-        let header = label("Now Playing")
-        let previous = styledButton("Prev", #selector(previousPressed))
-        let play = styledButton("Play / Pause", #selector(playPausePressed))
-        let skip = styledButton("Next", #selector(skipPressed))
-        let stop = styledButton("Stop", #selector(stopPressed))
-        let transport = NSStackView(views: [previous, play, skip, stop])
-        transport.spacing = 6
-        volumeSlider.target = self
-        volumeSlider.action = #selector(volumeChanged)
-        volumeSlider.isContinuous = true
-        radioSourceButton.target = self
-        radioSourceButton.action = #selector(radioSourcePressed)
-        styleControl(radioSourceButton, title: "Radio")
-        spotifySourceButton.target = self
-        spotifySourceButton.action = #selector(spotifySourcePressed)
-        styleControl(spotifySourceButton, title: "Spotify")
-        let sources = NSStackView(views: [radioSourceButton, spotifySourceButton])
-        sources.spacing = 6
-        stationGrid.orientation = .vertical
-        stationGrid.alignment = .leading
-        stationGrid.spacing = 4
-        let stack = NSStackView(views: [header, nowPlaying, transport, volumeSlider, sources, stationGrid])
-        stack.orientation = .vertical
-        stack.alignment = .leading
+    private func buildNowPlayingBar() {
+        nowPlayingBar.wantsLayer = true
+        nowPlayingBar.layer?.cornerRadius = 14
+        nowPlayingBar.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0.97, blue: 0.98, alpha: 0.88).cgColor
+        nowPlayingBar.layer?.borderWidth = 1
+        nowPlayingBar.layer?.borderColor = NSColor(srgbRed: 0.85, green: 0.54, blue: 0.60, alpha: 1).cgColor
+        nowPlayingBar.translatesAutoresizingMaskIntoConstraints = false
+        configureSymbolButton(nowPlayingPrev, symbol: "backward.fill", action: #selector(previousPressed))
+        configureSymbolButton(nowPlayingPlay, symbol: "play.fill", action: #selector(playPausePressed))
+        configureSymbolButton(nowPlayingNext, symbol: "forward.fill", action: #selector(skipPressed))
+        nowPlayingMarquee.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingMarquee.setTitle("Nothing playing")
+        let stack = NSStackView(views: [nowPlayingMarquee, nowPlayingPrev, nowPlayingPlay, nowPlayingNext])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
         stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        nowPlayingCard.addSubview(stack)
+        nowPlayingBar.addSubview(stack)
+        gardenHost.addSubview(nowPlayingBar)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: nowPlayingCard.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: nowPlayingCard.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: nowPlayingCard.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: nowPlayingCard.bottomAnchor),
-            volumeSlider.widthAnchor.constraint(equalToConstant: 240),
+            nowPlayingBar.leadingAnchor.constraint(equalTo: gardenHost.leadingAnchor, constant: 10),
+            nowPlayingBar.topAnchor.constraint(equalTo: gardenHost.topAnchor, constant: 10),
+            nowPlayingBar.widthAnchor.constraint(equalToConstant: 280),
+            nowPlayingBar.heightAnchor.constraint(equalToConstant: 36),
+            stack.leadingAnchor.constraint(equalTo: nowPlayingBar.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: nowPlayingBar.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: nowPlayingBar.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: nowPlayingBar.bottomAnchor),
+            nowPlayingMarquee.widthAnchor.constraint(equalToConstant: 168),
+            nowPlayingMarquee.heightAnchor.constraint(equalToConstant: 22),
         ])
-        refreshStationPills()
-        return nowPlayingCard
+    }
+
+    private func configureSymbolButton(_ button: NSButton, symbol: String, action: Selector) {
+        button.bezelStyle = .regularSquare
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+        button.contentTintColor = Self.ink
+        button.target = self
+        button.action = action
+        button.setButtonType(.momentaryPushIn)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 22),
+            button.heightAnchor.constraint(equalToConstant: 22),
+        ])
     }
 
     private func buildCameraOverlay() {
@@ -551,20 +556,35 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        let document = GardenFlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
         menuStack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = menuStack
+        document.addSubview(menuStack)
+        scroll.documentView = document
+        menuScroll = scroll
         menuPanel.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: menuPanel.leadingAnchor, constant: 8),
             scroll.trailingAnchor.constraint(equalTo: menuPanel.trailingAnchor, constant: -8),
             scroll.topAnchor.constraint(equalTo: menuPanel.topAnchor, constant: 8),
             scroll.bottomAnchor.constraint(equalTo: menuPanel.bottomAnchor, constant: -8),
-            menuStack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            menuStack.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            menuStack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            menuStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            menuStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            menuStack.topAnchor.constraint(equalTo: document.topAnchor),
+            menuStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
             menuPanel.heightAnchor.constraint(lessThanOrEqualToConstant: 280),
             menuPanel.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
         ])
+    }
+
+    private func scrollMenuToTop() {
+        guard let scroll = menuScroll else { return }
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private func styledButton(_ title: String, _ sel: Selector) -> NSButton {
@@ -603,6 +623,11 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         button.layer?.cornerRadius = 6
         button.layer?.borderWidth = 1
         button.layer?.borderColor = Self.warmBorder.cgColor
+        if button !== evenLightBarButton, button !== evenLightMenuButton,
+           button !== liveClockButton, button !== swayButton, button !== catButton {
+            button.setButtonType(.momentaryPushIn)
+            if !active { button.state = .off }
+        }
         if let custom = button as? VeraCityControlButton {
             custom.activeFill = active
             custom.refreshChrome()
@@ -655,8 +680,10 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func refreshStatus() {
         let playing = host?.veraCityNowPlaying() ?? (title: "Nothing playing", active: false)
-        nowPlaying.stringValue = playing.active ? playing.title : "Nothing playing"
-        refreshMusicChrome()
+        nowPlayingMarquee.setTitle(playing.active ? playing.title : "Nothing playing")
+        let symbol = (host?.veraCityMusicPlaying() ?? false) ? "pause.fill" : "play.fill"
+        nowPlayingPlay.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+        host?.veraCityRefreshSpeechHealth()
         refreshCompanionButtons()
         if let focus = host?.veraCityFocusText() {
             focusLabel.stringValue = focus
@@ -692,6 +719,10 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func toggleMenu() {
         menuOpen.toggle()
         menuPanel.isHidden = !menuOpen
+        if menuOpen {
+            scrollMenuToTop()
+            DispatchQueue.main.async { [weak self] in self?.scrollMenuToTop() }
+        }
     }
 
     @objc private func evenLightPressed() {
@@ -763,20 +794,6 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func previousPressed() { host?.veraCityNowPlayingPrevious() }
     @objc private func stopPressed() { host?.veraCityNowPlayingStop() }
     @objc private func skipPressed() { host?.veraCityNowPlayingSkip() }
-    @objc private func volumeChanged() {
-        host?.veraCitySetVolume(Int(volumeSlider.doubleValue.rounded()))
-    }
-    @objc private func radioSourcePressed() {
-        host?.veraCitySetMusicSource(.radio)
-        refreshMusicChrome()
-    }
-    @objc private func spotifySourcePressed() {
-        host?.veraCitySetMusicSource(.spotify)
-        refreshMusicChrome()
-    }
-    @objc private func stationPressed(_ sender: NSButton) {
-        if let id = sender.identifier?.rawValue { host?.veraCityPlayStation(id) }
-    }
     @objc private func liveClockPressed() {
         garden.lighting.setLiveClock(!garden.lighting.timeOfDay.liveClock)
         refreshCompanionButtons()
@@ -839,12 +856,14 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     @objc private func backendPressed(_ sender: NSButton) {
         if let id = sender.identifier?.rawValue { host?.veraCitySetBackend(id) }
+        refreshCompanionButtons()
     }
 
     @objc private func emotePressed(_ sender: NSButton) {
         if let id = sender.identifier?.rawValue {
             playEmote(id)
         }
+        refreshCompanionButtons()
     }
 
     @objc private func lightingPressed(_ sender: NSButton) {
@@ -852,6 +871,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
               let mode = GardenLighting.Mode(rawValue: raw) else { return }
         setLighting(mode)
         host?.veraCitySetLighting(mode)
+        refreshCompanionButtons()
     }
 
     private func handleGardenClick(_ point: NSPoint) {
@@ -955,6 +975,21 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             button.target = self
             button.action = #selector(dressPressed(_:))
         }
+        for button in lightingButtons {
+            let active = button.identifier?.rawValue == garden.lighting.mode.rawValue
+            if let mode = GardenLighting.Mode(rawValue: button.identifier?.rawValue ?? "") {
+                styleControl(button, title: mode.menuTitle, active: active)
+            }
+            button.target = self
+            button.action = #selector(lightingPressed(_:))
+        }
+        let backend = host?.veraCityBackendTitle() ?? Backend.saved
+        for button in backendButtons {
+            let active = button.identifier?.rawValue == backend
+            styleControl(button, title: button.title, active: active)
+            button.target = self
+            button.action = #selector(backendPressed(_:))
+        }
         applyChrome()
     }
 
@@ -968,10 +1003,13 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         paneView?.layer?.backgroundColor = ns(theme.background).cgColor
         menuPanel.layer?.backgroundColor = ns(theme.card).cgColor
         menuPanel.layer?.borderColor = ns(theme.border).cgColor
-        nowPlayingCard.layer?.backgroundColor = ns(theme.card).cgColor
-        nowPlayingCard.layer?.borderColor = ns(theme.border).cgColor
-        nowPlaying.textColor = ns(theme.text)
-        nowPlaying.font = themeFont(13, weight: .medium)
+        nowPlayingBar.layer?.backgroundColor = ns(theme.card).withAlphaComponent(0.9).cgColor
+        nowPlayingBar.layer?.borderColor = ns(theme.accentAlt).cgColor
+        nowPlayingMarquee.textColor = ns(theme.text)
+        nowPlayingPrev.contentTintColor = ns(theme.accentAlt)
+        nowPlayingPlay.contentTintColor = ns(theme.accent)
+        nowPlayingNext.contentTintColor = ns(theme.accentAlt)
+        titleLabel.textColor = ns(theme.accentAlt)
         focusLabel.textColor = ns(theme.text)
         toastLabel.textColor = ns(theme.text)
         transcript.textColor = ns(theme.text)
@@ -995,7 +1033,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func restyleTree(_ view: NSView?) {
         guard let view else { return }
         if let button = view as? NSButton {
-            let active = (button as? VeraCityControlButton)?.activeFill ?? (button.state == .on)
+            let active = (button as? VeraCityControlButton)?.activeFill ?? false
             styleControl(button, title: button.title, active: active)
         } else if let field = view as? NSTextField, field !== input {
             field.textColor = ns(Self.currentTheme.text)
@@ -1078,43 +1116,6 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func promptCharacterChanged(_ sender: NSPopUpButton) {
         let character = sender.titleOfSelectedItem == "Mia" ? GardenRoster.Character.mia : .vera
         promptEditor?.string = GardenPrompts.load(character)
-    }
-
-    private func refreshMusicChrome() {
-        let source = host?.veraCityMusicSource() ?? .radio
-        styleControl(radioSourceButton, title: "Radio", active: source == .radio)
-        styleControl(spotifySourceButton, title: "Spotify", active: source == .spotify)
-        radioSourceButton.target = self
-        radioSourceButton.action = #selector(radioSourcePressed)
-        spotifySourceButton.target = self
-        spotifySourceButton.action = #selector(spotifySourcePressed)
-        volumeSlider.doubleValue = Double(host?.veraCityVolume() ?? 80)
-        refreshStationPills()
-    }
-
-    private func refreshStationPills() {
-        stationGrid.arrangedSubviews.forEach {
-            stationGrid.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        let stations = host?.veraCityStations() ?? []
-        if stations.isEmpty {
-            stationGrid.addArrangedSubview(label("Save a station to pin it here."))
-            return
-        }
-        var row = NSStackView()
-        row.spacing = 4
-        for (index, station) in stations.enumerated() {
-            if index > 0 && index % 2 == 0 {
-                stationGrid.addArrangedSubview(row)
-                row = NSStackView()
-                row.spacing = 4
-            }
-            let button = styledButton(station.name, #selector(stationPressed(_:)))
-            button.identifier = NSUserInterfaceItemIdentifier(station.id)
-            row.addArrangedSubview(button)
-        }
-        stationGrid.addArrangedSubview(row)
     }
 
     private func showToast(_ text: String) {
@@ -1224,6 +1225,14 @@ private final class VeraCityControlButton: NSButton {
         didSet { refreshChrome() }
     }
 
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        if !activeFill {
+            state = .off
+        }
+        refreshChrome()
+    }
+
     override var intrinsicContentSize: NSSize {
         var size = super.intrinsicContentSize
         size.width += 18
@@ -1234,12 +1243,12 @@ private final class VeraCityControlButton: NSButton {
     func refreshChrome() {
         let theme = VeraCityWindowController.currentTheme
         let fill: NSColor
-        if activeFill || state == .on {
+        if activeFill {
             fill = NSColor(srgbRed: CGFloat(theme.buttonActive.r), green: CGFloat(theme.buttonActive.g),
                            blue: CGFloat(theme.buttonActive.b), alpha: 1)
         } else if hovering || isHighlighted {
-            fill = NSColor(srgbRed: CGFloat(theme.accent.r), green: CGFloat(theme.accent.g),
-                           blue: CGFloat(theme.accent.b), alpha: 0.28)
+            fill = NSColor(srgbRed: CGFloat(theme.accentAlt.r), green: CGFloat(theme.accentAlt.g),
+                           blue: CGFloat(theme.accentAlt.b), alpha: 0.28)
         } else {
             fill = NSColor(srgbRed: CGFloat(theme.buttonFill.r), green: CGFloat(theme.buttonFill.g),
                            blue: CGFloat(theme.buttonFill.b), alpha: 1)
@@ -1265,5 +1274,73 @@ private final class VeraCityControlButton: NSButton {
             .foregroundColor: ink,
             .font: font,
         ])
+    }
+}
+
+/// Document view whose origin is the top-left, so the hamburger drawer can
+/// open at y = 0 without clipping the first item.
+private final class GardenFlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Compact horizontally scrolling track title for the upper-left Now Playing bar.
+private final class GardenMarqueeLabel: NSView {
+    var textColor: NSColor = .labelColor {
+        didSet { label.textColor = textColor }
+    }
+
+    private let label = NSTextField(labelWithString: "")
+    private var offset: CGFloat = 0
+    private var timer: Timer?
+    private var title = ""
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        label.drawsBackground = false
+        label.isBezeled = false
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func setTitle(_ text: String) {
+        guard text != title else { return }
+        title = text
+        label.stringValue = text
+        label.sizeToFit()
+        offset = 0
+        needsLayout = true
+        restart()
+    }
+
+    override func layout() {
+        super.layout()
+        label.frame.origin = NSPoint(x: -offset, y: max(0, (bounds.height - label.frame.height) / 2))
+    }
+
+    private func restart() {
+        timer?.invalidate()
+        timer = nil
+        guard label.frame.width > bounds.width + 4 else {
+            offset = 0
+            needsLayout = true
+            return
+        }
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        let overflow = label.frame.width - bounds.width
+        guard overflow > 4 else { return }
+        offset += 0.6
+        if offset > overflow + 24 { offset = -18 }
+        needsLayout = true
     }
 }

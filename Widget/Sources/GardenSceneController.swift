@@ -53,6 +53,11 @@ final class GardenSceneController {
     private var headJoint: Entity?
     private var neckJoint: Entity?
     private var hipsJoint: Entity?
+    private var skeletalModel: Entity?
+    private var rightHandJointIndex: Int?
+    private var holdingTeacup = false
+    private var holdingBook = false
+    private var propFollowTimer: Timer?
     private var speaking = false
     private var attentionUntil = Date.distantPast
     private var lookAmount: Float = 0
@@ -313,7 +318,15 @@ final class GardenSceneController {
         headJoint = GardenAssetLoader.findHead(veraRoot)
         neckJoint = GardenAssetLoader.findNeck(veraRoot)
         hipsJoint = GardenAssetLoader.findHips(veraRoot)
+        if let hand = GardenAssetLoader.skeletalHand(in: veraRoot) {
+            skeletalModel = hand.0
+            rightHandJointIndex = hand.1
+        } else {
+            skeletalModel = GardenAssetLoader.skeletalEntity(in: veraRoot)
+            rightHandJointIndex = skeletalModel.flatMap { GardenAssetLoader.rightHandJointIndex(in: $0) }
+        }
         startAttention()
+        startPropFollow()
         GardenReality.enableCollision(veraRoot)
         GardenReality.addCollisionBox(veraRoot, size: SIMD3(0.55, 1.7, 0.45))
         veraRoot.position.y = 0
@@ -594,17 +607,22 @@ final class GardenSceneController {
     private let palmOrientation = GardenReality.euler(x: .pi / 2, y: 0, z: 0)
 
     private func attachTeacup() {
-        guard let cup = teacupNode, let hand = rightHand else { return }
-        cup.removeFromParent()
-        cup.position = palmOffset
-        cup.orientation = palmOrientation
+        guard let cup = teacupNode else { return }
+        holdingTeacup = true
         if let rest = layout.anchors["teacup_rest"] {
             cup.scale = SIMD3(repeating: Float(rest.scale))
         }
-        hand.addChild(cup)
+        if !followHeldProp(cup, offset: palmOffset, orientation: palmOrientation) {
+            guard let hand = rightHand else { return }
+            cup.removeFromParent()
+            cup.position = palmOffset
+            cup.orientation = palmOrientation
+            hand.addChild(cup)
+        }
     }
 
     private func releaseTeacup() {
+        holdingTeacup = false
         guard let cup = teacupNode, let rest = layout.anchors["teacup_rest"] else { return }
         cup.removeFromParent()
         cup.position = GardenReality.vec(rest.position)
@@ -614,17 +632,24 @@ final class GardenSceneController {
     }
 
     private func pickBook() {
-        guard let book = bookNode, let lounge = layout.anchors["lounge_seat"] else { return }
+        guard let book = bookNode else { return }
+        holdingBook = true
+        setBook(open: true)
+        let offset = SIMD3<Float>(-0.04, 0.08, 0.02)
+        let orientation = GardenReality.euler(x: -0.4, y: 0, z: 0)
+        if followHeldProp(book, offset: offset, orientation: orientation) { return }
+        guard let lounge = layout.anchors["lounge_seat"] else { return }
         book.removeFromParent()
         book.position = SIMD3(
             Float(lounge.position.x),
             Float(lounge.position.y) + 0.18,
             Float(lounge.position.z) + 0.28)
-        book.orientation = GardenReality.euler(x: -0.4, y: 0, z: 0)
+        book.orientation = orientation
         world.addChild(book)
     }
 
     private func releaseBook() {
+        holdingBook = false
         guard let book = bookNode,
               let rest = layout.anchors["book_rest"] ?? layout.anchors["tablet_rest"] else { return }
         setBook(open: false)
@@ -633,6 +658,43 @@ final class GardenSceneController {
         book.orientation = GardenReality.yaw(rest.rotationY)
         book.scale = SIMD3(repeating: Float(rest.scale))
         world.addChild(book)
+    }
+
+    private func startPropFollow() {
+        propFollowTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            GardenActor.onMain { self?.tickHeldProps() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        propFollowTimer = timer
+    }
+
+    private func tickHeldProps() {
+        if holdingTeacup, let cup = teacupNode {
+            _ = followHeldProp(cup, offset: palmOffset, orientation: palmOrientation)
+        }
+        if holdingBook, let book = bookNode {
+            _ = followHeldProp(
+                book,
+                offset: SIMD3<Float>(-0.04, 0.08, 0.02),
+                orientation: GardenReality.euler(x: -0.4, y: 0, z: 0))
+        }
+    }
+
+    /// USDZ joints are skeleton samples, not child entities. Read the live
+    /// right-hand joint and place the prop in scene space so it rides the palm.
+    @discardableResult
+    private func followHeldProp(_ prop: Entity, offset: SIMD3<Float>, orientation: simd_quatf) -> Bool {
+        guard let model = skeletalModel,
+              let index = rightHandJointIndex,
+              let joint = GardenAssetLoader.worldJointTransform(model: model, index: index)
+        else { return false }
+        prop.removeFromParent()
+        world.addChild(prop)
+        let palm = joint.translation + joint.rotation.act(offset)
+        prop.setPosition(palm, relativeTo: nil)
+        prop.setOrientation(joint.rotation * orientation, relativeTo: nil)
+        return true
     }
 
     private func setBook(open: Bool) {
@@ -1318,7 +1380,9 @@ final class GardenSceneController {
                 var pbr = GardenAssetLoader.asPBR(material)
                 let rgb = preset.fallbackRGB
                 if vroidDress {
-                    pbr.baseColor.tint = GardenReality.color(rgb)
+                    // Replace the cream cotton outright. A tint on top of the
+                    // baked texture stayed nearly cream in the live walkthrough.
+                    pbr.baseColor = .init(tint: GardenReality.color(rgb))
                 } else if let file = preset.textureFile,
                    let root = GardenAssetLoader.resourceRoot(),
                    let url = GardenAssetPaths.resolveTexture(file, root: root),

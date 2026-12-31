@@ -139,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let chat = ChatWindowController(url: proxy.url)
         let veraCity = VeraCityWindowController()
         veraCity.host = self
+        voice.refreshKokoroHealth(force: true)
         self.sprite = sprite
         self.chat = chat
         self.veraCity = veraCity
@@ -2063,7 +2064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             """
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.placeholderString = "Client ID"
-        field.stringValue = Keychain.key(for: SpotifyController.keychainClientID)
+        field.stringValue = SpotifyController.clientID ?? ""
         alert.accessoryView = field
         alert.addButton(withTitle: "Login")
         alert.addButton(withTitle: "Save Client ID")
@@ -2076,7 +2077,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Save the client ID regardless of which button was clicked.
         let clientID = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        Keychain.setKey(clientID, for: SpotifyController.keychainClientID)
+        SpotifyController.saveClientID(clientID)
 
         if response == .alertFirstButtonReturn {
             // "Login" — start the OAuth flow.
@@ -2530,8 +2531,15 @@ extension AppDelegate: VeraCityHost {
 
     func veraCitySetMusicSource(_ source: GardenMusicPanel.Source) {
         UserDefaults.standard.set(source.rawValue, forKey: GardenMusicPanel.sourceKey)
-        if source == .spotify, SpotifyController.Output.saved == .vera {
-            spotifyPlayer?.show()
+        if source == .spotify {
+            let status = SpotifyController.connectionStatus
+            if status != "Spotify connected" {
+                chat?.system("◆ \(status)")
+                veraCity?.appendSystem("◆ \(status)")
+            }
+            if SpotifyController.Output.saved == .vera {
+                spotifyPlayer?.show()
+            }
         }
     }
 
@@ -2592,6 +2600,7 @@ extension AppDelegate: VeraCityHost {
             backgroundMode: voice.backgroundMode,
             voiceID: voice.voiceIdentifier,
             voiceName: currentVoiceName(),
+            speechFallback: voice.kokoroStatusLabel,
             voices: voiceChoices(),
             inputID: voice.inputUID,
             inputs: deviceChoices(input: true),
@@ -2599,9 +2608,14 @@ extension AppDelegate: VeraCityHost {
             outputs: deviceChoices(input: false))
     }
 
+    func veraCityRefreshSpeechHealth() {
+        voice.refreshKokoroHealth()
+    }
+
     func veraCityPrepareVoiceMenu() {
         Voicebox.refresh(voice.voiceboxURL)
         SpeechService.refreshVoices(voice.resolvedSpeechURL)
+        voice.refreshKokoroHealth(force: true)
     }
 
     func veraCitySelectPersona(_ id: String) {

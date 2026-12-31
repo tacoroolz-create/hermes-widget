@@ -1,10 +1,26 @@
 import Foundation
 
-/// File-backed Spotify OAuth tokens. Avoids the macOS Keychain password prompt
-/// that appears when a rebuilt ad-hoc signature no longer matches the old ACL.
+/// File-backed Spotify OAuth credentials. The rebuilt app is ad-hoc signed, so
+/// any Keychain read pops a macOS password dialog. Everything Spotify needs
+/// lives in this `0600` file instead.
 enum SpotifyTokenFile {
     static let directoryName = "VeraCity"
     static let fileName = "spotify_tokens.json"
+
+    struct Record: Equatable {
+        var clientID: String
+        var accessToken: String
+        var refreshToken: String
+        var expiresAt: Date?
+
+        var hasClientID: Bool {
+            !clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        var hasRefreshToken: Bool {
+            !refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
 
     static func directory(base: URL? = nil) -> URL {
         let root = base ?? FileManager.default.urls(for: .applicationSupportDirectory,
@@ -27,6 +43,24 @@ enum SpotifyTokenFile {
         return text
     }
 
+    static func loadRecord(base: URL? = nil) -> Record? {
+        guard let raw = load(base: base),
+              let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let expires: Date?
+        if let stamp = json["expiresAt"] as? String {
+            expires = ISO8601DateFormatter().date(from: stamp)
+        } else {
+            expires = nil
+        }
+        return Record(
+            clientID: (json["clientID"] as? String) ?? (json["clientId"] as? String) ?? "",
+            accessToken: json["accessToken"] as? String ?? "",
+            refreshToken: json["refreshToken"] as? String ?? "",
+            expiresAt: expires)
+    }
+
     @discardableResult
     static func save(_ json: String, base: URL? = nil) -> Bool {
         let dir = directory(base: base)
@@ -44,18 +78,24 @@ enum SpotifyTokenFile {
         }
     }
 
+    @discardableResult
+    static func saveRecord(_ record: Record, base: URL? = nil) -> Bool {
+        var json: [String: Any] = [
+            "clientID": record.clientID,
+            "accessToken": record.accessToken,
+            "refreshToken": record.refreshToken,
+        ]
+        if let expires = record.expiresAt {
+            json["expiresAt"] = ISO8601DateFormatter().string(from: expires)
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8)
+        else { return false }
+        return save(text, base: base)
+    }
+
     static func permissions(of url: URL) -> Int? {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         return (attrs?[.posixPermissions] as? NSNumber)?.intValue
-    }
-
-    /// Prefer the private file. If it is missing, migrate a Keychain payload
-    /// once and keep using the file afterwards.
-    static func loadOrMigrate(keychainJSON: String, base: URL? = nil) -> String? {
-        if let existing = load(base: base) { return existing }
-        let trimmed = keychainJSON.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        _ = save(trimmed, base: base)
-        return trimmed
     }
 }
