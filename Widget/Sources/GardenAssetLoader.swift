@@ -131,23 +131,85 @@ enum GardenAssetLoader {
     }
 
     static func findRightHand(_ root: Entity) -> Entity? {
+        findJoint(root, vroid: ["J_Bip_R_Hand"], meshy: ["RightHand", "rightHand", "Hand_R"])
+            ?? fuzzyJoint(root, tokens: ["righthand", "handr", "rwrist"], reject: ["end"])
+    }
+
+    static func findLeftHand(_ root: Entity) -> Entity? {
+        findJoint(root, vroid: ["J_Bip_L_Hand"], meshy: ["LeftHand", "leftHand", "Hand_L"])
+            ?? fuzzyJoint(root, tokens: ["lefthand", "handl", "lwrist"], reject: ["end"])
+    }
+
+    static func findHead(_ root: Entity) -> Entity? {
+        findJoint(root, vroid: ["J_Bip_C_Head"], meshy: ["Head", "head"])
+            ?? fuzzyJoint(root, tokens: ["head"], reject: ["end", "top"])
+    }
+
+    static func findHips(_ root: Entity) -> Entity? {
+        findJoint(root, vroid: ["J_Bip_C_Hips"], meshy: ["Hips", "hips", "Pelvis"])
+            ?? fuzzyJoint(root, tokens: ["hips", "pelvis"], reject: ["end"])
+    }
+
+    static func findJoint(_ root: Entity, vroid: [String], meshy: [String]) -> Entity? {
+        for name in vroid + meshy {
+            if let match = findNamed(root, name) { return match }
+        }
         var named: [Entity] = []
         walk(root) { named.append($0) }
-        let norm: (String?) -> String = {
-            ($0 ?? "").lowercased()
-                .replacingOccurrences(of: "_", with: "")
-                .replacingOccurrences(of: ":", with: "")
-                .replacingOccurrences(of: ".", with: "")
+        let wanted = Set((vroid + meshy).map { normalizeJoint($0) })
+        return named.first { wanted.contains(normalizeJoint($0.name)) }
+    }
+
+    static func hasVRoidDress(_ root: Entity) -> Bool {
+        var found = false
+        walk(root) { entity in
+            let name = entity.name
+            if name.contains("VeraDress_BodiceSleeves")
+                || name.contains("Dress_SkirtCloth")
+                || name.contains("SkirtCloth")
+                || name.contains("Mat_VeraDress_Cotton") {
+                found = true
+            }
         }
-        if let exact = named.first(where: { norm($0.name) == "righthand" }) { return exact }
-        if let loose = named.first(where: {
-            let s = norm($0.name)
-            return s.contains("righthand") && !s.contains("end")
-        }) { return loose }
-        return named.first(where: {
-            let s = norm($0.name)
-            return (s.contains("hand") && s.contains("right")) || s == "handr" || s == "rwrist"
-        })
+        return found
+    }
+
+    static func isVRoidDressEntity(_ entity: Entity) -> Bool {
+        let name = entity.name
+        if name.contains("VeraDress_BodiceSleeves")
+            || name.contains("Dress_SkirtCloth")
+            || name.contains("SkirtCloth")
+            || name.contains("Mat_VeraDress_Cotton") {
+            return true
+        }
+        return false
+    }
+
+    static func skirtClothEntities(in root: Entity) -> [Entity] {
+        var found: [Entity] = []
+        walk(root) { entity in
+            if entity.name.contains("SkirtCloth"), entity.components[ModelComponent.self] != nil {
+                found.append(entity)
+            }
+        }
+        return found
+    }
+
+    private static func fuzzyJoint(_ root: Entity, tokens: [String], reject: [String]) -> Entity? {
+        var named: [Entity] = []
+        walk(root) { named.append($0) }
+        return named.first { entity in
+            let joint = normalizeJoint(entity.name)
+            guard tokens.contains(where: { joint.contains($0) }) else { return false }
+            return !reject.contains(where: { joint.contains($0) })
+        }
+    }
+
+    private static func normalizeJoint(_ name: String?) -> String {
+        (name ?? "").lowercased()
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: ".", with: "")
     }
 
     static func findNamed(_ root: Entity, _ name: String) -> Entity? {

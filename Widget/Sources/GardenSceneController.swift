@@ -14,6 +14,8 @@ final class GardenSceneController {
     let cat = GardenCatController()
     let apartmentFiller = GardenApartmentFillerController()
     let ambienceEngine = GardenAmbienceEngine()
+    let face = GardenFaceController()
+    let cloth = GardenClothController()
     private(set) var layout: GardenLayout
     private(set) var cameraPose: GardenCamera.Pose
     private var cameraHome: GardenCamera.Pose
@@ -46,6 +48,10 @@ final class GardenSceneController {
     private var teacupNode: Entity?
     private var bookNode: Entity?
     private var rightHand: Entity?
+    private var leftHand: Entity?
+    private var headJoint: Entity?
+    private var hipsJoint: Entity?
+    private var speaking = false
     private var walkTimer: Timer?
     private var standLockTimer: Timer?
     private var routineWork: DispatchWorkItem?
@@ -127,6 +133,7 @@ final class GardenSceneController {
         }
         run(cues)
         lighting.setMusicPlaying(intent.musicPlaying)
+        face.setSpeaking(speaking || intent.chatting)
         refreshAmbience()
         updateSway()
         onSnapshot?(machine.snapshot)
@@ -289,9 +296,20 @@ final class GardenSceneController {
             clipAnimations[clip] = loaded.animation
         }
         rightHand = GardenAssetLoader.findRightHand(veraRoot)
+        leftHand = GardenAssetLoader.findLeftHand(veraRoot)
+        headJoint = GardenAssetLoader.findHead(veraRoot)
+        hipsJoint = GardenAssetLoader.findHips(veraRoot)
         GardenReality.enableCollision(veraRoot)
         GardenReality.addCollisionBox(veraRoot, size: SIMD3(0.55, 1.7, 0.45))
         veraRoot.position.y = 0
+        face.attach(to: veraRoot)
+        face.setClip(currentClip)
+        cloth.attach(
+            characterRoot: veraRoot,
+            hips: hipsJoint,
+            outdoor: stage.isOutdoor,
+            breeze: ambience.breeze)
+        cloth.setBreeze(ambience.breeze, outdoor: stage.isOutdoor)
     }
 
     // MARK: - Cues
@@ -442,6 +460,7 @@ final class GardenSceneController {
                 startsPaused: false)
             playback?.speed = Float(GardenEmotes.speed(of: clip, sunrise: sunriseActive))
         }
+        face.setClip(clip)
         if GardenLocomotion.shouldCancelWalk(playing: clip) {
             lockStanding()
             startStandLock()
@@ -877,6 +896,7 @@ final class GardenSceneController {
 
     func petCat() {
         cat.pet()
+        face.petReaction()
         ambienceEngine.playPurr()
         onToast?(GardenCat.petReaction().toast)
     }
@@ -954,6 +974,12 @@ final class GardenSceneController {
             animated: true)
         rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: true)
         apartmentFiller.setVisible(GardenApartmentFiller.isVisible(stage: stage))
+        cloth.setBreeze(ambience.breeze, outdoor: stage.isOutdoor)
+    }
+
+    func setSpeaking(_ on: Bool) {
+        speaking = on
+        face.setSpeaking(on || lastIntent.chatting)
     }
 
     private func persistRoster() {
@@ -1031,6 +1057,7 @@ final class GardenSceneController {
     func setAmbienceBreeze(_ value: Double) {
         ambience.setBreeze(value)
         persistAmbience()
+        cloth.setBreeze(ambience.breeze, outdoor: stage.isOutdoor)
         refreshAmbience()
     }
 
@@ -1209,13 +1236,18 @@ final class GardenSceneController {
     }
 
     private func applyDress(_ preset: GardenWardrobe.Preset) {
+        let vroidDress = GardenAssetLoader.hasVRoidDress(veraRoot)
         GardenAssetLoader.walk(veraRoot) { entity in
             guard var model = entity.components[ModelComponent.self] else { return }
             let label = entity.name.lowercased()
-            let dressLike = label.contains("dress") || label.contains("cloth")
-                || label.contains("outfit") || label.contains("body")
-                || label.isEmpty
-            guard dressLike, !label.contains("head") else { return }
+            if vroidDress {
+                guard GardenAssetLoader.isVRoidDressEntity(entity) else { return }
+            } else {
+                let dressLike = label.contains("dress") || label.contains("cloth")
+                    || label.contains("outfit") || label.contains("body")
+                    || label.isEmpty
+                guard dressLike, !label.contains("head") else { return }
+            }
             let key = ObjectIdentifier(entity)
             if self.originalDressMaterials[key] == nil {
                 self.originalDressMaterials[key] = model.materials
@@ -1229,13 +1261,15 @@ final class GardenSceneController {
             }
             model.materials = model.materials.map { material in
                 var pbr = GardenAssetLoader.asPBR(material)
-                if let file = preset.textureFile,
+                let rgb = preset.fallbackRGB
+                if vroidDress {
+                    pbr.baseColor.tint = GardenReality.color(rgb)
+                } else if let file = preset.textureFile,
                    let root = GardenAssetLoader.resourceRoot(),
                    let url = GardenAssetPaths.resolveTexture(file, root: root),
                    let texture = try? TextureResource.load(contentsOf: url) {
                     pbr.baseColor = .init(tint: .white, texture: .init(texture))
                 } else {
-                    let rgb = preset.fallbackRGB
                     pbr.baseColor = .init(tint: GardenReality.color(rgb))
                 }
                 pbr.roughness = .init(floatLiteral: 1)

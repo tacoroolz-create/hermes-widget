@@ -574,6 +574,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshGarden() {
         let chatting = voice.conversationOpen || Date() < chatHoldUntil
         let music = radio.isPlaying || (spotifyPlayer?.isPlaying ?? false)
+        MainActor.assumeIsolated {
+            veraCity?.garden.setSpeaking(voice.speaking)
+        }
         veraCity?.apply(intent: GardenIntent(
             chatting: chatting,
             listening: gardenListening,

@@ -128,9 +128,8 @@ enum GardenReality {
     }
 }
 
-/// Cloth-ready character slots. Vera and Mia stay rigid today; a later robe
-/// can parent a simulated mesh under `clothRoot` and add macOS 27 cloth
-/// components without rebuilding the garden hierarchy.
+/// Cloth-ready character slots. VRoid skirts simulate on macOS 27 when a
+/// `SkirtCloth` mesh is present; older Meshy rigs keep their baked weights.
 @MainActor
 enum GardenClothReady {
     static let bodyName = "CharacterBody"
