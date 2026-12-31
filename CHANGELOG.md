@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-31
+- Vera City's 3D garden now renders in RealityKit: USDZ clips load from the app bundle, lighting uses a shadowed sun plus lantern point lights, and the AppKit view keeps orbit, zoom, click menus, wardrobe, and both stages.
 - Desktop thought-bubble submenus overlap their parent and stay open for 400 ms while the pointer crosses the seam.
 - The Profile menu lists Hermes profiles plus Vera and Mia prompt editors, and Model Presets lists saved presets, model setup, and New Preset.
 - Help now describes Vera City stages, characters, camera, lighting, lock menu, ambience, voice menu, focus, and the matching desktop pet.

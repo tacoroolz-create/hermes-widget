@@ -61,8 +61,10 @@ if [ -d "$SPARKLE" ]; then
 fi
 
 swiftc -O -wmo \
-	-target arm64-apple-macos13.0 \
+	-target arm64-apple-macos15.0 \
 	-sdk "$SDK" \
+	-framework RealityKit \
+	-framework AppKit \
 	"${SPARKLE_FLAGS[@]}" \
 	-o "$APP/Contents/MacOS/$EXECUTABLE" \
 	Widget/Sources/*.swift

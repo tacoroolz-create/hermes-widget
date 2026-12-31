@@ -1,5 +1,5 @@
 import AppKit
-import SceneKit
+import RealityKit
 
 /// Callbacks the Vera City chrome needs from the existing app delegate.
 protocol VeraCityHost: AnyObject {
@@ -38,11 +38,11 @@ protocol VeraCityHost: AnyObject {
     func veraCityApplyGardenPrompt(_ prompt: String)
 }
 
-/// Split window: SceneKit garden on the left, status + chat on the right.
+/// Split window: RealityKit garden on the left, status + chat on the right.
 final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     weak var host: VeraCityHost?
     let garden = GardenSceneController()
-    private let scnView = GardenSceneView()
+    private let gardenView = GardenSceneView()
     private let gardenHost = NSView()
     private let cameraOverlay = NSStackView()
     private let split = NSSplitView()
@@ -116,7 +116,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     var isShown: Bool { window?.isVisible == true && window?.isMiniaturized == false }
 
     func showGarden() {
-        scnView.isPlaying = true
+        gardenView.isHidden = false
         garden.setAmbienceRain(garden.ambience.rain)
         host?.veraCitySelectPersona(garden.character.rawValue)
         applyChrome()
@@ -127,7 +127,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     func hideGarden() {
-        scnView.isPlaying = false
+        gardenView.isHidden = true
         garden.ambienceEngine.stop()
         window?.orderOut(nil)
         onHidden?()
@@ -175,28 +175,22 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         split.isVertical = true
         split.dividerStyle = .thin
 
-        scnView.scene = garden.scene
-        scnView.pointOfView = garden.cameraNode
-        scnView.allowsCameraControl = false
-        scnView.preferredFramesPerSecond = 30
-        scnView.antialiasingMode = .multisampling4X
-        scnView.autoenablesDefaultLighting = false
-        scnView.isPlaying = true
-        scnView.loops = true
-        scnView.backgroundColor = NSColor(calibratedRed: 0.62, green: 0.80, blue: 0.95, alpha: 1)
-        scnView.onZoom = { [weak self] delta in self?.garden.zoomCamera(delta: delta) }
-        scnView.onOrbit = { [weak self] dx, dy in self?.garden.orbitCamera(deltaX: dx, deltaY: dy) }
-        scnView.onClick = { [weak self] point in self?.handleGardenClick(point) }
+        garden.attach(to: gardenView)
+        gardenView.environment.background = .color(
+            NSColor(calibratedRed: 0.62, green: 0.80, blue: 0.95, alpha: 1))
+        gardenView.onZoom = { [weak self] delta in self?.garden.zoomCamera(delta: delta) }
+        gardenView.onOrbit = { [weak self] dx, dy in self?.garden.orbitCamera(deltaX: dx, deltaY: dy) }
+        gardenView.onClick = { [weak self] point in self?.handleGardenClick(point) }
 
         gardenHost.wantsLayer = true
-        scnView.translatesAutoresizingMaskIntoConstraints = false
-        gardenHost.addSubview(scnView)
+        gardenView.translatesAutoresizingMaskIntoConstraints = false
+        gardenHost.addSubview(gardenView)
         buildCameraOverlay()
         NSLayoutConstraint.activate([
-            scnView.leadingAnchor.constraint(equalTo: gardenHost.leadingAnchor),
-            scnView.trailingAnchor.constraint(equalTo: gardenHost.trailingAnchor),
-            scnView.topAnchor.constraint(equalTo: gardenHost.topAnchor),
-            scnView.bottomAnchor.constraint(equalTo: gardenHost.bottomAnchor),
+            gardenView.leadingAnchor.constraint(equalTo: gardenHost.leadingAnchor),
+            gardenView.trailingAnchor.constraint(equalTo: gardenHost.trailingAnchor),
+            gardenView.topAnchor.constraint(equalTo: gardenHost.topAnchor),
+            gardenView.bottomAnchor.constraint(equalTo: gardenHost.bottomAnchor),
         ])
 
         let right = buildRightPane()
@@ -859,10 +853,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func handleGardenClick(_ point: NSPoint) {
-        let hits = scnView.hitTest(point, options: [
-            .searchMode: SCNHitTestSearchMode.closest.rawValue,
-            .ignoreHiddenNodes: true,
-        ]).map(\.node)
+        let hits = gardenView.hitEntities(at: point)
         switch garden.handleSceneClick(hit: hits) {
         case .cat:
             garden.petCat()
@@ -879,7 +870,7 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
         for item in GardenClickMenu.items(lock: garden.lock, character: garden.character) {
             menu.addItem(clickMenuItem(item))
         }
-        menu.popUp(positioning: nil, at: point, in: scnView)
+        menu.popUp(positioning: nil, at: point, in: gardenView)
     }
 
     private func clickMenuItem(_ model: GardenClickMenu.Item) -> NSMenuItem {
@@ -1148,12 +1139,12 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
-        scnView.isPlaying = false
+        gardenView.isHidden = true
         onHidden?()
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
-        scnView.isPlaying = true
+        gardenView.isHidden = false
         onShown?()
     }
 }

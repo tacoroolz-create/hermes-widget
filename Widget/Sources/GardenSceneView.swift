@@ -1,8 +1,10 @@
 import AppKit
-import SceneKit
+import RealityKit
 
-/// Garden view with clamped zoom, gentle orbit, and click-versus-drag picking.
-final class GardenSceneView: SCNView {
+/// RealityKit garden view with clamped zoom, gentle orbit, and click-versus-drag picking.
+/// `ARView` is the AppKit host, so mouse, scroll, pinch, and hit-testing stay on the
+/// main actor without a SwiftUI hosting layer.
+final class GardenSceneView: ARView {
     var onZoom: ((Double) -> Void)?
     var onOrbit: ((Double, Double) -> Void)?
     var onClick: ((NSPoint) -> Void)?
@@ -10,6 +12,28 @@ final class GardenSceneView: SCNView {
     private var dragStart: NSPoint?
     private var lastDrag: NSPoint?
     private var dragged = false
+
+    required init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        cameraMode = .nonAR
+        automaticallyConfigureSession = false
+    }
+
+    convenience init() {
+        self.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        cameraMode = .nonAR
+        automaticallyConfigureSession = false
+    }
+
+    required init(frame frameRect: NSRect, cameraMode: ARView.CameraMode, automaticallyConfigureSession: Bool) {
+        super.init(frame: frameRect, cameraMode: cameraMode, automaticallyConfigureSession: automaticallyConfigureSession)
+        self.cameraMode = .nonAR
+        self.automaticallyConfigureSession = false
+    }
 
     override func scrollWheel(with event: NSEvent) {
         let delta = Double(event.scrollingDeltaY) * GardenCamera.scrollSensitivity
@@ -52,5 +76,13 @@ final class GardenSceneView: SCNView {
         dragStart = nil
         lastDrag = nil
         dragged = false
+    }
+
+    func hitEntities(at point: NSPoint) -> [Entity] {
+        var hits = entities(at: point)
+        if hits.isEmpty, let first = entity(at: point) {
+            hits = [first]
+        }
+        return hits
     }
 }

@@ -1,11 +1,12 @@
 import AppKit
-import SceneKit
+import RealityKit
 
 /// Assembles the tea garden, plays Vera's clips, and walks her along the
-/// waypoint graph. All SceneKit mutation stays on the main actor.
+/// waypoint graph. All RealityKit mutation stays on the main actor.
+@MainActor
 final class GardenSceneController {
-    let scene = SCNScene()
-    let cameraNode = SCNNode()
+    let world = AnchorEntity(world: .zero)
+    let cameraEntity = PerspectiveCamera()
     let lighting = GardenLightingController()
     let fireflies = GardenFireflyController()
     let daytimeLife = GardenDayLifeController()
@@ -23,7 +24,7 @@ final class GardenSceneController {
     private(set) var catVisible = GardenCat.defaultVisible
     private(set) var character = GardenRoster.Character.vera
     private(set) var stage = GardenRoster.Stage.teaGarden
-    private var originalDressContents: [ObjectIdentifier: Any] = [:]
+    private var originalDressMaterials: [ObjectIdentifier: [any Material]] = [:]
     private var teaSipWork: DispatchWorkItem?
     private var teaSipPick = 0
     private var sippingTea = false
@@ -33,13 +34,18 @@ final class GardenSceneController {
         GardenVec3(x: Double(veraRoot.position.x), y: 0, z: Double(veraRoot.position.z))
     }
     private var machine = GardenStateMachine()
-    private let veraRoot = SCNNode()
-    private var clipPlayers: [String: [SCNAnimationPlayer]] = [:]
+    private let characterSlots = GardenClothReady.makeHierarchy(named: "Vera")
+    private var veraRoot: Entity { characterSlots.root }
+    private var characterBody: Entity { characterSlots.body }
+    private var clipAnimations: [String: AnimationResource] = [:]
+    private var clipSources: [Entity] = []
+    private var playback: AnimationPlaybackController?
+    private var animationRoot: Entity?
     private var currentClip = "idle"
-    private var propNodes: [String: SCNNode] = [:]
-    private var teacupNode: SCNNode?
-    private var bookNode: SCNNode?
-    private var rightHand: SCNNode?
+    private var propNodes: [String: Entity] = [:]
+    private var teacupNode: Entity?
+    private var bookNode: Entity?
+    private var rightHand: Entity?
     private var walkTimer: Timer?
     private var standLockTimer: Timer?
     private var routineWork: DispatchWorkItem?
@@ -56,9 +62,11 @@ final class GardenSceneController {
     private var occupyAnchor: String?
     private var yaw: Double = 0
     private var roamPick = 0
-    private var plantedPosition = SCNVector3Zero
-    private var importedRoot: SCNNode?
-    private var importedRootRest = SCNVector3Zero
+    private var plantedPosition = SIMD3<Float>.zero
+    private var importedRoot: Entity?
+    private var importedRootRest = SIMD3<Float>.zero
+    private var cameraLerp: Timer?
+    private var attachedToView = false
     var onSnapshot: ((GardenSnapshot) -> Void)?
 
     var snapshot: GardenSnapshot { machine.snapshot }
@@ -86,6 +94,23 @@ final class GardenSceneController {
         cameraPose = cameraHome
         restoreCompanionPreferences()
         assemble()
+    }
+
+    func attach(to view: ARView) {
+        if world.parent == nil {
+            view.scene.addAnchor(world)
+        }
+        lighting.onSample = { [weak self] sample, evenLight in
+            self?.applyAtmosphere(sample: sample, evenLight: evenLight, animated: true)
+            self?.refreshAmbience()
+        }
+        lighting.attach(to: view, world: world, radioPosition: radioPosition(), camera: cameraEntity)
+        if !attachedToView {
+            lighting.setIndoor(!stage.isOutdoor)
+            placeOutdoorLightsIfNeeded()
+            attachedToView = true
+        }
+        play(clip: currentClip)
     }
 
     func apply(intent: GardenIntent) {
@@ -138,7 +163,7 @@ final class GardenSceneController {
             return
         }
         if id == GardenSway.clipID {
-            playOneShot(clipPlayers[GardenSway.clipID] == nil ? "idle" : GardenSway.clipID)
+            playOneShot(clipAnimations[GardenSway.clipID] == nil ? "idle" : GardenSway.clipID)
             return
         }
         playOneShot(id)
@@ -161,29 +186,17 @@ final class GardenSceneController {
     private func assemble() {
         assembleStageProps()
         loadCharacter()
-        let radio = layout.prop(id: "prop_vintage_radio")?.position
-            ?? GardenVec3(x: -1.77, y: 0.72, z: -0.47)
-        let cam = SCNCamera()
-        cam.fieldOfView = CGFloat(layout.camera.fovDegrees)
-        cam.zNear = 0.05
-        cam.zFar = 80
-        cam.wantsHDR = GardenLighting.wantsHDR
-        cam.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
-        cameraNode.camera = cam
-        lighting.onSample = { [weak self] sample, evenLight in
-            self?.applyAtmosphere(sample: sample, evenLight: evenLight, animated: true)
-            self?.refreshAmbience()
-        }
-        lighting.attach(to: scene, radioPosition: radio, camera: cam)
-        lighting.setIndoor(!stage.isOutdoor)
-        placeOutdoorLightsIfNeeded()
-        scene.rootNode.addChildNode(fireflies.root)
-        scene.rootNode.addChildNode(daytimeLife.root)
-        scene.rootNode.addChildNode(rain.root)
-        scene.rootNode.addChildNode(apartmentFiller.root)
+        cameraEntity.camera = PerspectiveCameraComponent(
+            near: 0.05, far: 80, fieldOfViewInDegrees: Float(layout.camera.fovDegrees))
+        cameraEntity.name = "GardenCamera"
+        world.addChild(cameraEntity)
+        world.addChild(fireflies.root)
+        world.addChild(daytimeLife.root)
+        world.addChild(rain.root)
+        world.addChild(apartmentFiller.root)
         apartmentFiller.setVisible(GardenApartmentFiller.isVisible(stage: stage))
         if cat.assetPresent {
-            scene.rootNode.addChildNode(cat.root)
+            world.addChild(cat.root)
         }
         cat.setVisible(catVisible)
         let now = Date()
@@ -193,13 +206,11 @@ final class GardenSceneController {
             hour: hour, minute: minute, mode: lighting.mode, evenLight: lighting.evenLight)
         applyAtmosphere(sample: sample, evenLight: lighting.evenLight, animated: false)
         applyCamera(animated: false)
-        cameraNode.name = "GardenCamera"
-        scene.rootNode.addChildNode(cameraNode)
 
-        veraRoot.position = SCNVector3(layout.veraPosition.x, 0, layout.veraPosition.z)
+        veraRoot.position = SIMD3(Float(layout.veraPosition.x), 0, Float(layout.veraPosition.z))
         plantedPosition = veraRoot.position
         yaw = layout.veraRotationY
-        veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
+        veraRoot.orientation = GardenReality.yaw(yaw)
         play(clip: "idle")
         if character.dressPickerEnabled { applyDress(dress) }
         rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: false)
@@ -207,19 +218,24 @@ final class GardenSceneController {
         startRoutine(.standCenter)
     }
 
+    private func radioPosition() -> GardenVec3 {
+        layout.prop(id: "prop_vintage_radio")?.position
+            ?? GardenVec3(x: -1.77, y: 0.72, z: -0.47)
+    }
+
     private func assembleStageProps() {
         for prop in layout.props {
             let reading = prop.id == "prop_hinged_book" || prop.id == "prop_tablet"
             let asset = reading ? character.readingPropFile : prop.asset
             let propID = reading ? character.readingPropID : prop.id
-            let node = GardenAssetLoader.loadNode(asset: asset) {
+            let node = GardenAssetLoader.loadEntity(asset: asset) {
                 GardenAssetLoader.placeholderProp(id: propID)
             }
             node.name = propID
-            node.position = scn(prop.position)
-            node.eulerAngles = SCNVector3(0, prop.rotationY, 0)
-            node.scale = SCNVector3(prop.scale, prop.scale, prop.scale)
-            scene.rootNode.addChildNode(node)
+            node.position = GardenReality.vec(prop.position)
+            node.orientation = GardenReality.yaw(prop.rotationY)
+            node.scale = SIMD3(repeating: Float(prop.scale))
+            world.addChild(node)
             propNodes[prop.id] = node
             propNodes[propID] = node
             if prop.id == "prop_teacup" { teacupNode = node }
@@ -227,33 +243,34 @@ final class GardenSceneController {
         }
         if layout.props.isEmpty {
             let stageNode = GardenAssetLoader.placeholderProp(id: "garden_stage")
-            scene.rootNode.addChildNode(stageNode)
+            world.addChild(stageNode)
         }
-    }
-
-    private func loadVera() {
-        loadCharacter()
     }
 
     private func loadCharacter() {
         veraRoot.name = character.menuTitle
-        clipPlayers.removeAll()
-        originalDressContents.removeAll()
-        veraRoot.childNodes.forEach { $0.removeFromParentNode() }
+        clipAnimations.removeAll()
+        clipSources.removeAll()
+        originalDressMaterials.removeAll()
+        playback?.stop()
+        playback = nil
+        for child in Array(characterBody.children) { child.removeFromParent() }
         let idleAsset = GardenRoster.idleAsset(character: character)
-        let idle = GardenAssetLoader.loadNode(asset: idleAsset) {
+        let idle = GardenAssetLoader.loadEntity(asset: idleAsset) {
             GardenAssetLoader.placeholderVera()
         }
         GardenAssetLoader.sanitizeCharacterMaterials(idle)
-        for child in idle.childNodes { veraRoot.addChildNode(child) }
-        if veraRoot.childNodes.isEmpty { veraRoot.addChildNode(idle) }
-        importedRoot = veraRoot.childNodes.first
-        importedRootRest = importedRoot?.position ?? SCNVector3Zero
+        characterBody.addChild(idle)
+        importedRoot = idle
+        importedRootRest = idle.position
+        animationRoot = GardenAssetLoader.animatedRoot(in: idle)
         if veraRoot.parent == nil {
-            scene.rootNode.addChildNode(veraRoot)
+            world.addChild(veraRoot)
         }
 
-        attachPlayers(from: veraRoot, clip: "idle")
+        if let idleAnimation = GardenAssetLoader.firstAnimation(in: idle) {
+            clipAnimations["idle"] = idleAnimation
+        }
         var others: [(String, String)] = [
             ("walk", "vera_walk.usdz"),
             ("sit_chair_tea", "vera_sit_chair_tea.usdz"),
@@ -267,45 +284,14 @@ final class GardenSceneController {
         }
         for (clip, file) in others {
             let resolved = GardenRoster.clipFile(character: character, veraFile: file)
-            guard let root = GardenAssetLoader.resourceRoot(),
-                  let url = GardenAssetPaths.resolveUSDZ(resolved, root: root),
-                  let loaded = try? SCNScene(url: url, options: [.checkConsistency: false])
-            else { continue }
-            GardenAssetLoader.walk(loaded.rootNode) { source in
-                for key in source.animationKeys {
-                    guard let player = source.animationPlayer(forKey: key),
-                          let name = source.name,
-                          let target = self.veraRoot.childNode(withName: name, recursively: true)
-                    else { continue }
-                    target.addAnimationPlayer(player, forKey: "\(clip)_\(key)")
-                    self.clipPlayers[clip, default: []].append(player)
-                }
-            }
+            guard let loaded = GardenAssetLoader.loadAnimation(asset: resolved) else { continue }
+            clipSources.append(loaded.entity)
+            clipAnimations[clip] = loaded.animation
         }
-        for (clip, players) in clipPlayers {
-            for player in players {
-                player.animation.repeatCount = GardenEmotes.loops(clip) ? .greatestFiniteMagnitude : 1
-                player.animation.isRemovedOnCompletion = false
-                player.animation.blendInDuration = GardenRoutine.crossfadeDuration
-                player.animation.blendOutDuration = GardenRoutine.crossfadeDuration
-                player.animation.usesSceneTimeBase = false
-                player.speed = CGFloat(GardenEmotes.speed(of: clip))
-                player.play()
-                player.blendFactor = 0
-            }
-        }
-        for player in clipPlayers["idle"] ?? [] { player.blendFactor = 1 }
         rightHand = GardenAssetLoader.findRightHand(veraRoot)
-    }
-
-    private func attachPlayers(from root: SCNNode, clip: String) {
-        GardenAssetLoader.walk(root) { node in
-            for key in node.animationKeys {
-                if let player = node.animationPlayer(forKey: key) {
-                    self.clipPlayers[clip, default: []].append(player)
-                }
-            }
-        }
+        GardenReality.enableCollision(veraRoot)
+        GardenReality.addCollisionBox(veraRoot, size: SIMD3(0.55, 1.7, 0.45))
+        veraRoot.position.y = 0
     }
 
     // MARK: - Cues
@@ -398,7 +384,7 @@ final class GardenSceneController {
         let speed = GardenLocomotion.walkSpeedMetersPerSecond
         let step = speed / 30.0
         if dist <= step {
-            veraRoot.position = SCNVector3(target.x, 0, target.z)
+            veraRoot.position = SIMD3(Float(target.x), 0, Float(target.z))
             plantedPosition = veraRoot.position
             walkIndex += 1
             if walkIndex >= walkPath.count { finishWalk() }
@@ -408,9 +394,9 @@ final class GardenSceneController {
         let next = here.lerp(to: target, t: t)
         let desiredYaw = here.yaw(toward: target)
         yaw = GardenMath.lerpAngle(from: yaw, to: desiredYaw, t: 0.25)
-        veraRoot.position = SCNVector3(next.x, 0, next.z)
+        veraRoot.position = SIMD3(Float(next.x), 0, Float(next.z))
         plantedPosition = veraRoot.position
-        veraRoot.eulerAngles = SCNVector3(0, yaw, 0)
+        veraRoot.orientation = GardenReality.yaw(yaw)
         followCameraIfNeeded()
     }
 
@@ -437,7 +423,7 @@ final class GardenSceneController {
         occupyAnchor = anchorID
         guard let anchor = layout.anchors[anchorID] else { return }
         stopWalking(plant: false)
-        veraRoot.position = SCNVector3(anchor.position.x, 0, anchor.position.z)
+        veraRoot.position = SIMD3(Float(anchor.position.x), 0, Float(anchor.position.z))
         plantedPosition = veraRoot.position
         turn(toYaw: anchor.rotationY, then: nil)
         lockStanding()
@@ -448,20 +434,14 @@ final class GardenSceneController {
         if GardenLocomotion.shouldCancelWalk(playing: clip) {
             stopWalking(plant: true)
         }
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = GardenRoutine.crossfadeDuration
-        for (name, players) in clipPlayers {
-            let on: CGFloat = name == clip ? 1 : 0
-            for player in players {
-                player.speed = CGFloat(GardenEmotes.speed(of: name, sunrise: sunriseActive))
-                if on == 1 && !GardenEmotes.loops(name) {
-                    player.stop()
-                    player.play()
-                }
-                player.blendFactor = on
-            }
+        if let animation = clipAnimations[clip], let root = animationRoot ?? importedRoot {
+            let resource = GardenEmotes.loops(clip) ? animation.repeat() : animation
+            playback = root.playAnimation(
+                resource,
+                transitionDuration: GardenRoutine.crossfadeDuration,
+                startsPaused: false)
+            playback?.speed = Float(GardenEmotes.speed(of: clip, sunrise: sunriseActive))
         }
-        SCNTransaction.commit()
         if GardenLocomotion.shouldCancelWalk(playing: clip) {
             lockStanding()
             startStandLock()
@@ -481,7 +461,7 @@ final class GardenSceneController {
 
     private func playSunriseSalutation() {
         sunriseActive = true
-        let sequence = GardenEmotes.sequence(for: "sunrise", available: Array(clipPlayers.keys))
+        let sequence = GardenEmotes.sequence(for: "sunrise", available: Array(clipAnimations.keys))
         if sequence == [GardenEmotes.sunriseSalutation.id] {
             playOneShot(GardenEmotes.sunriseSalutation.id)
             return
@@ -534,10 +514,7 @@ final class GardenSceneController {
         planted.y = 0
         veraRoot.position = planted
         importedRoot?.position = importedRootRest
-        var euler = veraRoot.eulerAngles
-        euler.x = 0
-        euler.z = 0
-        veraRoot.eulerAngles = euler
+        veraRoot.orientation = GardenReality.yaw(yaw)
     }
 
     private func startStandLock() {
@@ -554,7 +531,7 @@ final class GardenSceneController {
     private func stopStandLock() {
         standLockTimer?.invalidate()
         standLockTimer = nil
-        plantedPosition = SCNVector3(veraRoot.position.x, 0, veraRoot.position.z)
+        plantedPosition = SIMD3(veraRoot.position.x, 0, veraRoot.position.z)
     }
 
     private func scheduleClipFinish(_ clip: String, after delay: TimeInterval) {
@@ -577,58 +554,58 @@ final class GardenSceneController {
 
     /// RightHand local frame from the Milestone 0 spike: palm faces -X,
     /// fingers +Y, thumb +Z. The cup sits in the palm by the handle.
-    private let palmOffset = SCNVector3(-0.0723, 0.110, -0.0270)
-    private let palmEuler = SCNVector3(CGFloat.pi / 2, 0, 0)
+    private let palmOffset = SIMD3<Float>(-0.0723, 0.110, -0.0270)
+    private let palmOrientation = GardenReality.euler(x: .pi / 2, y: 0, z: 0)
 
     private func attachTeacup() {
         guard let cup = teacupNode, let hand = rightHand else { return }
-        cup.removeFromParentNode()
+        cup.removeFromParent()
         cup.position = palmOffset
-        cup.eulerAngles = palmEuler
+        cup.orientation = palmOrientation
         if let rest = layout.anchors["teacup_rest"] {
-            cup.scale = SCNVector3(rest.scale, rest.scale, rest.scale)
+            cup.scale = SIMD3(repeating: Float(rest.scale))
         }
-        hand.addChildNode(cup)
+        hand.addChild(cup)
     }
 
     private func releaseTeacup() {
         guard let cup = teacupNode, let rest = layout.anchors["teacup_rest"] else { return }
-        cup.removeFromParentNode()
-        cup.position = scn(rest.position)
-        cup.eulerAngles = SCNVector3(0, rest.rotationY, 0)
-        cup.scale = SCNVector3(rest.scale, rest.scale, rest.scale)
-        scene.rootNode.addChildNode(cup)
+        cup.removeFromParent()
+        cup.position = GardenReality.vec(rest.position)
+        cup.orientation = GardenReality.yaw(rest.rotationY)
+        cup.scale = SIMD3(repeating: Float(rest.scale))
+        world.addChild(cup)
     }
 
     private func pickBook() {
         guard let book = bookNode, let lounge = layout.anchors["lounge_seat"] else { return }
-        book.removeFromParentNode()
-        book.position = SCNVector3(lounge.position.x, lounge.position.y + 0.18, lounge.position.z + 0.28)
-        book.eulerAngles = SCNVector3(-0.4, 0, 0)
-        scene.rootNode.addChildNode(book)
+        book.removeFromParent()
+        book.position = SIMD3(
+            Float(lounge.position.x),
+            Float(lounge.position.y) + 0.18,
+            Float(lounge.position.z) + 0.28)
+        book.orientation = GardenReality.euler(x: -0.4, y: 0, z: 0)
+        world.addChild(book)
     }
 
     private func releaseBook() {
         guard let book = bookNode,
               let rest = layout.anchors["book_rest"] ?? layout.anchors["tablet_rest"] else { return }
         setBook(open: false)
-        book.removeFromParentNode()
-        book.position = scn(rest.position)
-        book.eulerAngles = SCNVector3(0, rest.rotationY, 0)
-        book.scale = SCNVector3(rest.scale, rest.scale, rest.scale)
-        scene.rootNode.addChildNode(book)
+        book.removeFromParent()
+        book.position = GardenReality.vec(rest.position)
+        book.orientation = GardenReality.yaw(rest.rotationY)
+        book.scale = SIMD3(repeating: Float(rest.scale))
+        world.addChild(book)
     }
 
     private func setBook(open: Bool) {
         guard character.usesBookHinge, let book = bookNode else { return }
-        let left = book.childNode(withName: "BookHalf_Left", recursively: true)
-        let right = book.childNode(withName: "BookHalf_Right", recursively: true)
-        let angle: CGFloat = open ? 1.15 : 0
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = 0.45
-        left?.eulerAngles = SCNVector3(0, 0, angle)
-        right?.eulerAngles = SCNVector3(0, 0, -angle)
-        SCNTransaction.commit()
+        let left = GardenAssetLoader.findNamed(book, "BookHalf_Left")
+        let right = GardenAssetLoader.findNamed(book, "BookHalf_Right")
+        let angle: Float = open ? 1.15 : 0
+        left?.orientation = GardenReality.euler(x: 0, y: 0, z: angle)
+        right?.orientation = GardenReality.euler(x: 0, y: 0, z: -angle)
     }
 
     // MARK: - Calm routine
@@ -643,7 +620,6 @@ final class GardenSceneController {
     private func cancelTurn() {
         turnWork?.cancel()
         turnWork = nil
-        veraRoot.removeAction(forKey: "calmTurn")
     }
 
     private func startRoutine(_ step: GardenRoutine.Step) {
@@ -661,7 +637,7 @@ final class GardenSceneController {
                machine.snapshot.clip == "sit_chair_tea" || machine.snapshot.teacupAttached {
                 run(machine.standFromSeat())
                 if let point = layout.waypoints["wp_chair"]?.position {
-                    veraRoot.position = SCNVector3(point.x, 0, point.z)
+                    veraRoot.position = SIMD3(Float(point.x), 0, Float(point.z))
                     plantedPosition = veraRoot.position
                 }
             }
@@ -736,7 +712,7 @@ final class GardenSceneController {
         run(machine.standFromSeat())
         let stand = machine.snapshot.waypoint == "wp_lounge" ? "wp_lounge" : "wp_chair"
         if let point = layout.waypoints[stand]?.position {
-            veraRoot.position = SCNVector3(point.x, 0, point.z)
+            veraRoot.position = SIMD3(Float(point.x), 0, Float(point.z))
             plantedPosition = veraRoot.position
         }
         play(clip: "idle")
@@ -775,23 +751,30 @@ final class GardenSceneController {
 
     private func turn(toYaw desired: Double, then: (() -> Void)?) {
         cancelTurn()
-        let delta = abs(GardenMath.shortestAngle(from: yaw, to: desired))
+        let from = yaw
+        let delta = abs(GardenMath.shortestAngle(from: from, to: desired))
         yaw = desired
         if delta < 0.04 {
-            veraRoot.eulerAngles = SCNVector3(0, desired, 0)
+            veraRoot.orientation = GardenReality.yaw(desired)
             then?()
             return
         }
-        let action = SCNAction.rotateTo(
-            x: 0, y: CGFloat(desired), z: 0,
-            duration: GardenRoutine.turnDuration,
-            usesShortestUnitArc: true)
-        action.timingMode = .easeInEaseOut
-        veraRoot.runAction(action, forKey: "calmTurn")
+        let start = Date()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let t = min(1, Date().timeIntervalSince(start) / GardenRoutine.turnDuration)
+            let eased = t * t * (3 - 2 * t)
+            let current = GardenMath.lerpAngle(from: from, to: desired, t: eased)
+            self.veraRoot.orientation = GardenReality.yaw(current)
+            if t >= 1 {
+                timer.invalidate()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.turnWork = nil
-            self.veraRoot.eulerAngles = SCNVector3(0, desired, 0)
+            self.veraRoot.orientation = GardenReality.yaw(desired)
             then?()
         }
         turnWork = work
@@ -805,58 +788,54 @@ final class GardenSceneController {
         if lanternNode == nil,
            let root = GardenAssetLoader.resourceRoot(),
            GardenAssetPaths.resolveUSDZ("prop_trellis_lantern.usdz", root: root) != nil {
-            let node = GardenAssetLoader.loadNode(asset: "prop_trellis_lantern.usdz") {
-                SCNNode()
+            let node = GardenAssetLoader.loadEntity(asset: "prop_trellis_lantern.usdz") {
+                Entity()
             }
             node.name = GardenLantern.propID
-            scene.rootNode.addChildNode(node)
+            world.addChild(node)
             propNodes[GardenLantern.propID] = node
             lanternNode = node
         }
         let host = lanternNode ?? {
-            let placeholder = SCNNode()
+            let placeholder = Entity()
             placeholder.name = GardenLantern.propID
-            scene.rootNode.addChildNode(placeholder)
+            world.addChild(placeholder)
             propNodes[GardenLantern.propID] = placeholder
             return placeholder
         }()
-        host.position = scn(position)
-        host.eulerAngles = SCNVector3(0, layout.anchors[GardenLantern.anchorID]?.rotationY ?? 0, 0)
+        host.position = GardenReality.vec(position)
+        host.orientation = GardenReality.yaw(layout.anchors[GardenLantern.anchorID]?.rotationY ?? 0)
         let scale = layout.anchors[GardenLantern.anchorID]?.scale
             ?? layout.prop(id: GardenLantern.propID)?.scale
             ?? 1
-        host.scale = SCNVector3(scale, scale, scale)
+        host.scale = SIMD3(repeating: Float(scale))
         GardenAssetLoader.stripEmbeddedLights(host)
-        let glass = host.childNode(withName: "LanternGlass", recursively: true)
-        lighting.attachTrellisLantern(to: host, bulbOffset: scn(bulb), glass: glass)
+        let glass = GardenAssetLoader.findNamed(host, "LanternGlass")
+        lighting.attachTrellisLantern(to: host, bulbOffset: GardenReality.vec(bulb), glass: glass)
     }
 
     private func placeGardenLampposts() {
         let posts = layout.lampposts.isEmpty ? GardenLayout.fallbackLampposts : layout.lampposts
         for post in posts {
-            let node: SCNNode
+            let node: Entity
             if let root = GardenAssetLoader.resourceRoot(),
                GardenAssetPaths.resolveUSDZ("prop_garden_lamppost.usdz", root: root) != nil {
-                node = GardenAssetLoader.loadNode(asset: "prop_garden_lamppost.usdz") {
+                node = GardenAssetLoader.loadEntity(asset: "prop_garden_lamppost.usdz") {
                     GardenAssetLoader.placeholderProp(id: post.id)
                 }
             } else {
                 node = GardenAssetLoader.placeholderProp(id: post.id)
             }
             node.name = post.id
-            node.position = scn(post.position)
-            node.eulerAngles = SCNVector3(0, post.rotationY, 0)
-            node.scale = SCNVector3(post.scale, post.scale, post.scale)
+            node.position = GardenReality.vec(post.position)
+            node.orientation = GardenReality.yaw(post.rotationY)
+            node.scale = SIMD3(repeating: Float(post.scale))
             GardenAssetLoader.stripEmbeddedLights(node)
-            scene.rootNode.addChildNode(node)
+            world.addChild(node)
             propNodes[post.id] = node
-            let glass = node.childNode(withName: "LanternGlass", recursively: true)
-            lighting.attachLamppost(to: node, bulbOffset: scn(post.bulbOffset), glass: glass)
+            let glass = GardenAssetLoader.findNamed(node, "LanternGlass")
+            lighting.attachLamppost(to: node, bulbOffset: GardenReality.vec(post.bulbOffset), glass: glass)
         }
-    }
-
-    private func scn(_ v: GardenVec3) -> SCNVector3 {
-        SCNVector3(v.x, v.y, v.z)
     }
 
     // MARK: - Companion camera, lock, wardrobe, ambience
@@ -884,10 +863,10 @@ final class GardenSceneController {
         applyCamera(animated: true)
     }
 
-    func handleSceneClick(hit nodes: [SCNNode]) -> GardenClickTarget {
-        for node in nodes {
-            if cat.contains(node) { return .cat }
-            if containsVera(node) { return .vera }
+    func handleSceneClick(hit entities: [Entity]) -> GardenClickTarget {
+        for entity in entities {
+            if cat.contains(entity) { return .cat }
+            if containsVera(entity) { return .vera }
         }
         return .none
     }
@@ -939,8 +918,8 @@ final class GardenSceneController {
         veraRoot.position = position
         plantedPosition = position
         yaw = savedYaw
-        veraRoot.eulerAngles = SCNVector3(0, savedYaw, 0)
-        play(clip: clipPlayers[clip] == nil ? "idle" : clip)
+        veraRoot.orientation = GardenReality.yaw(savedYaw)
+        play(clip: clipAnimations[clip] == nil ? "idle" : clip)
         if character.dressPickerEnabled { applyDress(dress) }
         swapReadingProp()
     }
@@ -960,10 +939,10 @@ final class GardenSceneController {
         lighting.setIndoor(!stage.isOutdoor)
         placeOutdoorLightsIfNeeded()
         if let point = layout.waypoints[waypoint]?.position ?? layout.waypoints["wp_center"]?.position {
-            veraRoot.position = SCNVector3(point.x, 0, point.z)
+            veraRoot.position = SIMD3(Float(point.x), 0, Float(point.z))
             plantedPosition = veraRoot.position
         }
-        play(clip: clipPlayers[clip] == nil ? "idle" : clip)
+        play(clip: clipAnimations[clip] == nil ? "idle" : clip)
         applyCamera(animated: true)
         applyAtmosphere(
             sample: GardenLighting.sample(hourValue: lighting.resolvedHour, mode: lighting.mode, evenLight: lighting.evenLight),
@@ -979,17 +958,17 @@ final class GardenSceneController {
 
     private func swapReadingProp() {
         let rest = layout.anchors["book_rest"] ?? layout.anchors["tablet_rest"]
-        bookNode?.removeFromParentNode()
-        let node = GardenAssetLoader.loadNode(asset: character.readingPropFile) {
+        bookNode?.removeFromParent()
+        let node = GardenAssetLoader.loadEntity(asset: character.readingPropFile) {
             GardenAssetLoader.placeholderProp(id: character.readingPropID)
         }
         node.name = character.readingPropID
         if let rest {
-            node.position = scn(rest.position)
-            node.eulerAngles = SCNVector3(0, rest.rotationY, 0)
-            node.scale = SCNVector3(rest.scale, rest.scale, rest.scale)
+            node.position = GardenReality.vec(rest.position)
+            node.orientation = GardenReality.yaw(rest.rotationY)
+            node.scale = SIMD3(repeating: Float(rest.scale))
         }
-        scene.rootNode.addChildNode(node)
+        world.addChild(node)
         bookNode = node
         propNodes["prop_hinged_book"] = node
         propNodes[character.readingPropID] = node
@@ -1001,13 +980,13 @@ final class GardenSceneController {
 
     private func clearStageNodes() {
         for (_, node) in propNodes {
-            node.removeFromParentNode()
+            node.removeFromParent()
         }
         propNodes.removeAll()
         teacupNode = nil
         bookNode = nil
         for id in ["lamp_west", "lamp_east", "lamp_back", GardenLantern.propID] {
-            scene.rootNode.childNode(withName: id, recursively: false)?.removeFromParentNode()
+            world.findEntity(named: id)?.removeFromParent()
         }
     }
 
@@ -1026,8 +1005,8 @@ final class GardenSceneController {
         if stage.showsDayLife {
             daytimeLife.apply(sample: sample, evenLight: evenLight, animated: animated)
         } else {
-            daytimeLife.root.opacity = 0
-            daytimeLife.root.isHidden = true
+            GardenReality.setOpacity(daytimeLife.root, 0)
+            daytimeLife.root.isEnabled = false
         }
         rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: animated)
     }
@@ -1083,12 +1062,35 @@ final class GardenSceneController {
     private func applyCamera(animated: Bool) {
         cameraPose = GardenCamera.follow(cameraPose, vera: veraWorldPosition)
         let position = GardenCamera.position(of: cameraPose)
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = animated ? 0.55 : 0
-        cameraNode.position = scn(position)
-        cameraNode.look(at: scn(cameraPose.lookAt))
-        cameraNode.camera?.fieldOfView = CGFloat(cameraPose.fovDegrees)
-        SCNTransaction.commit()
+        cameraLerp?.invalidate()
+        cameraLerp = nil
+        let apply = { [weak self] in
+            guard let self else { return }
+            self.cameraEntity.look(
+                at: GardenReality.vec(self.cameraPose.lookAt),
+                from: GardenReality.vec(position),
+                relativeTo: nil)
+            self.cameraEntity.camera.fieldOfViewInDegrees = Float(self.cameraPose.fovDegrees)
+        }
+        if !animated {
+            apply()
+            return
+        }
+        let startPos = cameraEntity.position
+        let startLook = GardenReality.vec(cameraPose.lookAt)
+        let endPos = GardenReality.vec(position)
+        let started = Date()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let t = min(1, Date().timeIntervalSince(started) / 0.55)
+            let eased = Float(t * t * (3 - 2 * t))
+            let pos = startPos + (endPos - startPos) * eased
+            self.cameraEntity.look(at: startLook, from: pos, relativeTo: nil)
+            self.cameraEntity.camera.fieldOfViewInDegrees = Float(self.cameraPose.fovDegrees)
+            if t >= 1 { timer.invalidate() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cameraLerp = timer
     }
 
     private func followCameraIfNeeded() {
@@ -1128,12 +1130,12 @@ final class GardenSceneController {
         case .vintageRadio:
             if let anchor = layout.anchors["radio_stand"] {
                 occupy("radio_stand")
-                veraRoot.position = SCNVector3(anchor.position.x, 0, anchor.position.z)
+                veraRoot.position = SIMD3(Float(anchor.position.x), 0, Float(anchor.position.z))
             }
             play(clip: "idle")
         case .center:
             if let point = layout.waypoints["wp_center"]?.position {
-                veraRoot.position = SCNVector3(point.x, 0, point.z)
+                veraRoot.position = SIMD3(Float(point.x), 0, Float(point.z))
                 plantedPosition = veraRoot.position
             }
             play(clip: "idle")
@@ -1153,7 +1155,7 @@ final class GardenSceneController {
             lockedToChair: lock.locksToChair,
             focusActive: lastIntent.focusActive,
             chatting: lastIntent.chatting || lastIntent.listening,
-            clipAvailable: clipPlayers[GardenSway.clipID] != nil)
+            clipAvailable: clipAnimations[GardenSway.clipID] != nil)
         if GardenSway.shouldSway(context) {
             if currentClip != GardenSway.clipID {
                 play(clip: GardenSway.clip(available: context.clipAvailable))
@@ -1164,7 +1166,7 @@ final class GardenSceneController {
     }
 
     private func scheduleTeaSipIfNeeded() {
-        let available = clipPlayers[GardenTeaSip.clipID] != nil
+        let available = clipAnimations[GardenTeaSip.clipID] != nil
         guard GardenTeaSip.shouldSchedule(clip: currentClip, sipping: sippingTea, clipAvailable: available) else {
             return
         }
@@ -1179,7 +1181,7 @@ final class GardenSceneController {
     }
 
     private func playTeaSip() {
-        guard currentClip == GardenTeaSip.restClip, clipPlayers[GardenTeaSip.clipID] != nil else { return }
+        guard currentClip == GardenTeaSip.restClip, clipAnimations[GardenTeaSip.clipID] != nil else { return }
         sippingTea = true
         restoreClip = GardenTeaSip.restClip
         play(clip: GardenTeaSip.clipID)
@@ -1201,38 +1203,46 @@ final class GardenSceneController {
     }
 
     private func applyDress(_ preset: GardenWardrobe.Preset) {
-        GardenAssetLoader.walk(veraRoot) { node in
-            guard let materials = node.geometry?.materials else { return }
-            let label = (node.name ?? "").lowercased()
+        GardenAssetLoader.walk(veraRoot) { entity in
+            guard var model = entity.components[ModelComponent.self] else { return }
+            let label = entity.name.lowercased()
             let dressLike = label.contains("dress") || label.contains("cloth")
                 || label.contains("outfit") || label.contains("body")
                 || label.isEmpty
             guard dressLike, !label.contains("head") else { return }
-            for material in materials {
-                let key = ObjectIdentifier(material)
-                if self.originalDressContents[key] == nil {
-                    self.originalDressContents[key] = material.diffuse.contents
+            let key = ObjectIdentifier(entity)
+            if self.originalDressMaterials[key] == nil {
+                self.originalDressMaterials[key] = model.materials
+            }
+            if preset == .classicCream {
+                if let original = self.originalDressMaterials[key] {
+                    model.materials = original
+                    entity.components.set(model)
                 }
-                if preset == .classicCream {
-                    material.diffuse.contents = self.originalDressContents[key]
-                    continue
-                }
+                return
+            }
+            model.materials = model.materials.map { material in
+                var pbr = GardenAssetLoader.asPBR(material)
                 if let file = preset.textureFile,
                    let root = GardenAssetLoader.resourceRoot(),
                    let url = GardenAssetPaths.resolveTexture(file, root: root),
-                   let image = NSImage(contentsOf: url) {
-                    material.diffuse.contents = image
+                   let texture = try? TextureResource.load(contentsOf: url) {
+                    pbr.baseColor = .init(tint: .white, texture: .init(texture))
                 } else {
                     let rgb = preset.fallbackRGB
-                    material.diffuse.contents = NSColor(
-                        calibratedRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1)
+                    pbr.baseColor = .init(tint: GardenReality.color(rgb))
                 }
+                pbr.roughness = .init(floatLiteral: 1)
+                pbr.metallic = .init(floatLiteral: 0)
+                pbr.faceCulling = .none
+                return pbr
             }
+            entity.components.set(model)
         }
     }
 
-    private func containsVera(_ node: SCNNode) -> Bool {
-        var current: SCNNode? = node
+    private func containsVera(_ entity: Entity) -> Bool {
+        var current: Entity? = entity
         while let item = current {
             if item === veraRoot || item.name == "Vera" || item.name == "Mia" { return true }
             current = item.parent

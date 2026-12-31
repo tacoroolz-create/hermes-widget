@@ -1,76 +1,99 @@
 import AppKit
-import SceneKit
+import RealityKit
 
 /// Tiny chartreuse fireflies that drift and blink after dusk.
-/// They use constant shading so they glow without lighting the lawn.
+/// They use unlit shading so they glow without lighting the lawn.
+@MainActor
 final class GardenFireflyController {
-    let root = SCNNode()
+    let root = Entity()
+    private var flies: [(entity: Entity, spec: GardenFireflies.Spec)] = []
+    private var started = Date()
+    private var timer: Timer?
 
     init() {
         root.name = "firefliesRoot"
-        root.opacity = 0
-        root.isHidden = true
+        GardenReality.setOpacity(root, 0)
+        root.isEnabled = false
         for (index, spec) in GardenFireflies.specs.enumerated() {
-            root.addChildNode(makeFirefly(index: index, spec: spec))
+            root.addChild(makeFirefly(index: index, spec: spec))
         }
+        startMotion()
     }
 
     func apply(sample: GardenLighting.Sample, evenLight: Bool, animated: Bool) {
-        let opacity = CGFloat(GardenFireflies.opacity(sample: sample, evenLight: evenLight))
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = animated ? 0.8 : 0
-        root.opacity = opacity
-        root.isHidden = opacity <= 0.02
-        SCNTransaction.commit()
+        _ = animated
+        let opacity = Float(GardenFireflies.opacity(sample: sample, evenLight: evenLight))
+        GardenReality.setOpacity(root, opacity)
+        root.isEnabled = opacity > 0.02
     }
 
-    private func makeFirefly(index: Int, spec: GardenFireflies.Spec) -> SCNNode {
-        let sphere = SCNSphere(radius: CGFloat(GardenFireflies.radius))
-        let mat = SCNMaterial()
-        mat.lightingModel = .constant
-        let glow = NSColor(srgbRed: 0.88, green: 1.0, blue: 0.42, alpha: 1)
-        mat.diffuse.contents = glow
-        mat.emission.contents = glow
-        sphere.materials = [mat]
+    private func startMotion() {
+        started = Date()
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
 
-        let node = SCNNode(geometry: sphere)
-        node.name = "firefly_\(index)"
-        node.position = SCNVector3(spec.position.x, spec.position.y, spec.position.z)
-        node.opacity = 0
-        node.castsShadow = false
-        node.runAction(driftAction(spec), forKey: "drift")
-        node.runAction(blinkAction(spec), forKey: "blink")
+    private func tick() {
+        let t = Date().timeIntervalSince(started)
+        for item in flies {
+            pose(item, time: t)
+        }
+    }
+
+    private func makeFirefly(index: Int, spec: GardenFireflies.Spec) -> Entity {
+        let glow = GardenReality.color(0.88, 1.0, 0.42)
+        let node = GardenReality.sphere(
+            radius: Float(GardenFireflies.radius),
+            material: GardenReality.unlit(glow),
+            name: "firefly_\(index)")
+        node.position = GardenReality.vec(spec.position)
+        GardenReality.setOpacity(node, 0)
+        flies.append((node, spec))
         return node
     }
 
-    private func driftAction(_ spec: GardenFireflies.Spec) -> SCNAction {
-        let d = CGFloat(spec.drift)
-        let t = spec.driftDuration
+    private func pose(_ item: (entity: Entity, spec: GardenFireflies.Spec), time: TimeInterval) {
+        let spec = item.spec
+        let d = spec.drift
+        let cycle = spec.driftDuration * 4
+        let local = time.truncatingRemainder(dividingBy: cycle)
+        let leg = Int(local / spec.driftDuration)
+        let u = (local - Double(leg) * spec.driftDuration) / spec.driftDuration
+        let origin = spec.position
         let lift = d * 0.18
-        let legs = [
-            SCNAction.moveBy(x: d, y: lift, z: d * 0.55, duration: t),
-            SCNAction.moveBy(x: -d * 0.35, y: -lift * 0.4, z: d * 0.70, duration: t),
-            SCNAction.moveBy(x: -d, y: -lift, z: -d * 0.55, duration: t),
-            SCNAction.moveBy(x: d * 0.35, y: lift * 0.4, z: -d * 0.70, duration: t),
+        let points = [
+            origin,
+            GardenVec3(x: origin.x + d, y: origin.y + lift, z: origin.z + d * 0.55),
+            GardenVec3(x: origin.x + d * 0.65, y: origin.y + lift * 0.6, z: origin.z + d * 1.25),
+            GardenVec3(x: origin.x - d * 0.35, y: origin.y - lift * 0.4, z: origin.z + d * 0.70),
+            origin,
         ]
-        for leg in legs { leg.timingMode = .easeInEaseOut }
-        return SCNAction.repeatForever(SCNAction.sequence(legs))
-    }
+        let from = points[min(leg, 3)]
+        let to = points[min(leg + 1, 4)]
+        item.entity.position = GardenReality.vec(from.lerp(to: to, t: u))
 
-    private func blinkAction(_ spec: GardenFireflies.Spec) -> SCNAction {
-        let fadeIn = SCNAction.fadeOpacity(to: 0.95, duration: spec.fadeIn)
-        fadeIn.timingMode = .easeInEaseOut
-        let fadeOut = SCNAction.fadeOpacity(to: 0.0, duration: spec.fadeOut)
-        fadeOut.timingMode = .easeInEaseOut
-        let cycle = SCNAction.sequence([
-            SCNAction.wait(duration: spec.darkPause),
-            fadeIn,
-            SCNAction.wait(duration: spec.hold),
-            fadeOut,
-        ])
-        return SCNAction.sequence([
-            SCNAction.wait(duration: spec.startDelay),
-            SCNAction.repeatForever(cycle),
-        ])
+        var blink = time - spec.startDelay
+        if blink < 0 {
+            GardenReality.setOpacity(item.entity, 0)
+            return
+        }
+        let blinkCycle = spec.darkPause + spec.fadeIn + spec.hold + spec.fadeOut
+        blink = blink.truncatingRemainder(dividingBy: blinkCycle)
+        let opacity: Double
+        if blink < spec.darkPause {
+            opacity = 0
+        } else if blink < spec.darkPause + spec.fadeIn {
+            opacity = 0.95 * (blink - spec.darkPause) / spec.fadeIn
+        } else if blink < spec.darkPause + spec.fadeIn + spec.hold {
+            opacity = 0.95
+        } else {
+            let fade = blink - spec.darkPause - spec.fadeIn - spec.hold
+            opacity = 0.95 * (1 - fade / spec.fadeOut)
+        }
+        GardenReality.setOpacity(item.entity, Float(max(0, opacity)))
     }
 }
