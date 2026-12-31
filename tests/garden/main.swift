@@ -304,10 +304,22 @@ expect(GardenLocomotion.shouldCancelWalk(playing: "idle"), "idle cancels a lefto
 expect(!GardenLocomotion.shouldCancelWalk(playing: "walk"), "walk keeps translating")
 
 expect(GardenEmotes.idleMovementIDs == ["yoga", "stretch_yawn", "look_around"], "three idle movements")
+expect(GardenEmotes.spriteIdleIDs == ["chin_rub", "dress_straighten", "look_around", "nail_check", "stretch", "yawn"],
+       "six sprite idle movements")
+expect(GardenEmotes.clipFiles(for: "look_around").first == "vera_idle_look_around.usdz",
+       "look around prefers the new idle clip")
+expect(GardenEmotes.clipFiles(for: "stretch").contains("vera_stretch.usdz"),
+       "stretch still falls back to the older clip")
+expect(GardenEmotes.spriteIdleFidget(pick: 0, available: GardenEmotes.spriteIdleIDs, avoiding: "chin_rub") != "chin_rub",
+       "standing fidgets do not repeat")
+expect(GardenEmotes.spriteIdleDelay(pick: 0) >= 14 && GardenEmotes.spriteIdleDelay(pick: 0) <= 26,
+       "standing fidgets wait 14 to 26 seconds")
+expect(GardenEmotes.faceWeights(for: "yawn")["Fcl_MTH_O"] == 0.74, "yawn opens the mouth")
+expect(GardenEmotes.faceWeights(for: "stretch")["Fcl_EYE_Close"] == 0.82, "stretch closes the eyes")
 expect(GardenEmotes.emoteIDs == ["laugh", "shrug", "sad", "bow", "dance"], "five emotes including dance")
 expect(GardenEmotes.duration(of: "yoga") == 2.42, "yoga duration")
 expect(GardenEmotes.duration(of: "stretch_yawn") == 5.00, "stretch yawn duration")
-expect(GardenEmotes.duration(of: "look_around") == 5.00, "look around duration")
+expect(GardenEmotes.duration(of: "look_around") == 4.08, "look around duration")
 expect(GardenEmotes.duration(of: "laugh") == 4.50, "laugh duration")
 expect(GardenEmotes.duration(of: "shrug") == 1.17, "shrug duration")
 expect(GardenEmotes.duration(of: "sad") == 5.00, "sad duration")
@@ -350,7 +362,11 @@ expect(GardenAssetPaths.sceneFiles.count == 12, "scene usdz names include lanter
 expect(GardenAssetPaths.sceneFiles.contains("prop_trellis_lantern.usdz"), "lantern asset listed")
 expect(GardenAssetPaths.sceneFiles.contains("prop_garden_lamppost.usdz"), "lamppost asset listed")
 expect(GardenAssetPaths.sceneFiles.contains("prop_garden_cat.usdz"), "garden cat asset listed")
-expect(GardenAssetPaths.animationFiles.count == 16, "sixteen animation clips")
+expect(GardenAssetPaths.animationFiles.count == 22, "twenty-two animation clips")
+for name in ["vera_idle_chin_rub.usdz", "vera_idle_dress_straighten.usdz", "vera_idle_look_around.usdz",
+             "vera_idle_nail_check.usdz", "vera_idle_stretch.usdz", "vera_idle_yawn.usdz"] {
+    expect(GardenAssetPaths.animationFiles.contains(name), "lists \(name)")
+}
 for name in ["vera_emote_yoga.usdz", "vera_emote_stretch_yawn.usdz", "vera_emote_look_around.usdz",
              "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz", "vera_emote_bow.usdz",
              "vera_emote_sunrise_salutation.usdz", "vera_emote_dance.usdz", "vera_sit_chair_tea_sip.usdz"] {

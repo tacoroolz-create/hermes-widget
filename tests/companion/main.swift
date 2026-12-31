@@ -109,6 +109,9 @@ expect(lockedItems.contains { $0.title == "Resume Calm Routine" && $0.enabled },
 expect(lockedItems.first { $0.title == "Emotes" }?.children.map(\.title) == [
     "Sunrise Salutation", "Look Around", "Gentle Sway (Dance)", "Laugh", "Shrug", "Sad", "Bow",
 ], "click menu lists the requested emotes")
+expect(lockedItems.first { $0.title == "Idle Actions" }?.children.map(\.title) == [
+    "Chin Rub", "Straighten Dress", "Look Around", "Check Nails", "Stretch", "Yawn",
+], "click menu lists the six idle actions")
 lock.stayPut()
 expect(lock.spot == .here, "stay put locks the current spot")
 expect(lock.handback() == .here, "locked handback returns to the held spot")
@@ -225,6 +228,8 @@ expect(!GardenRoster.Stage.synthwaveApartment.showsFireflies
        "apartment hides outdoor lanterns, fireflies, and daytime life")
 expect(GardenRoster.Character.vera.dressPickerEnabled, "dress picker stays available for Vera")
 expect(!GardenRoster.Character.mia.dressPickerEnabled, "dress picker hides for Mia")
+expect(GardenRoster.clipFile(character: .mia, veraFile: "vera_idle_chin_rub.usdz") == "mia_idle_chin_rub.usdz",
+       "Mia uses the matching idle fidget clip")
 expect(GardenRoster.clipFile(character: .mia, veraFile: "vera_idle.usdz") == "mia_idle.usdz",
        "Mia idle clip swaps the prefix")
 expect(GardenRoster.clipFile(character: .vera, veraFile: "vera_emote_dance.usdz") == "vera_emote_dance.usdz",

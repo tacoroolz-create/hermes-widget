@@ -102,6 +102,7 @@ if [ -d assets/vera-city/usdz ]; then
 	if [ -d assets/vera-city/usdz/animations ]; then
 		mkdir -p "$VERA_CITY/usdz/animations"
 		find assets/vera-city/usdz/animations -name '*.usdz' -exec cp {} "$VERA_CITY/usdz/animations/" \;
+		find assets/vera-city/usdz/animations -name 'vera_*.usdz' -exec cp {} "$VERA_CITY/usdz/animations/" \;
 	fi
 	find "$VERA_CITY" -name '.gitkeep' -delete
 fi
@@ -123,6 +124,10 @@ if [ -d assets/vera-city/mia ]; then
 	fi
 	if [ -d assets/vera-city/mia/animations/usdz ]; then
 		find assets/vera-city/mia/animations/usdz -name '*.usdz' -exec cp {} "$VERA_CITY/mia/animations/" \;
+		find assets/vera-city/mia/animations/usdz -name 'mia_*.usdz' -exec cp {} "$VERA_CITY/mia/animations/" \;
+	fi
+	if [ -d assets/vera-city/mia/animations ]; then
+		find assets/vera-city/mia/animations -name 'mia_*.usdz' -exec cp {} "$VERA_CITY/mia/animations/" \;
 	fi
 fi
 

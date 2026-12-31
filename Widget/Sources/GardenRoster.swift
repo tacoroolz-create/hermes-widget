@@ -99,6 +99,9 @@ enum GardenRoster {
         "mia_emote_sunrise_salutation.usdz", "mia_emote_look_around.usdz",
         "mia_emote_dance.usdz", "mia_emote_laugh.usdz", "mia_emote_shrug.usdz",
         "mia_emote_sad.usdz", "mia_emote_bow.usdz",
+        "mia_idle_chin_rub.usdz", "mia_idle_dress_straighten.usdz",
+        "mia_idle_look_around.usdz", "mia_idle_nail_check.usdz",
+        "mia_idle_stretch.usdz", "mia_idle_yawn.usdz",
     ]
 
     static let apartmentSceneFiles = [

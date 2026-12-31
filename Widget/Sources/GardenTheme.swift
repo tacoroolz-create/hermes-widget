@@ -84,6 +84,7 @@ enum GardenButtonHighlight {
 
     static let actionButtons = [
         "Reset Camera", "Laugh", "Shrug", "Sad", "Bow", "Sunrise Salutation",
+        "Chin Rub", "Straighten Dress", "Look Around", "Check Nails", "Stretch", "Yawn",
         "Send", "Mic", "Play / Pause", "Prev", "Next", "Stop",
     ]
 

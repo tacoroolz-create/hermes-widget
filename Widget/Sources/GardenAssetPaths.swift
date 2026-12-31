@@ -20,6 +20,9 @@ enum GardenAssetPaths {
         "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz",
         "vera_emote_bow.usdz", "vera_emote_sunrise_salutation.usdz",
         "vera_emote_dance.usdz", "vera_sit_chair_tea_sip.usdz",
+        "vera_idle_chin_rub.usdz", "vera_idle_dress_straighten.usdz",
+        "vera_idle_look_around.usdz", "vera_idle_nail_check.usdz",
+        "vera_idle_stretch.usdz", "vera_idle_yawn.usdz",
     ]
 
     static let textureFiles = [

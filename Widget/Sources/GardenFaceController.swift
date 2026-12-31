@@ -148,6 +148,8 @@ final class GardenFaceController {
     private var eyesClosedByExpression: Bool {
         (expression["Fcl_ALL_Joy"] ?? 0) > 0.45
             || (expressionTarget["Fcl_ALL_Joy"] ?? 0) > 0.45
+            || (expression["Fcl_EYE_Close"] ?? 0) > 0.35
+            || (expressionTarget["Fcl_EYE_Close"] ?? 0) > 0.35
     }
 
     private func applyWeights() {
@@ -161,11 +163,9 @@ final class GardenFaceController {
                 weights[name] = max(weights[name] ?? 0, value)
             }
         } else {
-            weights["Fcl_MTH_A"] = 0
-            weights["Fcl_MTH_I"] = 0
-            weights["Fcl_MTH_U"] = 0
-            weights["Fcl_MTH_E"] = 0
-            weights["Fcl_MTH_O"] = 0
+            for name in ["Fcl_MTH_A", "Fcl_MTH_I", "Fcl_MTH_U", "Fcl_MTH_E", "Fcl_MTH_O"] {
+                weights[name] = expression[name] ?? 0
+            }
         }
         setWeights(weights, on: faceEntity)
     }
@@ -176,26 +176,7 @@ final class GardenFaceController {
     }
 
     private func weights(for clip: String) -> [String: Float] {
-        switch clip {
-        case "laugh", "dance":
-            return ["Fcl_ALL_Joy": 0.9, "Fcl_ALL_Fun": 0.35]
-        case "sad":
-            return ["Fcl_ALL_Sorrow": 0.85]
-        case "shrug":
-            return ["Fcl_ALL_Surprised": 0.48]
-        case "look_around":
-            return ["Fcl_ALL_Fun": 0.28, "Fcl_ALL_Surprised": 0.12]
-        case "bow":
-            return ["Fcl_ALL_Fun": 0.34]
-        case "sunrise_salutation", "yoga", "stretch_yawn", "stretch":
-            return ["Fcl_ALL_Fun": 0.22]
-        case "sit_chair_tea_sip", "sit_chair_tea":
-            return relaxedSmile()
-        case "idle", "walk", "sit_lounge_read", "turn_radio":
-            return relaxedSmile()
-        default:
-            return relaxedSmile()
-        }
+        GardenEmotes.faceWeights(for: clip)
     }
 
     private func relaxedSmile() -> [String: Float] {

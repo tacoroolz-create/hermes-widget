@@ -78,6 +78,9 @@ final class GardenSceneController {
     private var occupyAnchor: String?
     private var yaw: Double = 0
     private var roamPick = 0
+    private var spriteIdleWork: DispatchWorkItem?
+    private var spriteIdlePick = 0
+    private var lastSpriteIdle: String?
     private var plantedPosition = SIMD3<Float>.zero
     private var importedRoot: Entity?
     private var importedRootRest = SIMD3<Float>.zero
@@ -171,7 +174,8 @@ final class GardenSceneController {
     /// Play a one-shot emote. Automatic chat reactions only fire while she
     /// is standing idle; the hamburger buttons may interrupt a sit or walk.
     func playEmote(_ id: String, manual: Bool = false) {
-        guard GardenEmotes.emoteIDs.contains(id) || id == GardenEmotes.fallbackIdle.id
+        guard GardenEmotes.emoteIDs.contains(id) || GardenEmotes.spriteIdleIDs.contains(id)
+                || id == GardenEmotes.fallbackIdle.id
                 || id == "look_around" || id == "sunrise" || id == GardenSway.clipID else { return }
         if !manual {
             guard machine.snapshot.activity == .roam, walkTimer == nil, currentClip == "idle" else { return }
@@ -188,6 +192,9 @@ final class GardenSceneController {
         }
         if id == GardenSway.clipID {
             playOneShot(clipAnimations[GardenSway.clipID] == nil ? "idle" : GardenSway.clipID)
+            return
+        }
+        if GardenEmotes.spriteIdleIDs.contains(id), clipAnimations[id] == nil {
             return
         }
         playOneShot(id)
@@ -304,15 +311,21 @@ final class GardenSceneController {
             ("stretch", "vera_stretch.usdz"),
         ]
         for clip in GardenEmotes.idleMovements + GardenEmotes.emotes
-            + [GardenEmotes.sunriseSalutation, GardenEmotes.teaSip] {
+            + [GardenEmotes.sunriseSalutation, GardenEmotes.teaSip]
+            + GardenEmotes.spriteIdleMovements {
             others.append((clip.id, clip.file))
         }
         for (clip, file) in others {
-            let resolved = GardenRoster.clipFile(character: character, veraFile: file)
-            guard let loaded = GardenAssetLoader.loadAnimation(asset: resolved) else { continue }
-            clipSources.append(loaded.entity)
-            clipAnimations[clip] = loaded.animation
+            let files = GardenEmotes.clipFiles(for: clip)
+            for candidate in (files.isEmpty ? [file] : files) {
+                let resolved = GardenRoster.clipFile(character: character, veraFile: candidate)
+                guard let loaded = GardenAssetLoader.loadAnimation(asset: resolved) else { continue }
+                clipSources.append(loaded.entity)
+                clipAnimations[clip] = loaded.animation
+                break
+            }
         }
+        scheduleSpriteIdle()
         rightHand = GardenAssetLoader.findRightHand(veraRoot)
         leftHand = GardenAssetLoader.findLeftHand(veraRoot)
         headJoint = GardenAssetLoader.findHead(veraRoot)
@@ -489,6 +502,11 @@ final class GardenSceneController {
             playback?.speed = Float(GardenEmotes.speed(of: clip, sunrise: sunriseActive))
         }
         face.setClip(clip)
+        if clip == "idle" {
+            if spriteIdleWork == nil { scheduleSpriteIdle() }
+        } else {
+            cancelSpriteIdle()
+        }
         if GardenLocomotion.shouldCancelWalk(playing: clip) {
             lockStanding()
             startStandLock()
@@ -713,6 +731,59 @@ final class GardenSceneController {
         routineWork?.cancel()
         routineWork = nil
         cancelTurn()
+        cancelSpriteIdle()
+    }
+
+    private func cancelSpriteIdle() {
+        spriteIdleWork?.cancel()
+        spriteIdleWork = nil
+    }
+
+    /// Standing idle only: not walking, sitting, dancing, or locked to a seat.
+    private var canPlaySpriteIdle: Bool {
+        guard walkTimer == nil, currentClip == "idle" else { return false }
+        if lock.locked, lock.spot?.seatedClip != nil { return false }
+        let clip = machine.snapshot.clip
+        if clip == "sit_chair_tea" || clip == "sit_lounge_read" || clip == "walk"
+            || clip == GardenSway.clipID {
+            return false
+        }
+        return GardenEmotes.spriteIdleIDs.contains { clipAnimations[$0] != nil }
+    }
+
+    private func scheduleSpriteIdle() {
+        cancelSpriteIdle()
+        guard canPlaySpriteIdle else { return }
+        spriteIdlePick += 1
+        let delay = GardenEmotes.spriteIdleDelay(pick: spriteIdlePick + Int.random(in: 0...3))
+        let work = DispatchWorkItem { [weak self] in
+            self?.playScheduledSpriteIdle()
+        }
+        spriteIdleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func playScheduledSpriteIdle() {
+        spriteIdleWork = nil
+        guard canPlaySpriteIdle else { return }
+        playAvailableIdleFidget()
+    }
+
+    private func playAvailableIdleFidget() {
+        spriteIdlePick += 1
+        guard let clip = GardenEmotes.spriteIdleFidget(
+            pick: spriteIdlePick,
+            available: Array(clipAnimations.keys),
+            avoiding: lastSpriteIdle)
+        else {
+            if clipAnimations["look_around"] != nil {
+                playOneShot("look_around")
+            }
+            return
+        }
+        lastSpriteIdle = clip
+        restoreClip = "idle"
+        playOneShot(clip)
     }
 
     private func cancelTurn() {
@@ -750,7 +821,7 @@ final class GardenSceneController {
             if clip == "sunrise" {
                 playSunriseSalutation()
             } else {
-                playOneShot("look_around")
+                playAvailableIdleFidget()
             }
         case .walkTea, .walkLounge, .walkCenter:
             if machine.snapshot.clip == "sit_chair_tea" || machine.snapshot.clip == "sit_lounge_read" {
@@ -786,7 +857,7 @@ final class GardenSceneController {
             guard let self else { return }
             guard token == self.routine.generation, self.currentClip == "idle" else { return }
             self.restoreClip = "idle"
-            self.playOneShot("look_around")
+            self.playAvailableIdleFidget()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + dwell * 0.5, execute: work)
     }

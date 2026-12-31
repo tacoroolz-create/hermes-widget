@@ -461,6 +461,25 @@ final class VeraCityWindowController: NSWindowController, NSWindowDelegate, NSTe
             emotes.addArrangedSubview(b)
         }
         menuStack.addArrangedSubview(emotes)
+        menuStack.addArrangedSubview(label("Idle Actions"))
+        let idleActions = NSStackView()
+        idleActions.orientation = .vertical
+        idleActions.alignment = .leading
+        idleActions.spacing = 4
+        var idleRow = NSStackView()
+        idleRow.spacing = 4
+        for (index, action) in GardenEmotes.spriteIdleActions.enumerated() {
+            if index > 0 && index % 3 == 0 {
+                idleActions.addArrangedSubview(idleRow)
+                idleRow = NSStackView()
+                idleRow.spacing = 4
+            }
+            let b = styledButton(action.title, #selector(emotePressed(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(action.id)
+            idleRow.addArrangedSubview(b)
+        }
+        idleActions.addArrangedSubview(idleRow)
+        menuStack.addArrangedSubview(idleActions)
         menuStack.addArrangedSubview(button("Set Up Model…", #selector(modelPressed)))
         menuStack.addArrangedSubview(button("Settings…", #selector(settingsPressed)))
         refreshEvenLightButtons()

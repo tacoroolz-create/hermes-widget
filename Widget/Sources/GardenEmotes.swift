@@ -17,9 +17,37 @@ enum GardenEmotes {
              speed: GardenLocomotion.sunriseTempo),
         Clip(id: "stretch_yawn", file: "vera_emote_stretch_yawn.usdz", duration: 5.00, loops: false,
              speed: GardenLocomotion.playbackTempo),
-        Clip(id: "look_around", file: "vera_emote_look_around.usdz", duration: 5.00, loops: false,
+        Clip(id: "look_around", file: "vera_idle_look_around.usdz", duration: 4.08, loops: false,
              speed: GardenLocomotion.playbackTempo),
     ]
+
+    /// The six classic 2D desktop-sprite idle fidgets, now as 3D clips.
+    static let spriteIdleMovements: [Clip] = [
+        Clip(id: "chin_rub", file: "vera_idle_chin_rub.usdz", duration: 4.08, loops: false,
+             speed: GardenLocomotion.playbackTempo),
+        Clip(id: "dress_straighten", file: "vera_idle_dress_straighten.usdz", duration: 4.08, loops: false,
+             speed: GardenLocomotion.playbackTempo),
+        Clip(id: "look_around", file: "vera_idle_look_around.usdz", duration: 4.08, loops: false,
+             speed: GardenLocomotion.playbackTempo),
+        Clip(id: "nail_check", file: "vera_idle_nail_check.usdz", duration: 4.08, loops: false,
+             speed: GardenLocomotion.playbackTempo),
+        Clip(id: "stretch", file: "vera_idle_stretch.usdz", duration: 5.08, loops: false,
+             speed: GardenLocomotion.playbackTempo),
+        Clip(id: "yawn", file: "vera_idle_yawn.usdz", duration: 4.08, loops: false,
+             speed: GardenLocomotion.playbackTempo),
+    ]
+
+    static let spriteIdleActions: [(title: String, id: String)] = [
+        ("Chin Rub", "chin_rub"),
+        ("Straighten Dress", "dress_straighten"),
+        ("Look Around", "look_around"),
+        ("Check Nails", "nail_check"),
+        ("Stretch", "stretch"),
+        ("Yawn", "yawn"),
+    ]
+
+    static let spriteIdleDwellMin = 14.0
+    static let spriteIdleDwellMax = 26.0
 
     static let emotes: [Clip] = [
         Clip(id: "laugh", file: "vera_emote_laugh.usdz", duration: 4.50, loops: false,
@@ -41,7 +69,7 @@ enum GardenEmotes {
         loops: false,
         speed: GardenLocomotion.playbackTempo)
 
-    static let fallbackIdle = Clip(id: "stretch", file: "vera_stretch.usdz", duration: 2.40, loops: false,
+    static let fallbackIdle = Clip(id: "stretch", file: "vera_idle_stretch.usdz", duration: 5.08, loops: false,
                                    speed: GardenLocomotion.playbackTempo)
 
     /// Seamless yoga-into-stretch clip. ~8.17s at 24 fps, played at 0.70.
@@ -62,12 +90,73 @@ enum GardenEmotes {
 
     static var idleMovementIDs: [String] { idleMovements.map(\.id) }
     static var emoteIDs: [String] { emotes.map(\.id) }
+    static var spriteIdleIDs: [String] { spriteIdleMovements.map(\.id) }
 
     static func clip(id: String) -> Clip? {
-        if id == fallbackIdle.id { return fallbackIdle }
         if id == sunriseSalutation.id { return sunriseSalutation }
         if id == teaSip.id { return teaSip }
+        if let sprite = spriteIdleMovements.first(where: { $0.id == id }) { return sprite }
+        if id == fallbackIdle.id { return fallbackIdle }
         return (idleMovements + emotes).first { $0.id == id }
+    }
+
+    /// Preferred USDZ first, then the older Meshy/CMU clip if the new export
+    /// is not in the bundle yet.
+    static func clipFiles(for id: String) -> [String] {
+        switch id {
+        case "look_around":
+            return ["vera_idle_look_around.usdz", "vera_emote_look_around.usdz"]
+        case "stretch":
+            return ["vera_idle_stretch.usdz", "vera_stretch.usdz"]
+        default:
+            if let clip = clip(id: id) { return [clip.file] }
+            return []
+        }
+    }
+
+    static func spriteIdleDelay(pick: Int) -> Double {
+        let span = spriteIdleDwellMax - spriteIdleDwellMin
+        return spriteIdleDwellMin + Double(abs(pick) % Int(span + 1))
+    }
+
+    /// Non-repeating standing fidget. Missing clips are skipped.
+    static func spriteIdleFidget(pick: Int, available: [String], avoiding last: String?) -> String? {
+        let ready = spriteIdleIDs.filter { available.contains($0) }
+        guard !ready.isEmpty else { return nil }
+        let choices = ready.count > 1 ? ready.filter { $0 != last } : ready
+        let pool = choices.isEmpty ? ready : choices
+        return pool[abs(pick) % pool.count]
+    }
+
+    static func faceWeights(for clip: String) -> [String: Float] {
+        switch clip {
+        case "laugh", "dance":
+            return ["Fcl_ALL_Joy": 0.9, "Fcl_ALL_Fun": 0.35]
+        case "sad":
+            return ["Fcl_ALL_Sorrow": 0.85]
+        case "shrug":
+            return ["Fcl_ALL_Surprised": 0.48]
+        case "look_around":
+            return ["Fcl_ALL_Fun": 0.22, "Fcl_ALL_Surprised": 0.28]
+        case "chin_rub":
+            return ["Fcl_ALL_Surprised": 0.24, "Fcl_BRW_Angry": 0.08]
+        case "dress_straighten", "nail_check":
+            return ["Fcl_ALL_Fun": 0.30]
+        case "stretch":
+            return ["Fcl_EYE_Close": 0.82, "Fcl_ALL_Fun": 0.20]
+        case "yawn":
+            return ["Fcl_MTH_O": 0.74, "Fcl_EYE_Close": 0.90]
+        case "bow":
+            return ["Fcl_ALL_Fun": 0.34]
+        case "sunrise_salutation", "yoga", "stretch_yawn":
+            return ["Fcl_ALL_Fun": 0.22]
+        case "sit_chair_tea_sip", "sit_chair_tea":
+            return ["Fcl_ALL_Fun": 0.16]
+        case "idle", "walk", "sit_lounge_read", "turn_radio":
+            return ["Fcl_ALL_Fun": 0.16]
+        default:
+            return ["Fcl_ALL_Fun": 0.16]
+        }
     }
 
     static func duration(of id: String) -> Double {
