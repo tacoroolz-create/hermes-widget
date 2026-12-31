@@ -2600,12 +2600,12 @@ extension AppDelegate: VeraCityHost {
             backgroundMode: voice.backgroundMode,
             voiceID: voice.voiceIdentifier,
             voiceName: currentVoiceName(),
-            speechFallback: voice.kokoroStatusLabel,
             voices: voiceChoices(),
             inputID: voice.inputUID,
             inputs: deviceChoices(input: true),
             outputID: voice.outputUID,
-            outputs: deviceChoices(input: false))
+            outputs: deviceChoices(input: false),
+            speechFallback: voice.kokoroStatusLabel)
     }
 
     func veraCityRefreshSpeechHealth() {
