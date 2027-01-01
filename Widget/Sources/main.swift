@@ -293,8 +293,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.executeVoiceCommand(cmd)
                 return
             }
-            if let resolution = VoiceCommands.resolve(text), resolution.decision == .confirm {
-                self.ask(resolution.prompt, .command(resolution.command))
+            if let resolution = VoiceCommands.resolve(text) {
+                switch resolution.decision {
+                case .act:
+                    if resolution.command != .generatePendingImage { self.generation?.noteNewUserTurn() }
+                    self.executeVoiceCommand(resolution.command)
+                case .confirm:
+                    self.ask(resolution.prompt, .command(resolution.command))
+                }
                 return
             }
             // Showing the chat is not politeness. WebKit suspends a page whose
@@ -370,6 +376,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 self?.veraCity?.garden.setSpeech(level: level, snippet: snippet)
             }
+        }
+        voice.onFormantFrame = { [weak self] weights in
+            MainActor.assumeIsolated {
+                self?.veraCity?.garden.setFormants(weights)
+            }
+        }
+        voice.onSpeechPCM = { [weak self] buffer in
+            self?.veraCity?.garden.feedSpeechPCM(buffer)
         }
         voice.onDoneSpeaking = { [weak self] in
             self?.media.resume()
@@ -583,6 +597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             veraCity?.garden.setSpeaking(voice.speaking)
             if !voice.speaking {
+                veraCity?.garden.setFormants(.zero)
                 veraCity?.garden.setSpeech(level: 0, snippet: "")
             }
         }
@@ -1361,10 +1376,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 player.next()   // the SDK queue skips, then resumes if needed
                 return
             }
-            // Release the duck first: skipping while duck-paused would change
-            // the track silently and leave the music stopped.
             endDuck()
-            media.nextTrack()
+            if SpotifyController.isAuthorized {
+                spotify.nextTrack { [weak self] ok in
+                    if !ok { self?.media.nextTrack() }
+                }
+            } else {
+                media.nextTrack()
+            }
         case .previousTrack:
             if SpotifyController.Output.saved == .vera,
                let player = spotifyPlayer, player.hasPlaybackControl {
@@ -1373,15 +1392,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             endDuck()
-            media.previousTrack()
+            if SpotifyController.isAuthorized {
+                spotify.previousTrack { [weak self] ok in
+                    if !ok { self?.media.previousTrack() }
+                }
+            } else {
+                media.previousTrack()
+            }
         case .whatPlaying:
             if SpotifyController.Output.saved == .vera,
                let track = spotifyPlayer?.displayTrack {
                 voice.speak("This is \(track).", force: true)
                 break
             }
-            // Speak the track name, or say nothing is playing. Forced so it
-            // is heard even when voice mode is off — the user asked.
+            if SpotifyController.isAuthorized {
+                spotify.currentlyPlaying { [weak self] track in
+                    guard let self, self.stillWanted(mark) else { return }
+                    if let track {
+                        self.voice.speak("This is \(track).", force: true)
+                    } else {
+                        let name = self.media.currentTrack() ?? "Nothing"
+                        self.voice.speak(name == "Nothing" ? "Nothing is playing." : "This is \(name).",
+                                         force: true)
+                    }
+                }
+                break
+            }
             let name = media.currentTrack() ?? "Nothing"
             voice.speak(name == "Nothing" ? "Nothing is playing." : "This is \(name).",
                         force: true)
@@ -1416,10 +1452,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch result {
                 case .started(let hit):
                     self.announceSpotify(hit)
-                case .suggest(let name, let track, let context, let playlist):
-                    let prompt = playlist ? "Did you mean the playlist \(name)?"
-                                          : "Did you mean \(name)?"
-                    self.ask(prompt, .spotify(name: name, track: track,
+                case .suggest(let name, let uri, let context, let playlist, let kind):
+                    let prompt: String
+                    switch kind {
+                    case .playlist: prompt = "Did you mean the playlist \(name)?"
+                    case .album: prompt = "Did you mean the album \(name)?"
+                    case .artist: prompt = "Did you mean the artist \(name)?"
+                    case .track: prompt = "Did you mean \(name)?"
+                    }
+                    self.ask(prompt, .spotify(name: name, track: uri,
                                              context: context, playlist: playlist))
                 case .failed(let failure):
                     self.speakSpotifyFailure(failure, query: query)
@@ -2102,7 +2143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.startSpotifyPlayer()
                 }
                 if !success {
-                    result.informativeText = """
+                    result.informativeText = self.spotify.lastLoginError ?? """
                         Check your client ID and redirect URI \
                         in the Spotify developer dashboard, then try again.
                         """
@@ -2433,8 +2474,14 @@ extension AppDelegate: VeraCityHost {
             executeVoiceCommand(cmd)
             return
         }
-        if let resolution = VoiceCommands.resolve(text), resolution.decision == .confirm {
-            ask(resolution.prompt, .command(resolution.command))
+        if let resolution = VoiceCommands.resolve(text) {
+            switch resolution.decision {
+            case .act:
+                if resolution.command != .generatePendingImage { generation?.noteNewUserTurn() }
+                executeVoiceCommand(resolution.command)
+            case .confirm:
+                ask(resolution.prompt, .command(resolution.command))
+            }
             return
         }
         chat?.wake()
@@ -2694,6 +2741,91 @@ extension AppDelegate: VeraCityHost {
         })
         return choices
     }
+
+    // MARK: - In-Window Voice & Tech Controls
+
+    func veraCityTechSnapshot() -> VeraCityTechSnapshot {
+        VeraCityTechSnapshot(
+            backendID: Backend.saved,
+            directKind: DirectProvider.savedKind,
+            directModel: DirectProvider.savedModel,
+            directBaseURL: DirectProvider.savedBase,
+            spotifyConfigured: SpotifyController.isConfigured,
+            spotifyAuthorized: SpotifyController.isAuthorized,
+            spotifyOutput: SpotifyController.Output.saved,
+            spotifyPlayerReady: spotifyPlayer?.deviceID != nil,
+            sttURL: voice.speechURL,
+            ttsURL: voice.resolvedSpeechURL,
+            voiceboxURL: voice.voiceboxURL,
+            kokoroVoicesCount: SpeechService.voices.count,
+            voiceboxProfilesCount: Voicebox.profiles.count,
+            kokoroStatus: voice.kokoroStatusLabel
+        )
+    }
+
+    func veraCitySelectDirectProvider(_ kindID: String) {
+        DirectProvider.savedKind = kindID
+        DirectProvider.push(proxy: proxy)
+    }
+
+    func veraCitySaveDirectConfig(model: String, baseURL: String) {
+        DirectProvider.savedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        DirectProvider.savedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        DirectProvider.push(proxy: proxy)
+    }
+
+    func veraCitySpotifyLogin() {
+        menuSpotifyLogin()
+    }
+
+    func veraCitySpotifyDisconnect() {
+        _ = SpotifyTokenFile.clearTokens()
+        spotifyPlayer?.stop()
+    }
+
+    func veraCitySetSpotifyOutput(_ output: SpotifyController.Output) {
+        SpotifyController.Output.saved = output
+        switch output {
+        case .activeDevice:
+            spotifyPlayer?.stop()
+        case .vera:
+            startSpotifyPlayer()
+            if !SpotifyController.isAuthorized { menuSpotifyLogin() }
+        }
+    }
+
+    func veraCitySaveConnection(kind: String, value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switch kind {
+        case "spotify":
+            SpotifyController.saveClientID(trimmed)
+        case "speech":
+            voice.speechURL = trimmed
+            SpeechService.refreshVoices(voice.resolvedSpeechURL)
+        case "voicebox":
+            voice.voiceboxURL = trimmed
+            Voicebox.refresh(trimmed)
+        case "llm":
+            DirectProvider.savedBase = trimmed
+            DirectProvider.push(proxy: proxy)
+        default:
+            break
+        }
+    }
+
+    func veraCityOpenEndpoints() { menuEndpoints() }
+    func veraCityOpenCharacterSettings() { menuCharacterSettings() }
+    func veraCityOpenReadingList() { menuReadingList() }
+    func veraCityAddReadingFile() { menuAddReadingFile() }
+    func veraCityOpenGeneration() { menuGeneration() }
+    func veraCitySetWorkingFolder() { menuSetFolder() }
+    func veraCityToggleSprite() { menuToggleSprite() }
+    func veraCityReloadChat() { menuReload() }
+    func veraCityOpenInBrowser() { menuOpenInBrowser() }
+    func veraCityRestartApp() { menuRestart() }
+    func veraCityCheckForUpdates() { menuCheckForUpdates() }
+    func veraCityOpenHelp() { menuHelp() }
 }
 
 // The menu nests, but the state refreshed on open still lives under one flat

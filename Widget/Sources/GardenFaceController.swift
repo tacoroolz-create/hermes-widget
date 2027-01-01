@@ -12,15 +12,36 @@ final class GardenFaceController {
     private var expression: [String: Float] = [:]
     private var expressionTarget: [String: Float] = [:]
     private var speaking = false
+    private static let mouthKeys = [
+        "Fcl_MTH_A", "Fcl_MTH_I", "Fcl_MTH_U", "Fcl_MTH_E", "Fcl_MTH_O",
+    ]
     private var speechLevel: Float = 0
     private var speechSnippet = ""
     private var viseme: [String: Float] = [:]
+    private var visemeTarget: [String: Float] = [:]
+    static let formantLipSyncKey = "veraCity.voice.formantLipSync"
+    var formantLipSyncEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.formantLipSyncKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: Self.formantLipSyncKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.formantLipSyncKey)
+            if !newValue {
+                usingFormants = false
+                visemeTarget = [:]
+            }
+        }
+    }
+    private var usingFormants = false
 
     func attach(to root: Entity) {
         faceEntity = findFace(in: root)
         expression = [:]
         expressionTarget = relaxedSmile()
         viseme = [:]
+        visemeTarget = [:]
+        usingFormants = false
         scheduleBlink()
         start()
         applyWeights()
@@ -36,22 +57,52 @@ final class GardenFaceController {
         speechLevel = 0
         speechSnippet = ""
         viseme = [:]
+        visemeTarget = [:]
+        usingFormants = false
     }
 
     func setSpeaking(_ on: Bool) {
         speaking = on
         if !on {
+            usingFormants = false
             speechLevel = 0
             speechSnippet = ""
-            viseme = [:]
+            visemeTarget = [:]
+        }
+    }
+
+    func setFormants(_ weights: FormantWeights) {
+        guard formantLipSyncEnabled else {
+            usingFormants = false
+            return
+        }
+        if weights.maxWeight > 0.001 {
+            usingFormants = true
+            speaking = true
+            visemeTarget = weights.blendShapeWeights
+        } else {
+            visemeTarget = [:]
+            if !speaking {
+                usingFormants = false
+            }
         }
     }
 
     func setSpeech(level: Float, snippet: String) {
         speechLevel = max(0, min(1, level))
         speechSnippet = snippet
+        if speechLevel <= 0.02 && !speaking {
+            usingFormants = false
+            visemeTarget = [:]
+            return
+        }
         speaking = speaking || speechLevel > 0.02
-        viseme = Self.visemes(snippet: snippet, open: speechLevel)
+        // When live LPC formant weights are active (AVAudioEngine TTS playback),
+        // let them drive the 5 vowel blendshapes without being overwritten by
+        // the text-snippet fallback.
+        if !usingFormants {
+            visemeTarget = Self.visemes(snippet: snippet, open: speechLevel)
+        }
     }
 
     func setClip(_ clip: String) {
@@ -116,14 +167,13 @@ final class GardenFaceController {
     }
 
     private func blendViseme() {
-        let target = speaking ? viseme : [:]
-        let keys = Set(viseme.keys).union(["Fcl_MTH_A", "Fcl_MTH_I", "Fcl_MTH_U", "Fcl_MTH_E", "Fcl_MTH_O"])
-        for key in keys {
+        let target = speaking ? visemeTarget : [:]
+        for key in Self.mouthKeys {
             let current = viseme[key] ?? 0
             let goal = target[key] ?? 0
-            viseme[key] = current + (goal - current) * (speaking ? 0.45 : 0.55)
+            viseme[key] = current + (goal - current) * (speaking ? 0.55 : 0.45)
         }
-        if !speaking, (viseme.values.max() ?? 0) < 0.02 {
+        if !speaking, (viseme.values.max() ?? 0) < 0.01 {
             viseme = [:]
         }
     }
@@ -163,7 +213,7 @@ final class GardenFaceController {
                 weights[name] = max(weights[name] ?? 0, value)
             }
         } else {
-            for name in ["Fcl_MTH_A", "Fcl_MTH_I", "Fcl_MTH_U", "Fcl_MTH_E", "Fcl_MTH_O"] {
+            for name in Self.mouthKeys {
                 weights[name] = expression[name] ?? 0
             }
         }

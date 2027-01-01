@@ -33,8 +33,8 @@ enum GardenPrompts {
     }
 
     static func replaceVera(_ text: String, with character: GardenRoster.Character) -> String {
-        guard character == .mia else { return text }
-        return text.replacingOccurrences(of: "Vera", with: "Mia")
+        guard character != .vera else { return text }
+        return text.replacingOccurrences(of: "Vera", with: character.menuTitle)
     }
 
     static func inputPlaceholder(_ character: GardenRoster.Character) -> String {

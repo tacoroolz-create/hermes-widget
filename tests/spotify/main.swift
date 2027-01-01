@@ -95,12 +95,13 @@ let remaster = SpotifyController.choose(
     playlists: [])
 assert(remaster?.action == .play && remaster?.name == "Bohemian Rhapsody - 2011 Remaster")
 
-let weakTrack = SpotifyController.choose(
+// Confident phonetic match plays directly (no repeated voice confirmation).
+let phoneticTrack = SpotifyController.choose(
     query: "plaza won",
     tracks: [("The Plaza One Show", "spotify:track:pos")],
     playlists: [("Discover Weekly", "spotify:playlist:dw")])
-assert(weakTrack?.action == .suggest && weakTrack?.name == "The Plaza One Show" && weakTrack?.playlist == false,
-       "\(String(describing: weakTrack))")
+assert(phoneticTrack?.action == .play && phoneticTrack?.name == "The Plaza One Show" && phoneticTrack?.playlist == false,
+       "\(String(describing: phoneticTrack))")
 
 let nowhere = SpotifyController.choose(
     query: "nightwave",
@@ -115,4 +116,86 @@ let listed = SpotifyController.choose(
 assert(listed?.action == .play && listed?.playlist == true && listed?.name == "Kind of Blue",
        "\(String(describing: listed))")
 
-print("ok — Spotify player states, device playback URL, track state, wake duck/pause/resume invariants")
+// Artist, album, track-by-artist, playlist, and STT normalization tests.
+let parsedArtist = SpotifyController.parseQuery("Play music by Miles Davis on Spotify please.")
+assert(parsedArtist.kind == .artist && parsedArtist.term == "miles davis" && parsedArtist.artist == nil)
+
+let parsedTrackBy = SpotifyController.parseQuery("play so what by miles davis")
+assert(parsedTrackBy.kind == .track && parsedTrackBy.term == "so what" && parsedTrackBy.artist == "miles davis")
+
+let parsedAlbumBy = SpotifyController.parseQuery("play the album kind of blue by miles davis")
+assert(parsedAlbumBy.kind == .album && parsedAlbumBy.term == "kind of blue" && parsedAlbumBy.artist == "miles davis")
+
+let parsedPlaylist = SpotifyController.parseQuery("play my chill vibes playlist")
+assert(parsedPlaylist.kind == .playlist && parsedPlaylist.term == "chill vibes")
+
+// Artist request picks spotify:artist: URI as context, not a random track title.
+let artistPick = SpotifyController.choose(
+    query: "miles davis",
+    tracks: [
+        .init(kind: .track, name: "So What", artist: "Miles Davis", uri: "spotify:track:sw"),
+    ],
+    artists: [
+        .init(kind: .artist, name: "Miles Davis", artist: "", uri: "spotify:artist:md"),
+    ],
+    albums: [
+        .init(kind: .album, name: "Kind of Blue", artist: "Miles Davis", uri: "spotify:album:kob"),
+    ],
+    playlists: []
+)
+assert(artistPick?.action == .play && artistPick?.kind == .artist && artistPick?.uri == "spotify:artist:md" && artistPick?.usesContextURI == true,
+       "\(String(describing: artistPick))")
+
+// Album request picks spotify:album: URI as context.
+let albumPick = SpotifyController.choose(
+    query: "the album kind of blue by miles davis",
+    tracks: [.init(kind: .track, name: "So What", artist: "Miles Davis", uri: "spotify:track:sw")],
+    artists: [.init(kind: .artist, name: "Miles Davis", artist: "", uri: "spotify:artist:md")],
+    albums: [.init(kind: .album, name: "Kind of Blue", artist: "Miles Davis", uri: "spotify:album:kob")],
+    playlists: [.init(kind: .playlist, name: "Kind of Blue", artist: "", uri: "spotify:playlist:kob")]
+)
+assert(albumPick?.action == .play && albumPick?.kind == .album && albumPick?.uri == "spotify:album:kob" && albumPick?.usesContextURI == true,
+       "\(String(describing: albumPick))")
+
+// Track-by-artist disambiguates two tracks with the same title.
+let byPick = SpotifyController.choose(
+    query: "blue in green by miles davis",
+    tracks: [
+        .init(kind: .track, name: "Blue in Green", artist: "Bill Evans", uri: "spotify:track:be"),
+        .init(kind: .track, name: "Blue in Green", artist: "Miles Davis", uri: "spotify:track:md"),
+    ],
+    artists: [],
+    albums: [],
+    playlists: []
+)
+assert(byPick?.action == .play && byPick?.kind == .track && byPick?.uri == "spotify:track:md" && byPick?.usesContextURI == false,
+       "\(String(describing: byPick))")
+
+// Form URL encoding properly escapes special OAuth characters (+, &, =, /).
+let encoded = String(decoding: SpotifyController.formEncode([
+    ("refresh_token", "abc+def/ghi=123&x=1"),
+    ("redirect_uri", "hermes-widget://spotify-callback"),
+]), as: UTF8.self)
+assert(encoded == "refresh_token=abc%2Bdef%2Fghi%3D123%26x%3D1&redirect_uri=hermes-widget%3A%2F%2Fspotify-callback", encoded)
+
+// One-time Keychain migration populates both clientID and refreshToken, then never calls Keychain again.
+let migRoot = FileManager.default.temporaryDirectory.appendingPathComponent("vera-spotify-mig-\(UUID().uuidString)")
+var kcCalls = 0
+let migrated = SpotifyTokenFile.loadOrMigrate(
+    clientIDFromKeychain: { kcCalls += 1; return "cid-123" },
+    tokensJSONFromKeychain: { kcCalls += 1; return "{\"accessToken\":\"at\",\"refreshToken\":\"rt\"}" },
+    base: migRoot
+)
+assert(migrated?.clientID == "cid-123" && migrated?.refreshToken == "rt" && kcCalls == 2)
+let secondLoad = SpotifyTokenFile.loadOrMigrate(
+    clientIDFromKeychain: { kcCalls += 1; return "nope" },
+    tokensJSONFromKeychain: { kcCalls += 1; return "{}" },
+    base: migRoot
+)
+assert(secondLoad?.clientID == "cid-123" && secondLoad?.refreshToken == "rt" && kcCalls == 2, "Keychain should not be touched after migration")
+assert(SpotifyTokenFile.clearTokens(base: migRoot))
+let cleared = SpotifyTokenFile.loadRecord(base: migRoot)
+assert(cleared?.clientID == "cid-123" && cleared?.refreshToken == "", "clearTokens preserves clientID")
+try? FileManager.default.removeItem(at: migRoot)
+
+print("ok — Spotify player states, device playback URL, query parsing, artist/album/track ranking, form encoding, migration")

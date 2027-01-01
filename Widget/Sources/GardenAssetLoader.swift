@@ -80,13 +80,30 @@ enum GardenAssetLoader {
     /// Character USDZ files can carry faceted specular and decimated normal
     /// maps. Flatten those so garden and apartment lights do not fracture her.
     static func sanitizeCharacterMaterials(_ root: Entity) {
-        rewriteMaterials(root) { material in
-            var pbr = asPBR(material)
-            pbr.roughness = .init(floatLiteral: 1.0)
-            pbr.metallic = .init(floatLiteral: 0.0)
-            pbr.normal = .init(texture: nil)
-            pbr.faceCulling = .none
-            return pbr
+        walk(root) { entity in
+            guard var model = entity.components[ModelComponent.self] else { return }
+            let lower = entity.name.lowercased()
+            let isPipEntity = lower == "pip" || lower.contains("pip_")
+            model.materials = model.materials.map { material in
+                var pbr = asPBR(material)
+                let mName = (material.name ?? "").lowercased()
+                if isPipEntity || mName.contains("pip_") || mName.contains("eyecore") {
+                    // Keep Pip's robot metallic sheen and emissive eye core intact.
+                    pbr.faceCulling = .none
+                    return pbr
+                }
+                if mName.contains("cyber") || mName.contains("saiyan") {
+                    pbr.roughness = .init(floatLiteral: max(0.35, pbr.roughness.scale))
+                    pbr.faceCulling = .none
+                    return pbr
+                }
+                pbr.roughness = .init(floatLiteral: 1.0)
+                pbr.metallic = .init(floatLiteral: 0.0)
+                pbr.normal = .init(texture: nil)
+                pbr.faceCulling = .none
+                return pbr
+            }
+            entity.components.set(model)
         }
     }
 
@@ -442,7 +459,11 @@ enum GardenAssetLoader {
         if let pbr = material as? PhysicallyBasedMaterial { return pbr }
         var converted = PhysicallyBasedMaterial()
         if let simple = material as? SimpleMaterial {
-            converted.baseColor = .init(tint: simple.color.tint)
+            if let tex = simple.color.texture {
+                converted.baseColor = .init(tint: simple.color.tint, texture: tex)
+            } else {
+                converted.baseColor = .init(tint: simple.color.tint)
+            }
             converted.roughness = .init(floatLiteral: scalar(simple.roughness))
             converted.metallic = .init(floatLiteral: scalar(simple.metallic))
         } else if material is UnlitMaterial {

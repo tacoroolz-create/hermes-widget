@@ -29,9 +29,12 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// Live speech envelope and the word currently being spoken, for garden
     /// visemes. Level is 0…1 and falls to 0 as soon as playback stops.
     var onSpeechFrame: ((Float, String) -> Void)?
+    var onFormantFrame: ((FormantWeights) -> Void)?
+    var onSpeechPCM: ((AVAudioPCMBuffer) -> Void)?
     private(set) var speechLevel: Float = 0
     private var speechSnippet = ""
     private var speechTapInstalled = false
+    private let formantLipSync = FormantLipSync()
     /// The speech timeline's own expression: fired with the reply's dominant
     /// mood when audio actually starts, and with "neutral" when it ends. This
     /// is the voice-mode counterpart to the text-stream `onExpression` — the
@@ -805,15 +808,25 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
         removeSpeechTap()
         publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
     }
 
     private func installSpeechTap() {
         guard !speechTapInstalled else { return }
+        formantLipSync.reset()
         let mixer = output.mainMixerNode
         mixer.installTap(onBus: 0, bufferSize: 1024, format: mixer.outputFormat(forBus: 0)) {
             [weak self] buffer, _ in
             let level = Self.envelope(buffer)
-            DispatchQueue.main.async { self?.publishSpeech(level: level) }
+            let formants = self?.formantLipSync.process(buffer: buffer)
+            self?.onSpeechPCM?(buffer)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.publishSpeech(level: level)
+                if let formants {
+                    self.publishFormants(formants)
+                }
+            }
         }
         speechTapInstalled = true
     }
@@ -822,12 +835,17 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         guard speechTapInstalled else { return }
         output.mainMixerNode.removeTap(onBus: 0)
         speechTapInstalled = false
+        formantLipSync.reset()
     }
 
     private func publishSpeech(level: Float, text: String? = nil) {
         if let text { speechSnippet = text }
         speechLevel = speaking ? max(0, min(1, level)) : 0
         onSpeechFrame?(speechLevel, speechSnippet)
+    }
+
+    private func publishFormants(_ weights: FormantWeights) {
+        onFormantFrame?(speaking ? weights : .zero)
     }
 
     private static func envelope(_ buffer: AVAudioPCMBuffer) -> Float {
@@ -995,7 +1013,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         remaining.removeAll()
         stopOutput()
         speaking = false
+        formantLipSync.reset()
         publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
         if wasConversation { onConversation?(false) }
     }
 
@@ -1009,7 +1029,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         speaking = false
         spoken += 1
         expectingSpeech = false
+        formantLipSync.reset()
         publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
         // A server voice has no `didCancel` to reach `doneSpeaking`, so the
         // mood would linger on the sprite after an interrupt. Clear it here.
         pendingExpression = nil
@@ -1673,7 +1695,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         speaking = false
         pendingExpression = nil
         expectingSpeech = false
+        formantLipSync.reset()
         publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
         onExpression?("neutral")
         // Whatever half-word was mid-flight when she started talking is stale.
         if session.isRunning && speechURL.isEmpty { restartTask() }

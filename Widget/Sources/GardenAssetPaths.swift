@@ -88,11 +88,18 @@ enum GardenAssetPaths {
             root.appendingPathComponent(asset),
             root.appendingPathComponent("usdz/scene").appendingPathComponent(name),
             root.appendingPathComponent("usdz/animations").appendingPathComponent(name),
+            root.appendingPathComponent("usdz/outfits").appendingPathComponent(name),
             root.appendingPathComponent("usdz").appendingPathComponent(name),
             root.appendingPathComponent("mia/scene/usdz").appendingPathComponent(name),
             root.appendingPathComponent("mia/animations/usdz").appendingPathComponent(name),
             root.appendingPathComponent("mia/scene").appendingPathComponent(name),
             root.appendingPathComponent("mia/animations").appendingPathComponent(name),
+            root.appendingPathComponent("mia/outfits").appendingPathComponent(name),
+            root.appendingPathComponent("pip/animations/usdz").appendingPathComponent(name),
+            root.appendingPathComponent("pip/animations").appendingPathComponent(name),
+            root.appendingPathComponent("mike/animations/usdz").appendingPathComponent(name),
+            root.appendingPathComponent("mike/animations").appendingPathComponent(name),
+            root.appendingPathComponent("mike/outfits").appendingPathComponent(name),
             root.appendingPathComponent(name),
         ]
         return guesses.first { fileManager.fileExists(atPath: $0.path) }

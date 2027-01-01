@@ -50,8 +50,15 @@ dogfood-output/
 # garden_layout.json stays in git; the meshes do not.
 assets/vera-city/usdz/**/*.usdz
 assets/vera-city/mia/**/*.usdz
+assets/vera-city/mike/**/*.usdz
+assets/vera-city/pip/**/*.usdz
+assets/vera-city/**/*.usdz
 
 # The web panel's on-disk key and state files (keyring_file.KeyStore and the
 # /api/direct state). Keys are plaintext at rest by design — 0600, user-owned —
 # and none of that belongs in history.
 .data/
+
+# Raw VRoid/VRM character source exports (kept locally, not in git)
+*.vrm
+*.vroid

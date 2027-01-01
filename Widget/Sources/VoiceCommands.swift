@@ -391,6 +391,10 @@ enum VoiceCommands {
             return .whatPlaying
         }
 
+        // Bare "play X" / "put on X" after radio, podcast, episode, and media
+        // resume have claimed their own phrases.
+        if let q = bareSpotifyQuery(s) { return .playSpotify(q) }
+
         // --- Reader (audiobook mode) ---
         // Check these before the generic "read me X" prefix so exact phrases win.
         if s == "pause" || s == "pause reading" { return .pauseReading }
@@ -563,22 +567,77 @@ enum VoiceCommands {
     /// what reaches the search API is the thing the user actually named.
     private static func spotifyQuery(_ s: String) -> String? {
         var body = s
+        if body.hasSuffix(" please") {
+            body = String(body.dropLast(" please".count)).trimmingCharacters(in: .whitespaces)
+        }
+
+        let explicitSpotify: Bool
         if let range = body.range(of: " on spotify", options: .backwards) {
             body = String(body[body.startIndex..<range.lowerBound])
-        } else if body.hasPrefix("play ") && body.hasSuffix(" playlist") {
-            // Keep the word "playlist" — it steers the search toward one.
+            explicitSpotify = true
+        } else if (body.hasPrefix("play ") || body.hasPrefix("put on "))
+                    && !body.hasSuffix(" radio") && !body.hasSuffix(" podcast")
+                    && (body.hasSuffix(" playlist")
+                        || body.hasSuffix(" album")
+                        || body.contains(" playlist ")
+                        || body.contains(" album ")
+                        || body.contains(" artist ")
+                        || body.contains(" song ")
+                        || body.contains(" track ")
+                        || body.contains(" by ")) {
+            explicitSpotify = false
         } else {
             return nil
         }
 
-        for prefix in ["play some ", "play the ", "play me ", "play ", "put on the ",
-                       "put on ", "start the ", "start ", "search spotify for ",
-                       "search for ", "find me ", "find "] where body.hasPrefix(prefix) {
+        let stripPrefixes = explicitSpotify
+            ? ["play some ", "play the ", "play me ", "play ", "put on the ",
+               "put on ", "start the ", "start ", "search spotify for ",
+               "search for ", "find me ", "find ", "listen to "]
+            : ["play some ", "play me ", "play ", "put on "]
+        for prefix in stripPrefixes where body.hasPrefix(prefix) {
+            body = String(body.dropFirst(prefix.count))
+            break
+        }
+        if !explicitSpotify, body.hasPrefix("the "),
+           !body.hasPrefix("the album "), !body.hasPrefix("the artist "),
+           !body.hasPrefix("the song "), !body.hasPrefix("the track "),
+           !body.hasPrefix("the playlist ") {
+            body = String(body.dropFirst(4))
+        }
+        body = body.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
+        return body.isEmpty ? nil : body
+    }
+
+    /// Bare "play <artist/song/album>" when no radio/podcast/episode/media
+    /// rule claimed the phrase.
+    private static func bareSpotifyQuery(_ s: String) -> String? {
+        var body = s
+        if body.hasSuffix(" please") {
+            body = String(body.dropLast(" please".count)).trimmingCharacters(in: .whitespaces)
+        }
+        guard body.hasPrefix("play ") || body.hasPrefix("put on ") else { return nil }
+        for prefix in ["play some ", "play me ", "play ", "put on "] where body.hasPrefix(prefix) {
             body = String(body.dropFirst(prefix.count))
             break
         }
         body = body.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:'\""))
-        return body.isEmpty ? nil : body
+        guard !body.isEmpty else { return nil }
+        if body.hasPrefix("episode ") || body.contains(" episode") { return nil }
+        let blocked: Set<String> = [
+            "music", "the music", "podcast", "the podcast", "radio", "the radio",
+            "a game", "games", "around", "along", "it", "this", "that", "back"
+        ]
+        if blocked.contains(body) { return nil }
+        if let last = SpeechMatch.tokens(body).last {
+            if SpeechMatch.sameSound(last, "radio")
+                || SpeechMatch.sameSound(last, "podcast")
+                || SpeechMatch.sameSound(last, "spotify")
+                || (SpeechMatch.tokens(body).count <= 2 && SpeechMatch.sameSound(last, "music")) {
+                return nil
+            }
+        }
+        return body
     }
 
     /// A weather question, with the city if one was named.

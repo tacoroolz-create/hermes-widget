@@ -162,6 +162,13 @@ struct GardenStateMachine: Equatable, Sendable {
         return []
     }
 
+    /// Stage switch moved her: record the waypoint (and clip, when given) she
+    /// now occupies on the new stage without emitting cues.
+    mutating func noteStageRelocation(waypoint: String, clip: String?) {
+        snapshot.waypoint = waypoint
+        if let clip { snapshot.clip = clip }
+    }
+
     mutating func noteRoam(to waypoint: String) {
         snapshot.activity = .roam
         snapshot.waypoint = waypoint

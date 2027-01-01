@@ -40,9 +40,9 @@ enum GardenCamera {
     static let scrollSensitivity = 0.085
     static let pinchSensitivity = 4.4
     static let dragSensitivity = 0.0048
-    static let invertHorizontalOrbit = false
-    static let invertVerticalOrbit = true
-    static let invertScrollZoom = true
+    static let invertHorizontalOrbit = true
+    static let invertVerticalOrbit = false
+    static let invertScrollZoom = false
     static let clickSlopPoints = 5.0
     static let followHeight = 0.92
     static let closeDistance = 4.35

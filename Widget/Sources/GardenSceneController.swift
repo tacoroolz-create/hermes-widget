@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import Combine
 import RealityKit
 import simd
 
@@ -17,6 +19,11 @@ final class GardenSceneController {
     let ambienceEngine = GardenAmbienceEngine()
     let face = GardenFaceController()
     let cloth = GardenClothController()
+    let gestures = OpenANIGestureController()
+    let pipEye = PipEyeCoreController()
+    let celShading = GardenCelShading()
+    var shadingMode: GardenCelShading.Mode { celShading.mode }
+    private var gestureUpdateSub: Cancellable?
     private(set) var layout: GardenLayout
     private(set) var cameraPose: GardenCamera.Pose
     private var cameraHome: GardenCamera.Pose
@@ -26,6 +33,7 @@ final class GardenSceneController {
     private(set) var dress = GardenWardrobe.Preset.classicCream
     private(set) var catVisible = GardenCat.defaultVisible
     private(set) var character = GardenRoster.Character.vera
+    private(set) var outfit = GardenRoster.Outfit.veraWhiteDress
     private(set) var stage = GardenRoster.Stage.teaGarden
     private var originalDressMaterials: [ObjectIdentifier: [any Material]] = [:]
     private var teaSipWork: DispatchWorkItem?
@@ -93,6 +101,7 @@ final class GardenSceneController {
     init() {
         let selection = GardenRoster.restore()
         character = selection.character
+        outfit = GardenRoster.restoreOutfit(for: selection.character)
         stage = selection.stage
         let loaded = GardenAssetLoader.loadLayout(stage: stage) ?? GardenLayout(
             version: 1,
@@ -128,6 +137,10 @@ final class GardenSceneController {
             lighting.setIndoor(!stage.isOutdoor)
             placeOutdoorLightsIfNeeded()
             attachedToView = true
+        }
+        gestureUpdateSub?.cancel()
+        gestureUpdateSub = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
+            self?.tickGestures(deltaTime: event.deltaTime)
         }
         play(clip: currentClip)
     }
@@ -244,7 +257,8 @@ final class GardenSceneController {
         yaw = layout.veraRotationY
         veraRoot.orientation = GardenReality.yaw(yaw)
         play(clip: "idle")
-        if character.dressPickerEnabled { applyDress(dress) }
+        if character.dressPickerEnabled && outfit.supportsDressColorPresets { applyDress(dress) }
+        celShading.apply(to: [world])
         rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: false)
         refreshAmbience()
         startRoutine(.standCenter)
@@ -286,8 +300,9 @@ final class GardenSceneController {
         originalDressMaterials.removeAll()
         playback?.stop()
         playback = nil
+        celShading.clearCache(under: characterBody)
         for child in Array(characterBody.children) { child.removeFromParent() }
-        let idleAsset = GardenRoster.idleAsset(character: character)
+        let idleAsset = GardenRoster.idleAsset(character: character, outfit: outfit)
         let idle = GardenAssetLoader.loadEntity(asset: idleAsset) {
             GardenAssetLoader.placeholderVera()
         }
@@ -343,7 +358,9 @@ final class GardenSceneController {
         GardenReality.enableCollision(veraRoot)
         GardenReality.addCollisionBox(veraRoot, size: SIMD3(0.55, 1.7, 0.45))
         veraRoot.position.y = 0
+        gestures.attach(modelEntity: skeletalModel as? ModelEntity, characterRoot: veraRoot)
         face.attach(to: veraRoot)
+        pipEye.attach(to: veraRoot)
         face.setClip(currentClip)
         cloth.attach(
             characterRoot: veraRoot,
@@ -351,6 +368,7 @@ final class GardenSceneController {
             outdoor: stage.isOutdoor,
             breeze: ambience.breeze)
         cloth.setBreeze(ambience.breeze, outdoor: stage.isOutdoor)
+        celShading.apply(to: [world])
     }
 
     // MARK: - Cues
@@ -489,6 +507,7 @@ final class GardenSceneController {
     }
 
     private func play(clip: String) {
+        gestures.noteClipChanged()
         currentClip = clip
         if GardenLocomotion.shouldCancelWalk(playing: clip) {
             stopWalking(plant: true)
@@ -575,6 +594,7 @@ final class GardenSceneController {
     }
 
     private func lockStanding() {
+        guard !gestures.isOverridingPose else { return }
         var planted = plantedPosition
         planted.y = 0
         veraRoot.position = planted
@@ -1073,10 +1093,31 @@ final class GardenSceneController {
         updateSway()
     }
 
+    func setShadingMode(_ next: GardenCelShading.Mode) {
+        celShading.setMode(next, roots: [world])
+    }
+
     func setDress(_ preset: GardenWardrobe.Preset) {
         dress = preset
         UserDefaults.standard.set(preset.rawValue, forKey: GardenWardrobe.defaultsKey)
-        if character.dressPickerEnabled { applyDress(preset) }
+        if character.dressPickerEnabled && outfit.supportsDressColorPresets { applyDress(preset) }
+    }
+
+    func setOutfit(_ next: GardenRoster.Outfit) {
+        guard next.character == character, next != outfit else { return }
+        let clip = currentClip
+        let position = veraRoot.position
+        let savedYaw = yaw
+        outfit = next
+        GardenRoster.persistOutfit(next, for: character)
+        loadCharacter()
+        veraRoot.position = position
+        plantedPosition = position
+        yaw = savedYaw
+        veraRoot.orientation = GardenReality.yaw(savedYaw)
+        play(clip: clipAnimations[clip] == nil ? "idle" : clip)
+        if character.dressPickerEnabled && outfit.supportsDressColorPresets { applyDress(dress) }
+        celShading.apply(to: [world])
     }
 
     func setCharacter(_ next: GardenRoster.Character) {
@@ -1085,6 +1126,7 @@ final class GardenSceneController {
         let position = veraRoot.position
         let savedYaw = yaw
         character = next
+        outfit = GardenRoster.restoreOutfit(for: next)
         persistRoster()
         loadCharacter()
         veraRoot.position = position
@@ -1092,14 +1134,32 @@ final class GardenSceneController {
         yaw = savedYaw
         veraRoot.orientation = GardenReality.yaw(savedYaw)
         play(clip: clipAnimations[clip] == nil ? "idle" : clip)
-        if character.dressPickerEnabled { applyDress(dress) }
+        if character.dressPickerEnabled && outfit.supportsDressColorPresets { applyDress(dress) }
         swapReadingProp()
+        celShading.apply(to: [world])
     }
 
     func setStage(_ next: GardenRoster.Stage) {
         guard next != stage else { return }
         let waypoint = machine.snapshot.waypoint
         let clip = currentClip
+        // Capture the furniture relationship BEFORE anything is torn down.
+        let wasWalking = walkTimer != nil || pendingWalkWaypoint != nil
+        let routineWasActive = routine.pending || routineWork != nil
+        let anchorBefore = occupyAnchor
+        let clipsBefore = [clip, restoreClip, machine.snapshot.clip]
+        let heldTeacup = holdingTeacup
+        let heldBook = holdingBook
+        let positionBefore = (x: Double(veraRoot.position.x), z: Double(veraRoot.position.z))
+        // Drop any in-flight walk, turn, approach, or one-shot aimed at the old
+        // stage's anchors so nothing drags her back to the old coordinates.
+        stopWalking(plant: false)
+        cancelAutonomousWork()
+        clipFinishWork?.cancel()
+        clipFinishWork = nil
+        sunriseActive = false
+        cancelTeaSip()
+        stopStandLock()
         stage = next
         persistRoster()
         clearStageNodes()
@@ -1110,11 +1170,72 @@ final class GardenSceneController {
         lighting.resetOutdoorLights()
         lighting.setIndoor(!stage.isOutdoor)
         placeOutdoorLightsIfNeeded()
-        if let point = layout.waypoints[waypoint]?.position ?? layout.waypoints["wp_center"]?.position {
-            veraRoot.position = SIMD3(Float(point.x), 0, Float(point.z))
-            plantedPosition = veraRoot.position
+        let placement = GardenStageSwitch.plan(
+            occupyAnchor: anchorBefore,
+            currentClip: clipsBefore[0],
+            restoreClip: clipsBefore[1],
+            snapshotClip: clipsBefore[2],
+            position: positionBefore,
+            waypoint: waypoint,
+            newLayout: layout)
+        switch placement {
+        case .seat(let seat, let anchorID):
+            if let anchor = layout.anchors[anchorID] {
+                // Same convention as occupy(): root stays on the floor (y = 0);
+                // the seated clip lowers the hips onto the cushion.
+                occupyAnchor = anchorID
+                veraRoot.position = SIMD3(Float(anchor.position.x), 0, Float(anchor.position.z))
+                plantedPosition = veraRoot.position
+                yaw = anchor.rotationY
+                veraRoot.orientation = GardenReality.yaw(yaw)
+                machine.noteStageRelocation(waypoint: seat.waypoint, clip: nil)
+                var seatedClip = seat.clip
+                if seat == .chair, clip == GardenTeaSip.clipID, clipAnimations[clip] != nil {
+                    seatedClip = clip
+                } else if clipAnimations[seat.clip] == nil {
+                    seatedClip = clipAnimations[clip] == nil ? "idle" : clip
+                }
+                restoreClip = seat.clip
+                play(clip: seatedClip)
+                if seat == .chair, heldTeacup || machine.snapshot.teacupAttached {
+                    attachTeacup()
+                    scheduleTeaSipIfNeeded()
+                }
+                if seat == .lounge, heldBook || machine.snapshot.hold == .book {
+                    pickBook()
+                    setBook(open: true)
+                }
+            } else {
+                standAfterStageSwitch(x: GardenStageSwitch.center(of: layout).x,
+                                      z: GardenStageSwitch.center(of: layout).z)
+            }
+        case .stand(let x, let z, let center):
+            let seatedOrBusy = anchorBefore != nil
+                || GardenStageSwitch.seat(occupyAnchor: nil, clips: clipsBefore) != nil
+                || GardenStageSwitch.isNonSeatInteraction(occupyAnchor: anchorBefore, clips: clipsBefore)
+                || wasWalking
+                || clip.hasPrefix("sit_")
+            if seatedOrBusy {
+                standAfterStageSwitch(x: x, z: z, waypoint: center ? "wp_center" : waypoint)
+            } else {
+                veraRoot.position = SIMD3(Float(x), 0, Float(z))
+                plantedPosition = veraRoot.position
+                if center { machine.noteStageRelocation(waypoint: "wp_center", clip: nil) }
+                play(clip: clipAnimations[clip] == nil ? "idle" : clip)
+            }
         }
-        play(clip: clipAnimations[clip] == nil ? "idle" : clip)
+        startStandLock()
+        gestures.noteClipChanged()
+        // Cancelling autonomous work above stopped the calm routine; restart it
+        // from the pose she now holds so it keeps cycling on the new stage.
+        if routineWasActive, machine.snapshot.activity == .roam, !userOverride, !lock.pausesRoutine {
+            let seatedNow = GardenStageSwitch.seat(occupyAnchor: occupyAnchor, clips: [currentClip])
+            switch seatedNow {
+            case .chair: startRoutine(.sitTea)
+            case .lounge: startRoutine(.sitLounge)
+            case nil: startRoutine(.standAfterIdle)
+            }
+        }
         applyCamera(animated: true)
         applyAtmosphere(
             sample: GardenLighting.sample(hourValue: lighting.resolvedHour, mode: lighting.mode, evenLight: lighting.evenLight),
@@ -1123,20 +1244,94 @@ final class GardenSceneController {
         rain.apply(rain: stage.showsRainStreaks ? ambience.rain : 0, animated: true)
         apartmentFiller.setVisible(GardenApartmentFiller.isVisible(stage: stage))
         cloth.setBreeze(ambience.breeze, outdoor: stage.isOutdoor)
+        celShading.apply(to: [world])
+    }
+
+    /// Stage switch fallback: detach from any furniture, put held props back on
+    /// the new stage, and stand idle on the floor.
+    private func standAfterStageSwitch(x: Double, z: Double, waypoint: String = "wp_center") {
+        occupyAnchor = nil
+        if machine.snapshot.teacupAttached || machine.snapshot.hold != .none
+            || machine.snapshot.clip.hasPrefix("sit_") || holdingTeacup || holdingBook {
+            run(machine.standFromSeat())
+        }
+        holdingTeacup = false
+        holdingBook = false
+        releaseTeacup()
+        releaseBook()
+        veraRoot.position = SIMD3(Float(x), 0, Float(z))
+        plantedPosition = veraRoot.position
+        machine.noteStageRelocation(waypoint: waypoint, clip: "idle")
+        restoreClip = "idle"
+        play(clip: "idle")
     }
 
     func setSpeaking(_ on: Bool) {
         speaking = on
         face.setSpeaking(on)
-        if !on { face.setSpeech(level: 0, snippet: "") }
+        gestures.setSpeaking(on)
+        pipEye.setSpeaking(on)
+        if !on {
+            face.setFormants(.zero)
+            face.setSpeech(level: 0, snippet: "")
+            pipEye.setSpeech(level: 0)
+        }
+    }
+
+    nonisolated func feedSpeechPCM(_ buffer: AVAudioPCMBuffer) {
+        gestures.feedSpeechPCM(buffer)
+    }
+
+    private func tickGestures(deltaTime: Double) {
+        let isSeated = currentClip.hasPrefix("sit_") || occupyAnchor != nil
+        let canGesture = walkTimer == nil && currentClip != "walk" && !sippingTea && !sunriseActive
+        gestures.tick(
+            deltaTime: deltaTime,
+            isSeated: isSeated,
+            canGesture: canGesture,
+            plantedPosition: plantedPosition,
+            yaw: yaw,
+            pausePlayback: { [weak self] in self?.playback?.pause() },
+            resumePlayback: { [weak self] in self?.playback?.resume() }
+        )
     }
 
     func setSpeech(level: Float, snippet: String) {
         face.setSpeech(level: level, snippet: snippet)
+        pipEye.setSpeech(level: level)
+    }
+
+    func setFormants(_ weights: FormantWeights) {
+        face.setFormants(weights)
+        pipEye.setFormants(weights)
+    }
+
+    static let lookUpOnTypingKey = "veraCity.voice.lookUpOnTyping"
+
+    var lookUpOnTypingEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.lookUpOnTypingKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: Self.lookUpOnTypingKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.lookUpOnTypingKey)
+            if !newValue { attentionUntil = Date() }
+        }
+    }
+
+    var formantLipSyncEnabled: Bool {
+        get { face.formantLipSyncEnabled }
+        set { face.formantLipSyncEnabled = newValue }
+    }
+
+    var talkingGesturesEnabled: Bool {
+        get { gestures.isEnabled }
+        set { gestures.isEnabled = newValue }
     }
 
     /// Chat typing: look up toward the camera. No mouse-cursor tracking.
     func noteTyping() {
+        guard lookUpOnTypingEnabled else { return }
         attentionUntil = Date().addingTimeInterval(2.6)
     }
 
@@ -1154,6 +1349,8 @@ final class GardenSceneController {
     }
 
     private func tickAttention() {
+        pipEye.tick()
+        guard !gestures.isOverridingPose else { return }
         let want: Float = Date() < attentionUntil ? 1 : 0
         lookAmount += (want - lookAmount) * 0.16
         if lookAmount < 0.01, want == 0 {
@@ -1176,7 +1373,10 @@ final class GardenSceneController {
 
     private func swapReadingProp() {
         let rest = layout.anchors["book_rest"] ?? layout.anchors["tablet_rest"]
-        bookNode?.removeFromParent()
+        if let oldBook = bookNode {
+            celShading.clearCache(under: oldBook)
+            oldBook.removeFromParent()
+        }
         let node = GardenAssetLoader.loadEntity(asset: character.readingPropFile) {
             GardenAssetLoader.placeholderProp(id: character.readingPropID)
         }
@@ -1194,17 +1394,22 @@ final class GardenSceneController {
             pickBook()
             setBook(open: true)
         }
+        celShading.apply(to: [node])
     }
 
     private func clearStageNodes() {
         for (_, node) in propNodes {
+            celShading.clearCache(under: node)
             node.removeFromParent()
         }
         propNodes.removeAll()
         teacupNode = nil
         bookNode = nil
         for id in ["lamp_west", "lamp_east", "lamp_back", GardenLantern.propID] {
-            world.findEntity(named: id)?.removeFromParent()
+            if let item = world.findEntity(named: id) {
+                celShading.clearCache(under: item)
+                item.removeFromParent()
+            }
         }
     }
 
@@ -1260,6 +1465,7 @@ final class GardenSceneController {
             swayEnabled = UserDefaults.standard.bool(forKey: GardenSway.defaultsKey)
         }
         dress = GardenWardrobe.preset(raw: UserDefaults.standard.string(forKey: GardenWardrobe.defaultsKey))
+        outfit = GardenRoster.restoreOutfit(for: character)
         if UserDefaults.standard.object(forKey: GardenCat.defaultsKey) != nil {
             catVisible = UserDefaults.standard.bool(forKey: GardenCat.defaultsKey)
         }
@@ -1424,6 +1630,9 @@ final class GardenSceneController {
     }
 
     private func applyDress(_ preset: GardenWardrobe.Preset) {
+        let wasCel = celShading.mode == .cel
+        if wasCel { celShading.setTemporaryPBR(on: veraRoot) }
+        defer { if wasCel { celShading.refreshMaterials(under: veraRoot) } }
         let vroidDress = GardenAssetLoader.hasVRoidDress(veraRoot)
         GardenAssetLoader.walk(veraRoot) { entity in
             guard var model = entity.components[ModelComponent.self] else { return }
@@ -1474,7 +1683,7 @@ final class GardenSceneController {
     private func containsVera(_ entity: Entity) -> Bool {
         var current: Entity? = entity
         while let item = current {
-            if item === veraRoot || item.name == "Vera" || item.name == "Mia" { return true }
+            if item === veraRoot || GardenRoster.Character.allCases.contains(where: { $0.menuTitle == item.name }) { return true }
             current = item.parent
         }
         return false

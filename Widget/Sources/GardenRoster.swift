@@ -9,23 +9,117 @@ enum GardenRoster {
     enum Character: String, CaseIterable, Sendable {
         case vera
         case mia
+        case pip
+        case mike
 
         var menuTitle: String {
             switch self {
             case .vera: return "Vera"
             case .mia: return "Mia"
+            case .pip: return "Pip"
+            case .mike: return "Mike"
             }
         }
 
         var clipPrefix: String { rawValue }
         var dressPickerEnabled: Bool { self == .vera }
         var readingPropFile: String {
-            self == .mia ? "prop_tablet.usdz" : "prop_hinged_book.usdz"
+            (self == .mia || self == .pip) ? "prop_tablet.usdz" : "prop_hinged_book.usdz"
         }
         var readingPropID: String {
-            self == .mia ? "prop_tablet" : "prop_hinged_book"
+            (self == .mia || self == .pip) ? "prop_tablet" : "prop_hinged_book"
         }
-        var usesBookHinge: Bool { self == .vera }
+        var usesBookHinge: Bool { self == .vera || self == .mike }
+    }
+
+    enum Outfit: String, CaseIterable, Identifiable, Sendable {
+        // Vera
+        case veraWhiteDress
+        case veraLavenderNightgown
+        case veraAthletic
+        // Mia
+        case miaWhiteUniform
+        case miaY2K
+        case miaCyberSuit
+        // Mike
+        case mikeSuitShirt
+        case mikeSinglet
+        case mikeSaiyan
+        // Pip
+        case pipChassis
+
+        var id: String { rawValue }
+
+        var character: Character {
+            switch self {
+            case .veraWhiteDress, .veraLavenderNightgown, .veraAthletic: return .vera
+            case .miaWhiteUniform, .miaY2K, .miaCyberSuit: return .mia
+            case .mikeSuitShirt, .mikeSinglet, .mikeSaiyan: return .mike
+            case .pipChassis: return .pip
+            }
+        }
+
+        var menuTitle: String {
+            switch self {
+            case .veraWhiteDress: return "White Dress"
+            case .veraLavenderNightgown: return "Lavender Nightgown"
+            case .veraAthletic: return "Athletic"
+            case .miaWhiteUniform: return "White Uniform"
+            case .miaY2K: return "Y2K"
+            case .miaCyberSuit: return "Cyber-Suit"
+            case .mikeSuitShirt: return "Shirt & Tie"
+            case .mikeSinglet: return "Wrestling Singlet"
+            case .mikeSaiyan: return "Saiyan Armor"
+            case .pipChassis: return "Workshop Chassis"
+            }
+        }
+
+        var assetPath: String {
+            switch self {
+            case .veraWhiteDress: return "usdz/animations/vera_idle.usdz"
+            case .veraLavenderNightgown: return "usdz/outfits/vera_outfit_nightgown.usdz"
+            case .veraAthletic: return "usdz/outfits/vera_outfit_athletic.usdz"
+            case .miaWhiteUniform: return "mia/animations/usdz/mia_idle.usdz"
+            case .miaY2K: return "mia/outfits/mia_outfit_y2k.usdz"
+            case .miaCyberSuit: return "mia/outfits/mia_outfit_cybersuit.usdz"
+            case .mikeSuitShirt: return "mike/outfits/mike_outfit_suit_shirt.usdz"
+            case .mikeSinglet: return "mike/outfits/mike_outfit_singlet.usdz"
+            case .mikeSaiyan: return "mike/outfits/mike_outfit_saiyan.usdz"
+            case .pipChassis: return "pip/animations/usdz/pip_idle.usdz"
+            }
+        }
+
+        var supportsDressColorPresets: Bool { self == .veraWhiteDress }
+    }
+
+    static func outfits(for character: Character) -> [Outfit] {
+        Outfit.allCases.filter { $0.character == character }
+    }
+
+    static func defaultOutfit(for character: Character) -> Outfit {
+        switch character {
+        case .vera: return .veraWhiteDress
+        case .mia: return .miaWhiteUniform
+        case .mike: return .mikeSuitShirt
+        case .pip: return .pipChassis
+        }
+    }
+
+    static func outfitKey(for character: Character) -> String {
+        "veraCity.wardrobe.outfit.\(character.rawValue)"
+    }
+
+    static func restoreOutfit(for character: Character, defaults: UserDefaults = .standard) -> Outfit {
+        if let raw = defaults.string(forKey: outfitKey(for: character)),
+           let parsed = Outfit(rawValue: raw),
+           parsed.character == character {
+            return parsed
+        }
+        return defaultOutfit(for: character)
+    }
+
+    static func persistOutfit(_ outfit: Outfit, for character: Character, defaults: UserDefaults = .standard) {
+        defaults.set(outfit.rawValue, forKey: outfitKey(for: character))
     }
 
     enum Stage: String, CaseIterable, Sendable {
@@ -87,10 +181,11 @@ enum GardenRoster {
     }
 
     static func idleAsset(character: Character) -> String {
-        switch character {
-        case .vera: return "usdz/animations/vera_idle.usdz"
-        case .mia: return "mia/animations/usdz/mia_idle.usdz"
-        }
+        defaultOutfit(for: character).assetPath
+    }
+
+    static func idleAsset(character: Character, outfit: Outfit) -> String {
+        outfit.character == character ? outfit.assetPath : defaultOutfit(for: character).assetPath
     }
 
     static let miaAnimationFiles = [

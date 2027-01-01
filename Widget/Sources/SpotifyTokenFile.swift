@@ -1,8 +1,9 @@
 import Foundation
 
-/// File-backed Spotify OAuth credentials. The rebuilt app is ad-hoc signed, so
-/// any Keychain read pops a macOS password dialog. Everything Spotify needs
-/// lives in this `0600` file instead.
+/// File-backed Spotify OAuth credentials. Everything Spotify needs lives in
+/// this `0600` file under Application Support/VeraCity. If an older install
+/// stored credentials in the macOS Keychain, `loadOrMigrate` copies them once
+/// and never touches Keychain again.
 enum SpotifyTokenFile {
     static let directoryName = "VeraCity"
     static let fileName = "spotify_tokens.json"
@@ -21,6 +22,8 @@ enum SpotifyTokenFile {
             !refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
+
+    private static var attemptedDefaultMigration = false
 
     static func directory(base: URL? = nil) -> URL {
         let root = base ?? FileManager.default.urls(for: .applicationSupportDirectory,
@@ -44,8 +47,12 @@ enum SpotifyTokenFile {
     }
 
     static func loadRecord(base: URL? = nil) -> Record? {
-        guard let raw = load(base: base),
-              let data = raw.data(using: .utf8),
+        guard let raw = load(base: base) else { return nil }
+        return parseRecord(from: raw)
+    }
+
+    static func parseRecord(from raw: String) -> Record? {
+        guard let data = raw.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
         let expires: Date?
@@ -59,6 +66,64 @@ enum SpotifyTokenFile {
             accessToken: json["accessToken"] as? String ?? "",
             refreshToken: json["refreshToken"] as? String ?? "",
             expiresAt: expires)
+    }
+
+    /// Prefer the private file. When either `clientID` or `refreshToken` is
+    /// missing from the file, run a one-time migration from Keychain and write
+    /// the combined record back to disk so future reads never touch Keychain.
+    static func loadOrMigrate(
+        clientIDFromKeychain: () -> String,
+        tokensJSONFromKeychain: () -> String,
+        base: URL? = nil
+    ) -> Record? {
+        var record = loadRecord(base: base) ?? Record(
+            clientID: "", accessToken: "", refreshToken: "", expiresAt: nil)
+        if record.hasClientID && record.hasRefreshToken {
+            return record
+        }
+        if base == nil && attemptedDefaultMigration {
+            return (record.hasClientID || record.hasRefreshToken) ? record : nil
+        }
+        if base == nil { attemptedDefaultMigration = true }
+
+        var changed = false
+        if !record.hasClientID {
+            let migratedID = clientIDFromKeychain().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !migratedID.isEmpty {
+                record.clientID = migratedID
+                changed = true
+            }
+        }
+        if !record.hasRefreshToken {
+            let rawTokens = tokensJSONFromKeychain().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawTokens.isEmpty, let parsed = parseRecord(from: rawTokens) {
+                if !record.hasClientID && parsed.hasClientID {
+                    record.clientID = parsed.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    changed = true
+                }
+                if parsed.hasRefreshToken {
+                    record.accessToken = parsed.accessToken
+                    record.refreshToken = parsed.refreshToken
+                    record.expiresAt = parsed.expiresAt
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            _ = saveRecord(record, base: base)
+        }
+        return (record.hasClientID || record.hasRefreshToken) ? record : nil
+    }
+
+    /// Clear OAuth tokens (e.g. after `invalid_grant`) while keeping `clientID`.
+    @discardableResult
+    static func clearTokens(base: URL? = nil) -> Bool {
+        var record = loadRecord(base: base) ?? Record(
+            clientID: "", accessToken: "", refreshToken: "", expiresAt: nil)
+        record.accessToken = ""
+        record.refreshToken = ""
+        record.expiresAt = nil
+        return saveRecord(record, base: base)
     }
 
     @discardableResult

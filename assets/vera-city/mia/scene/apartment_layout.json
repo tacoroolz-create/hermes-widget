@@ -4,16 +4,16 @@
   "coordinateSystem": {
     "upAxis": "Y",
     "handedness": "right",
-    "note": "Same schema, prop IDs, anchors, and waypoint graph as garden_layout.json. Synthwave apartment meshes replace the garden furniture."
+    "note": "SceneKit Y-up. Positions are [x, y, z]. rotationY is radians about +Y, applied to the asset as exported. All USDZ assets in mia/scene/usdz/ have real-world meter scale and floor-clamping (Y=0) baked in, so prop scale is 1.0. Apartment walls sit on -X (left) and -Z (back with neon shelf), open toward +X/+Z camera."
   },
   "reference": {
-    "veraHeightMeters": 1.7,
+    "veraHeightMeters": 1.6,
     "veraPosition": [
-      -0.95,
-      0.0,
-      1.55
+      -0.35,
+      0,
+      1.45
     ],
-    "veraRotationY": 0.0
+    "veraRotationY": 0
   },
   "camera": {
     "name": "establishing_three_quarter",
@@ -28,254 +28,257 @@
       -0.1
     ],
     "fovDegrees": 50.7,
-    "note": "Matches the establishing panel of garden_assembly_preview.png (Blender 38 mm lens on a 36 mm sensor)."
+    "note": "Matches garden_layout.json establishing camera so Garden and Synthwave Apartment swap seamlessly."
   },
   "props": [
     {
-      "id": "garden_stage",
-      "asset": "mia/scene/usdz/apartment_stage.usdz",
-      "sourceGlb": "tea-garden-stage.glb",
+      "id": "apartment_stage",
+      "asset": "usdz/apartment_stage.usdz",
+      "sourceGlb": "apartment/mia_apartment_stage.glb",
       "position": [
-        0.0,
-        -0.8125,
-        -0.0
+        0,
+        0,
+        0
       ],
-      "rotationY": 0.0,
-      "scale": 5.0,
-      "note": "Synthwave apartment stage. Same footprint as the tea garden so anchors and waypoints stay aligned."
+      "rotationY": 0,
+      "scale": 1,
+      "note": "Baked 4.5x scale, +90 deg Y rotation (walls on -X and -Z), interior walkable floor at Y=0 (~7.44 m x 7.88 m)."
     },
     {
       "id": "prop_tea_table",
-      "asset": "mia/scene/usdz/prop_scifi_table.usdz",
-      "sourceGlb": "prop-tea-table.glb",
+      "asset": "usdz/prop_scifi_table.usdz",
+      "sourceGlb": "props/scifi_table.glb",
       "position": [
-        -1.75,
-        0.0,
-        -0.3
+        -1.55,
+        0,
+        -0.45
       ],
-      "rotationY": 0.0,
-      "scale": 0.40513
+      "rotationY": 0,
+      "scale": 1,
+      "note": "Sci-fi table; tabletop height 0.73 m."
     },
     {
       "id": "chair_vera",
-      "asset": "mia/scene/usdz/prop_scifi_chair.usdz",
-      "sourceGlb": "prop-garden-chair.glb",
+      "asset": "usdz/prop_scifi_chair.usdz",
+      "sourceGlb": "props/scifi_chair.glb",
       "position": [
-        -2.75,
-        0.0,
-        -0.3
+        -2.58,
+        0,
+        -0.45
       ],
       "rotationY": 1.570796,
-      "scale": 0.43478,
-      "note": "West of the tea table, faces +X toward the table."
+      "scale": 1,
+      "note": "West of the sci-fi table, faces +X toward the table. Seat height 0.458 m."
     },
     {
       "id": "chair_guest",
-      "asset": "mia/scene/usdz/prop_scifi_chair.usdz",
-      "sourceGlb": "prop-garden-chair.glb",
+      "asset": "usdz/prop_scifi_chair.usdz",
+      "sourceGlb": "props/scifi_chair.glb",
       "position": [
-        -0.75,
-        0.0,
-        -0.3
+        -0.52,
+        0,
+        -0.45
       ],
       "rotationY": -1.570796,
-      "scale": 0.43478,
-      "note": "East of the tea table, faces -X toward the table."
+      "scale": 1,
+      "note": "East of the sci-fi table, faces -X toward the table. Seat height 0.458 m."
     },
     {
       "id": "prop_chaise_lounge",
-      "asset": "mia/scene/usdz/prop_scifi_lounge.usdz",
-      "sourceGlb": "prop-chaise-lounge.glb",
+      "asset": "usdz/prop_scifi_lounge.usdz",
+      "sourceGlb": "props/scifi_lounge.glb",
       "position": [
-        2.35,
-        0.0,
-        -0.55
+        2.15,
+        0,
+        -0.95
       ],
-      "rotationY": 0.0,
-      "scale": 0.85957,
-      "note": "Length along Z; head/back at -Z end, foot at +Z end."
+      "rotationY": 0,
+      "scale": 1,
+      "note": "Length along Z; head/back at -Z end, foot at +Z end. Seat height 0.442 m."
     },
     {
       "id": "prop_side_stool",
-      "asset": "mia/scene/usdz/prop_scifi_side_table.usdz",
-      "sourceGlb": "prop-side-stool.glb",
+      "asset": "usdz/prop_scifi_side_table.usdz",
+      "sourceGlb": "props/scifi_side_table.glb",
       "position": [
-        3.18,
-        0.0,
-        -1.02
+        3.02,
+        0,
+        -1.35
       ],
-      "rotationY": 0.0,
-      "scale": 0.23531
+      "rotationY": 0,
+      "scale": 1,
+      "note": "Beside the lounge; tabletop height 0.47 m."
     },
     {
       "id": "prop_vintage_radio",
-      "asset": "mia/scene/usdz/prop_boombox.usdz",
-      "sourceGlb": "prop-vintage-radio.glb",
+      "asset": "usdz/prop_boombox.usdz",
+      "sourceGlb": "props/boombox.glb",
       "position": [
-        -1.77,
-        0.72,
-        -0.47
+        -1.55,
+        0.73,
+        -0.78
       ],
-      "rotationY": 0.0,
-      "scale": 0.14039,
-      "note": "On the tabletop, dial faces +Z (front of garden)."
+      "rotationY": 0,
+      "scale": 1,
+      "note": "On the sci-fi tabletop, facing +Z."
     },
     {
       "id": "prop_teapot",
-      "asset": "mia/scene/usdz/prop_scifi_carafe.usdz",
-      "sourceGlb": "prop-teapot.glb",
+      "asset": "usdz/prop_scifi_carafe.usdz",
+      "sourceGlb": "props/scifi_carafe.glb",
       "position": [
-        -1.92,
-        0.72,
-        -0.17
+        -1.8,
+        0.73,
+        -0.35
       ],
-      "rotationY": 3.490659,
-      "scale": 0.12601
+      "rotationY": 0.4,
+      "scale": 1
     },
     {
       "id": "prop_teacup",
-      "asset": "mia/scene/usdz/prop_scifi_mug.usdz",
-      "sourceGlb": "prop-teacup.glb",
+      "asset": "usdz/prop_scifi_mug.usdz",
+      "sourceGlb": "props/scifi_mug.glb",
       "position": [
-        -1.56,
-        0.72,
-        -0.16
+        -1.95,
+        0.73,
+        -0.52
       ],
-      "rotationY": -1.047198,
-      "scale": 0.04921
+      "rotationY": -0.8,
+      "scale": 1
     },
     {
       "id": "prop_hinged_book",
-      "asset": "mia/scene/usdz/prop_tablet.usdz",
-      "sourceGlb": "prop-book-hinged.glb",
+      "asset": "usdz/prop_tablet.usdz",
+      "sourceGlb": "props/tablet.glb",
       "position": [
-        3.1126,
+        3.02,
         0.47,
-        -1.02
+        -1.35
       ],
-      "rotationY": 0.0,
-      "scale": 1.01852,
-      "note": "Layout slot for the reading prop. Runtime swaps in prop_tablet.usdz for Mia and prop_hinged_book.usdz for Vera."
+      "rotationY": -0.25,
+      "scale": 1,
+      "note": "Flat sci-fi tablet resting on the side table, screen facing +Y."
     }
   ],
   "anchors": {
+    "center": {
+      "position": [
+        -0.35,
+        0,
+        1.45
+      ],
+      "rotationY": 0,
+      "facing": "+Z, toward front camera"
+    },
     "chair_seat": {
       "position": [
-        -2.75,
+        -2.58,
         0.458,
-        -0.3
+        -0.45
       ],
       "rotationY": 1.570796,
       "seatHeight": 0.458,
-      "facing": "+X, toward the tea table",
+      "facing": "+X, toward the sci-fi table",
       "chair": "chair_vera",
-      "note": "Vera seated in chair_vera. rotationY is the yaw to apply to Vera (default facing +Z)."
-    },
-    "radio_stand": {
-      "position": [
-        -1.75,
-        0.0,
-        0.85
-      ],
-      "rotationY": 3.141593,
-      "facing": "-Z, toward the tea table and radio dial",
-      "note": "Vera standing on the front (+Z) side of the tea table to reach the radio dial."
-    },
-    "lounge_seat": {
-      "position": [
-        2.35,
-        0.446,
-        -0.6
-      ],
-      "rotationY": 0.0,
-      "seatHeight": 0.446,
-      "facing": "+Z, toward the foot of the chaise",
-      "note": "Vera reclined on the chaise; head toward the backrest (-Z), feet toward +Z. Seat cushion top is 0.446 m; the folded blanket over the foot end rises to about 0.49 m."
-    },
-    "teacup_rest": {
-      "position": [
-        -1.56,
-        0.72,
-        -0.16
-      ],
-      "rotationY": -1.047198,
-      "scale": 0.04921,
-      "note": "Tabletop resting transform of prop_teacup (origin at bottom center)."
-    },
-    "book_rest": {
-      "position": [
-        3.1126,
-        0.47,
-        -1.02
-      ],
-      "rotationY": 0.0,
-      "scale": 1.01852,
-      "note": "Resting transform of prop_hinged_book on the side stool. Origin is the BookRoot spine; the book is closed."
-    },
-    "center": {
-      "position": [
-        -0.95,
-        0.0,
-        1.55
-      ],
-      "rotationY": 0.0
+      "note": "Character seated in chair_vera."
     },
     "tea_chair": {
       "position": [
-        -2.75,
+        -2.58,
         0.458,
-        -0.3
+        -0.45
       ],
       "rotationY": 1.570796,
       "seatHeight": 0.458,
-      "facing": "+X, toward the tea table",
-      "chair": "chair_vera",
-      "note": "Vera seated in chair_vera. rotationY is the yaw to apply to Vera (default facing +Z)."
+      "facing": "+X, toward the sci-fi table",
+      "chair": "chair_vera"
     },
     "tea_chair_stand": {
       "position": [
-        -2.75,
-        0.0,
-        0.95
+        -2.58,
+        0,
+        0.65
       ],
-      "rotationY": 1.570796
+      "rotationY": 0,
+      "facing": "+Z"
+    },
+    "radio_stand": {
+      "position": [
+        -1.55,
+        0,
+        0.55
+      ],
+      "rotationY": 3.141593,
+      "facing": "-Z, toward the sci-fi table and boombox",
+      "note": "Character standing on the front (+Z) side of the table to reach the boombox."
     },
     "radio": {
       "position": [
-        -1.77,
-        0.72,
-        -0.47
+        -1.55,
+        0,
+        0.55
       ],
-      "rotationY": 0.0
+      "rotationY": 3.141593,
+      "facing": "-Z, toward the boombox"
+    },
+    "lounge_seat": {
+      "position": [
+        2.15,
+        0.442,
+        -0.95
+      ],
+      "rotationY": 0,
+      "seatHeight": 0.442,
+      "facing": "+Z, toward the foot of the lounge",
+      "note": "Character reclined on the sci-fi lounge; head at -Z, feet toward +Z."
     },
     "chaise_lounge": {
       "position": [
-        2.35,
-        0.446,
-        -0.6
+        2.15,
+        0.442,
+        -0.95
       ],
-      "rotationY": 0.0,
-      "seatHeight": 0.446,
-      "facing": "+Z, toward the foot of the chaise",
-      "note": "Vera reclined on the chaise; head toward the backrest (-Z), feet toward +Z. Seat cushion top is 0.446 m; the folded blanket over the foot end rises to about 0.49 m."
+      "rotationY": 0,
+      "seatHeight": 0.442,
+      "facing": "+Z, toward the foot of the lounge"
     },
     "chaise_stand": {
       "position": [
-        1.4,
-        0.0,
-        -0.2
+        1.15,
+        0,
+        -0.45
       ],
-      "rotationY": 0.0
+      "rotationY": 0,
+      "facing": "+Z"
+    },
+    "teacup_rest": {
+      "position": [
+        -1.95,
+        0.73,
+        -0.52
+      ],
+      "rotationY": -0.8,
+      "scale": 1,
+      "note": "Tabletop resting transform of prop_scifi_mug (origin at bottom center)."
+    },
+    "book_rest": {
+      "position": [
+        3.02,
+        0.47,
+        -1.35
+      ],
+      "rotationY": -0.25,
+      "scale": 1,
+      "note": "Resting transform of prop_tablet on the sci-fi side table."
     },
     "tablet_rest": {
       "position": [
-        3.1126,
+        3.02,
         0.47,
-        -1.02
+        -1.35
       ],
-      "rotationY": 0.0,
-      "scale": 1.01852,
-      "note": "Resting transform of prop_hinged_book on the side stool. Origin is the BookRoot spine; the book is closed."
+      "rotationY": -0.25,
+      "scale": 1
     }
   },
   "waypoints": {
@@ -283,49 +286,49 @@
       {
         "id": "wp_center",
         "position": [
-          -0.95,
-          0.0,
-          1.55
+          -0.35,
+          0,
+          1.45
         ]
       },
       {
         "id": "wp_chair",
         "position": [
-          -2.75,
-          0.0,
-          0.95
+          -2.58,
+          0,
+          0.65
         ]
       },
       {
         "id": "wp_radio",
         "position": [
-          -1.75,
-          0.0,
-          1.0
+          -1.55,
+          0,
+          0.55
         ]
       },
       {
         "id": "wp_lounge",
         "position": [
-          1.4,
-          0.0,
-          -0.2
+          1.15,
+          0,
+          -0.45
         ]
       },
       {
         "id": "wp_flowers",
         "position": [
-          -2.9,
-          0.0,
-          2.3
+          -2.2,
+          0,
+          2.2
         ]
       },
       {
         "id": "wp_path",
         "position": [
-          0.3,
-          0.0,
-          0.2
+          0.35,
+          0,
+          0.25
         ]
       }
     ],
@@ -368,21 +371,28 @@
       ]
     ]
   },
-  "garden_lampposts": [],
   "measured": {
-    "gardenStageSizeMeters": [
-      9.981,
-      3.764,
-      9.749
+    "apartmentStageSizeMeters": [
+      8.128,
+      4.693,
+      9
     ],
-    "teaTableTopHeight": 0.72,
+    "walkableInteriorMeters": [
+      7.44,
+      7.88
+    ],
+    "teaTableTopHeight": 0.73,
     "chairSeatHeight": 0.458,
-    "chaiseLength": 1.72,
-    "chaiseSeatHeight": 0.446,
+    "chaiseLength": 2.039,
+    "chaiseSeatHeight": 0.442,
     "sideStoolTopHeight": 0.47,
-    "radioWidth": 0.28,
-    "teapotHeight": 0.17,
-    "teacupHeight": 0.065,
-    "bookLength": 0.22
+    "radioWidth": 0.34,
+    "teapotHeight": 0.19,
+    "teacupHeight": 0.08,
+    "tabletSizeMeters": [
+      0.24,
+      0.012,
+      0.17
+    ]
   }
 }
