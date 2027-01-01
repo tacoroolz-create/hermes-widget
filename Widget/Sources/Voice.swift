@@ -26,6 +26,15 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// Fires when she finishes speaking a reply — used to resume media that
     /// was paused on the wake word.
     var onDoneSpeaking: (() -> Void)?
+    /// Live speech envelope and the word currently being spoken, for garden
+    /// visemes. Level is 0…1 and falls to 0 as soon as playback stops.
+    var onSpeechFrame: ((Float, String) -> Void)?
+    var onFormantFrame: ((FormantWeights) -> Void)?
+    var onSpeechPCM: ((AVAudioPCMBuffer) -> Void)?
+    private(set) var speechLevel: Float = 0
+    private var speechSnippet = ""
+    private var speechTapInstalled = false
+    private let formantLipSync = FormantLipSync()
     /// The speech timeline's own expression: fired with the reply's dominant
     /// mood when audio actually starts, and with "neutral" when it ends. This
     /// is the voice-mode counterpart to the text-stream `onExpression` — the
@@ -147,7 +156,8 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         // lists live in another process that may have gained one since last
         // launch. Which of the two shapes answers is what decides the sections.
         Voicebox.refresh(voiceboxURL)
-        SpeechService.refreshVoices(voiceboxURL)
+        SpeechService.refreshVoices(resolvedSpeechURL)
+        refreshKokoroHealth(force: true)
         // The engine outlives every reply, and CoreAudio reconfiguring under it
         // — a speaker appearing, the system default changing, Bluetooth waking —
         // silently returns it to the default device. This is the only warning.
@@ -366,9 +376,21 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// server address, different shape on the wire — which one is decided by
     /// the prefix on the voice, because that is what the person picked.
     var speechVoice: String? {
-        guard !voiceboxURL.isEmpty, voiceIdentifier.hasPrefix(Self.kokoroPrefix)
+        guard voiceIdentifier.hasPrefix(Self.kokoroPrefix), !resolvedSpeechURL.isEmpty
         else { return nil }
         return String(voiceIdentifier.dropFirst(Self.kokoroPrefix.count))
+    }
+
+    /// Kokoro's usual local address. Used when a character is set to a
+    /// `kokoro:` voice and the Endpoints field is still empty, so she does
+    /// not silently fall back to the Mac system voice.
+    static let defaultKokoroURL = "http://127.0.0.1:8021"
+
+    var resolvedSpeechURL: String {
+        let saved = voiceboxURL
+        if !saved.isEmpty { return saved }
+        if voiceIdentifier.hasPrefix(Self.kokoroPrefix) { return Self.defaultKokoroURL }
+        return ""
     }
 
     /// Where speech is generated. Empty is `AVSpeechSynthesizer`; anything else
@@ -398,6 +420,56 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         set { UserDefaults.standard.set(newValue, forKey: "voice.stt.command") }
     }
 
+    /// True when a `kokoro:` voice is selected and the speech server answered.
+    private(set) var kokoroReachable = false
+    private var kokoroProbeAt = Date.distantPast
+
+    /// Probe the Kokoro / speech server and start it when a local launcher exists.
+    func refreshKokoroHealth(force: Bool = false) {
+        guard voiceIdentifier.hasPrefix(Self.kokoroPrefix) else {
+            kokoroReachable = false
+            return
+        }
+        if !force, Date().timeIntervalSince(kokoroProbeAt) < 4 { return }
+        kokoroProbeAt = Date()
+        ensureSpeechServers()
+        guard let url = SpeechService.endpoint(resolvedSpeechURL, "v1/audio/voices")
+                ?? SpeechService.endpoint(resolvedSpeechURL, "")
+        else {
+            kokoroReachable = false
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1.6
+        URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in
+            DispatchQueue.main.async {
+                self?.kokoroReachable = response != nil
+            }
+        }.resume()
+    }
+
+    var kokoroStatusLabel: String {
+        guard voiceIdentifier.hasPrefix(Self.kokoroPrefix) else { return "" }
+        if kokoroReachable { return "" }
+        return "Kokoro offline (macOS voice)"
+    }
+
+    /// Common local launchers. Empty when the user starts Kokoro themselves.
+    static func discoveredKokoroCommand() -> String {
+        let home = NSHomeDirectory()
+        let scripts = [
+            "\(home)/kokoro_server.py",
+            "\(home)/kokoro-fastapi/kokoro_server.py",
+            "\(home)/.local/bin/kokoro-server",
+        ]
+        for path in scripts where FileManager.default.isExecutableFile(atPath: path)
+            || FileManager.default.fileExists(atPath: path) {
+            if path.hasSuffix(".py") { return "python3 \(path)" }
+            return path
+        }
+        return ""
+    }
+
     /// Start whichever voice servers have a command and are not already up.
     ///
     /// Called when voice mode starts and again before every line she speaks: a
@@ -406,8 +478,13 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// moment she needs it is cheap — `isRunning` is a field read, and the probe
     /// only happens when we have no process of our own.
     func ensureSpeechServers() {
-        LocalServer.ensure(LocalServer.speaking, command: speakingCommand,
-                           probe: SpeechService.endpoint(voiceboxURL, ""))
+        var command = speakingCommand
+        if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           voiceIdentifier.hasPrefix(Self.kokoroPrefix) {
+            command = Self.discoveredKokoroCommand()
+        }
+        LocalServer.ensure(LocalServer.speaking, command: command,
+                           probe: SpeechService.endpoint(resolvedSpeechURL, ""))
         LocalServer.ensure(LocalServer.listening, command: listeningCommand,
                            probe: SpeechService.endpoint(speechURL, ""))
     }
@@ -487,10 +564,15 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             // say it, which is long enough for a second reply to arrive.
             spoken += 1
             let mine = spoken
-            SpeechService.speak(clean, to: voiceboxURL, voice: named) {
+            SpeechService.speak(clean, to: resolvedSpeechURL, voice: named) {
                 [weak self] audio in
                 guard let self, mine == self.spoken else { return }
-                guard let audio else { return self.speakWithApple(clean) }
+                guard let audio else {
+                    self.kokoroReachable = false
+                    return self.speakWithApple(clean)
+                }
+                self.kokoroReachable = true
+                self.speechSnippet = clean
                 self.play(audio)
             }
             return
@@ -505,6 +587,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
                 [weak self] audio in
                 guard let self, mine == self.spoken else { return }
                 guard let audio else { return self.speakWithApple(clean) }
+                self.speechSnippet = clean
                 self.play(audio)
             }
             return
@@ -518,6 +601,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         let utterance = AVSpeechUtterance(string: clean)
         utterance.voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier)
         liveUtterance = utterance
+        speechSnippet = clean
         guard !outputUID.isEmpty else {
             synth.speak(utterance)   // the system default, chosen on purpose
             return
@@ -595,6 +679,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             self.finishOutput()
         }
 
+        speechSnippet = utterance.speechString
         synth.write(utterance) { [weak self] buffer in
             guard let pcm = buffer as? AVAudioPCMBuffer else { return }
             // The callback is not promised a queue, and everything it touches
@@ -646,6 +731,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         }
         speechLength = Double(sound.length) / sound.processingFormat.sampleRate
         speechStart = Date()
+        installSpeechTap()
         NSLog(String(format: "voice: playing %.2fs @ %.0f Hz out of %@ (hardware %.0f Hz)",
                      speechLength, sound.processingFormat.sampleRate,
                      outputUID.isEmpty ? "the system default" : outputUID,
@@ -674,7 +760,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
                 return finishOutput()   // device gone or busy; say nothing
             }
             player.play()
+            installSpeechTap()
         }
+        publishSpeech(level: Self.envelope(pcm))
         queued += 1
         player.scheduleBuffer(pcm, at: nil, options: [],
                               completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -718,6 +806,67 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
             try? FileManager.default.removeItem(at: playbackFile)
             self.playbackFile = nil
         }
+        removeSpeechTap()
+        publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
+    }
+
+    private func installSpeechTap() {
+        guard !speechTapInstalled else { return }
+        formantLipSync.reset()
+        let mixer = output.mainMixerNode
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: mixer.outputFormat(forBus: 0)) {
+            [weak self] buffer, _ in
+            let level = Self.envelope(buffer)
+            let formants = self?.formantLipSync.process(buffer: buffer)
+            self?.onSpeechPCM?(buffer)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.publishSpeech(level: level)
+                if let formants {
+                    self.publishFormants(formants)
+                }
+            }
+        }
+        speechTapInstalled = true
+    }
+
+    private func removeSpeechTap() {
+        guard speechTapInstalled else { return }
+        output.mainMixerNode.removeTap(onBus: 0)
+        speechTapInstalled = false
+        formantLipSync.reset()
+    }
+
+    private func publishSpeech(level: Float, text: String? = nil) {
+        if let text { speechSnippet = text }
+        speechLevel = speaking ? max(0, min(1, level)) : 0
+        onSpeechFrame?(speechLevel, speechSnippet)
+    }
+
+    private func publishFormants(_ weights: FormantWeights) {
+        onFormantFrame?(speaking ? weights : .zero)
+    }
+
+    private static func envelope(_ buffer: AVAudioPCMBuffer) -> Float {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return 0 }
+        if let channels = buffer.floatChannelData {
+            var sum: Float = 0
+            let data = channels[0]
+            for index in 0..<frames { sum += data[index] * data[index] }
+            return min(1, sqrt(sum / Float(frames)) * 4.2)
+        }
+        if let channels = buffer.int16ChannelData {
+            var sum: Float = 0
+            let data = channels[0]
+            for index in 0..<frames {
+                let sample = Float(data[index]) / 32768
+                sum += sample * sample
+            }
+            return min(1, sqrt(sum / Float(frames)) * 4.2)
+        }
+        return 0
     }
 
     /// Break a paragraph into ≤max-char pieces at sentence boundaries (. ! ?),
@@ -864,6 +1013,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         remaining.removeAll()
         stopOutput()
         speaking = false
+        formantLipSync.reset()
+        publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
         if wasConversation { onConversation?(false) }
     }
 
@@ -877,6 +1029,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         speaking = false
         spoken += 1
         expectingSpeech = false
+        formantLipSync.reset()
+        publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
         // A server voice has no `didCancel` to reach `doneSpeaking`, so the
         // mood would linger on the sprite after an interrupt. Clear it here.
         pendingExpression = nil
@@ -1501,7 +1656,24 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
     /// its hands off it.
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart u: AVSpeechUtterance) {
         speaking = true
+        speechSnippet = u.speechString
+        publishSpeech(level: max(speechLevel, 0.35), text: u.speechString)
         fireExpression()   // Apple voice: the first word is about to be spoken
+    }
+
+    func speechSynthesizer(
+        _ s: AVSpeechSynthesizer,
+        willSpeakRangeOfSpeechString characterRange: NSRange,
+        utterance: AVSpeechUtterance
+    ) {
+        let text = utterance.speechString as NSString
+        guard characterRange.location != NSNotFound,
+              NSMaxRange(characterRange) <= text.length
+        else { return }
+        let word = text.substring(with: characterRange)
+        let pause = word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || word.rangeOfCharacter(from: CharacterSet(charactersIn: ".,!?;:")) != nil
+        publishSpeech(level: pause ? 0.04 : 0.72, text: word)
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
@@ -1523,6 +1695,9 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate, AVCaptureAudioDataOutp
         speaking = false
         pendingExpression = nil
         expectingSpeech = false
+        formantLipSync.reset()
+        publishSpeech(level: 0, text: "")
+        publishFormants(.zero)
         onExpression?("neutral")
         // Whatever half-word was mid-flight when she started talking is stale.
         if session.isRunning && speechURL.isEmpty { restartTask() }

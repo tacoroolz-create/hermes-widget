@@ -44,7 +44,10 @@ expect(stepped.distance < home.distance, "plus zoom moves closer")
 expect(GardenCamera.zoomOut(home).distance > home.distance, "minus zoom pulls back")
 let orbited = GardenCamera.orbit(home, deltaX: 400, homeYaw: home.yaw)
 let yawDelta = GardenMath.shortestAngle(from: home.yaw, to: orbited.yaw)
-expect(yawDelta < 0, "dragging right orbits with the reversed horizontal sign")
+expect(yawDelta < 0, "dragging right orbits with the inverted horizontal sign")
+expect(GardenCamera.invertHorizontalOrbit, "horizontal orbit inverted")
+expect(!GardenCamera.invertVerticalOrbit, "vertical orbit sign flipped")
+expect(!GardenCamera.invertScrollZoom, "scroll and pinch zoom sign flipped")
 let spun = GardenCamera.orbit(home, deltaX: -500, homeYaw: home.yaw)
 expect(abs(GardenMath.shortestAngle(from: home.yaw, to: spun.yaw)) > 1.0, "orbit can travel past the old scenic clamp")
 let tilted = GardenCamera.orbit(home, deltaX: 0, deltaY: 800, homeYaw: home.yaw)
@@ -109,6 +112,9 @@ expect(lockedItems.contains { $0.title == "Resume Calm Routine" && $0.enabled },
 expect(lockedItems.first { $0.title == "Emotes" }?.children.map(\.title) == [
     "Sunrise Salutation", "Look Around", "Gentle Sway (Dance)", "Laugh", "Shrug", "Sad", "Bow",
 ], "click menu lists the requested emotes")
+expect(lockedItems.first { $0.title == "Idle Actions" }?.children.map(\.title) == [
+    "Chin Rub", "Straighten Dress", "Look Around", "Check Nails", "Stretch", "Yawn",
+], "click menu lists the six idle actions")
 lock.stayPut()
 expect(lock.spot == .here, "stay put locks the current spot")
 expect(lock.handback() == .here, "locked handback returns to the held spot")
@@ -225,6 +231,8 @@ expect(!GardenRoster.Stage.synthwaveApartment.showsFireflies
        "apartment hides outdoor lanterns, fireflies, and daytime life")
 expect(GardenRoster.Character.vera.dressPickerEnabled, "dress picker stays available for Vera")
 expect(!GardenRoster.Character.mia.dressPickerEnabled, "dress picker hides for Mia")
+expect(GardenRoster.clipFile(character: .mia, veraFile: "vera_idle_chin_rub.usdz") == "mia_idle_chin_rub.usdz",
+       "Mia uses the matching idle fidget clip")
 expect(GardenRoster.clipFile(character: .mia, veraFile: "vera_idle.usdz") == "mia_idle.usdz",
        "Mia idle clip swaps the prefix")
 expect(GardenRoster.clipFile(character: .vera, veraFile: "vera_emote_dance.usdz") == "vera_emote_dance.usdz",
@@ -284,6 +292,9 @@ expect(GardenApartmentFiller.lavaBlobCount >= 4 && GardenApartmentFiller.lavaBlo
 expect(abs(GardenApartmentFiller.lavaLightIntensity - 145) < 0.0001, "lava lamp light intensity")
 expect(GardenApartmentFiller.pulseCount >= 6 && GardenApartmentFiller.pulseCount <= 8, "six to eight circuit pulses")
 expect(GardenApartmentFiller.circuitSegments.count >= 4, "circuit traces run the apartment perimeter")
+expect(GardenApartmentFiller.circuitSegments.allSatisfy {
+    GardenApartmentFiller.isOnFloor($0.start) && GardenApartmentFiller.isOnFloor($0.end)
+}, "circuit traces stay on the apartment floor")
 
 let characterHighlight = GardenButtonHighlight.highlight(group: "character", selected: "mia")
 expect(characterHighlight["mia"] == true && characterHighlight["vera"] == false, "character buttons are exclusive")
@@ -297,6 +308,10 @@ expect(gardenTheme.fontKind == .rounded && gardenTheme.usesPillButtons, "tea gar
 expect(abs(gardenTheme.cornerRadius - 14) < 0.0001, "tea garden corner radius")
 expect(gardenTheme.background == GardenTheme.rgb(0xF3F7F1), "tea garden sage-cream background")
 expect(gardenTheme.text == GardenTheme.rgb(0x1F2D24), "tea garden forest-charcoal text")
+expect(gardenTheme.accentAlt == GardenTheme.rgb(0xD9899A), "tea garden includes a soft pink accent")
+expect(gardenTheme.border == GardenTheme.rgb(0xD9899A), "tea garden borders use the pink accent")
+let lightingHighlight = GardenButtonHighlight.highlight(group: "lighting", selected: "night")
+expect(lightingHighlight["night"] == true && lightingHighlight["day"] == false, "lighting buttons are exclusive")
 let apartmentTheme = GardenTheme.tokens(for: .synthwaveApartment)
 expect(apartmentTheme.fontKind == .tech && !apartmentTheme.usesPillButtons, "apartment uses blocky tech type")
 expect(apartmentTheme.cornerRadius <= 2, "apartment buttons stay sharp")
@@ -309,6 +324,11 @@ expect(SpotifyTokenFile.save("{\"refreshToken\":\"abc\"}", base: tokenRoot), "sp
 expect(SpotifyTokenFile.load(base: tokenRoot) == "{\"refreshToken\":\"abc\"}", "spotify token file loads silently")
 expect(SpotifyTokenFile.permissions(of: SpotifyTokenFile.directory(base: tokenRoot)) == 0o700, "token directory is 0700")
 expect(SpotifyTokenFile.permissions(of: SpotifyTokenFile.fileURL(base: tokenRoot)) == 0o600, "token file is 0600")
+expect(SpotifyTokenFile.saveRecord(
+    SpotifyTokenFile.Record(clientID: "abc", accessToken: "tok", refreshToken: "ref", expiresAt: nil),
+    base: tokenRoot), "spotify credential record saves")
+expect(SpotifyTokenFile.loadRecord(base: tokenRoot)?.clientID == "abc", "spotify client ID stays in the token file")
+expect(SpotifyTokenFile.loadRecord(base: tokenRoot)?.refreshToken == "ref", "spotify refresh token stays in the token file")
 try? FileManager.default.removeItem(at: tokenRoot)
 
 expect(GardenPetSync.spriteCharacter(for: .vera) == "vera", "minimized pet follows Vera")

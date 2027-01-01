@@ -1,6 +1,15 @@
 # Changelog
 
 ## 2026-12-31
+- Vera and Mia play the six classic desktop-sprite idle fidgets in 3D: Chin Rub, Straighten Dress, Look Around, Check Nails, Stretch, and Yawn, with matching `Fcl_*` faces and one-shot preview buttons.
+- The Vera City voice snapshot now passes `speechFallback` after `outputs`, matching the stored property order so the Mac build compiles.
+- Vera City buttons no longer stay highlighted after a click, exclusive pickers keep only the active option lit, the teacup and reading prop follow the live right-hand joint, Spotify credentials stay in the private token file with no Keychain prompts, Kokoro reports when it is offline, Now Playing is a compact upper-left symbol bar, VRoid dresses recolor on the bodice and skirt, skirt cloth stays pinned at the waist, the Tea Garden chrome uses soft pink accents, and the hamburger drawer opens scrolled to the top.
+- Garden walks survive the 0.5s intent refresh, orbit and zoom follow natural macOS drag, sun shadows stay locked to the stage, apartment circuits stay on the floor, and Kokoro voices use the local speech server instead of falling back to the Mac default.
+- Viseme vowel counting uses `Swift.Character` so the garden roster `Character` type no longer shadows the dictionary key.
+- VRoid Vera and Mia look up while the chat field is being typed, play the full `Fcl_*` emote set, and lip-sync the five vowel visemes from live speech level and word timing.
+- RealityKit now supports the VRoid Vera and Mia rigs: VRoid joints, `Fcl_*` blinks and emote faces, dress-only wardrobe tint, and macOS 27 skirt cloth, with the Meshy rigs still loading as before.
+- RealityKit garden compile fixes: macOS `ARView` uses `init(frame:)`, MainActor garden calls hop through the main actor, and sky-dome materials unwrap `ModelComponent`.
+- Vera City's 3D garden now renders in RealityKit: USDZ clips load from the app bundle, lighting uses a shadowed sun plus lantern point lights, and the AppKit view keeps orbit, zoom, click menus, wardrobe, and both stages.
 - Desktop thought-bubble submenus overlap their parent and stay open for 400 ms while the pointer crosses the seam.
 - The Profile menu lists Hermes profiles plus Vera and Mia prompt editors, and Model Presets lists saved presets, model setup, and New Preset.
 - Help now describes Vera City stages, characters, camera, lighting, lock menu, ambience, voice menu, focus, and the matching desktop pet.

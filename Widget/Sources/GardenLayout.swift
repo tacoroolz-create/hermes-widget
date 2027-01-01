@@ -238,3 +238,151 @@ extension GardenLayout {
             && lhs.edges.map { "\($0.0)-\($0.1)" } == rhs.edges.map { "\($0.0)-\($0.1)" }
     }
 }
+
+/// Decides where the character lands when the stage changes (Tea Garden <->
+/// Synthwave Apartment). Pure logic so the companion unit tests can cover it.
+enum GardenStageSwitch {
+    enum Seat: String, Equatable, Sendable {
+        case chair
+        case lounge
+
+        /// Anchor ids that mean this seat, in preference order. Both layouts
+        /// share `chair_seat` and `lounge_seat`; the apartment also has aliases.
+        var anchorIDs: [String] {
+            switch self {
+            case .chair: return ["chair_seat", "tea_chair"]
+            case .lounge: return ["lounge_seat", "chaise_lounge"]
+            }
+        }
+
+        var waypoint: String {
+            switch self {
+            case .chair: return "wp_chair"
+            case .lounge: return "wp_lounge"
+            }
+        }
+
+        var clip: String {
+            switch self {
+            case .chair: return "sit_chair_tea"
+            case .lounge: return "sit_lounge_read"
+            }
+        }
+    }
+
+    enum Placement: Equatable, Sendable {
+        /// Snap onto the new stage's matching seat anchor, keeping the seated pose.
+        case seat(Seat, anchorID: String)
+        /// Stand on the floor at this spot (stage center, or a still-valid standing spot).
+        case stand(x: Double, z: Double, center: Bool)
+    }
+
+    static let chairClips: Set<String> = ["sit_chair_tea", "sit_chair_tea_sip"]
+    static let loungeClips: Set<String> = ["sit_lounge_read"]
+
+    /// Which seat the character is on, if any. `restoreClip` covers a one-shot
+    /// emote played over a seated pose.
+    static func seat(occupyAnchor: String?, clips: [String]) -> Seat? {
+        if let anchor = occupyAnchor {
+            if Seat.chair.anchorIDs.contains(anchor) { return .chair }
+            if Seat.lounge.anchorIDs.contains(anchor) { return .lounge }
+            // Occupying a non-seat anchor (radio_stand and friends).
+            return nil
+        }
+        for clip in clips {
+            if chairClips.contains(clip) || clip.hasPrefix("sit_chair") { return .chair }
+            if loungeClips.contains(clip) || clip.hasPrefix("sit_lounge") { return .lounge }
+        }
+        return nil
+    }
+
+    /// True when the character is tied to a non-seat furniture anchor or clip
+    /// (standing at the radio), which should not carry over to the new stage.
+    static func isNonSeatInteraction(occupyAnchor: String?, clips: [String]) -> Bool {
+        if let anchor = occupyAnchor,
+           !Seat.chair.anchorIDs.contains(anchor),
+           !Seat.lounge.anchorIDs.contains(anchor) {
+            return true
+        }
+        return clips.contains("turn_radio")
+    }
+
+    static func matchingAnchor(for seat: Seat, in layout: GardenLayout) -> String? {
+        seat.anchorIDs.first { layout.anchors[$0] != nil }
+    }
+
+    static func center(of layout: GardenLayout) -> (x: Double, z: Double) {
+        if let point = layout.waypoints["wp_center"]?.position ?? layout.anchors["center"]?.position {
+            return (point.x, point.z)
+        }
+        return (layout.veraPosition.x, layout.veraPosition.z)
+    }
+
+    /// Standing spot is valid when it is inside the new stage's waypoint span
+    /// (plus a margin) and not inside a furniture footprint.
+    static func isValidStanding(x: Double, z: Double, in layout: GardenLayout) -> Bool {
+        let points = layout.waypoints.values.map(\.position)
+        if !points.isEmpty {
+            let margin = 1.2
+            let minX = points.map(\.x).min()! - margin
+            let maxX = points.map(\.x).max()! + margin
+            let minZ = points.map(\.z).min()! - margin
+            let maxZ = points.map(\.z).max()! + margin
+            if x < minX || x > maxX || z < minZ || z > maxZ { return false }
+        }
+        let footprints: [String: Double] = [
+            "chair_vera": 0.48,
+            "chair_guest": 0.48,
+            "prop_tea_table": 0.62,
+            "prop_chaise_lounge": 0.8,
+            "prop_side_stool": 0.36,
+        ]
+        for prop in layout.props {
+            guard let radius = footprints[prop.id] else { continue }
+            let dx = x - prop.position.x
+            let dz = z - prop.position.z
+            // The chaise is long along Z; stretch its footprint along that axis.
+            let stretch = prop.id == "prop_chaise_lounge" ? 0.55 : 0
+            let sz = max(abs(dz) - stretch, 0)
+            if dx * dx + sz * sz < radius * radius { return false }
+        }
+        for lamp in layout.lampposts {
+            let dx = x - lamp.position.x
+            let dz = z - lamp.position.z
+            if dx * dx + dz * dz < 0.3 * 0.3 { return false }
+        }
+        return true
+    }
+
+    static func plan(
+        occupyAnchor: String?,
+        currentClip: String,
+        restoreClip: String,
+        snapshotClip: String,
+        position: (x: Double, z: Double),
+        waypoint: String,
+        newLayout: GardenLayout
+    ) -> Placement {
+        let clips = [currentClip, restoreClip, snapshotClip]
+        let center = center(of: newLayout)
+        if let seat = seat(occupyAnchor: occupyAnchor, clips: clips) {
+            if let anchor = matchingAnchor(for: seat, in: newLayout) {
+                return .seat(seat, anchorID: anchor)
+            }
+            return .stand(x: center.x, z: center.z, center: true)
+        }
+        if isNonSeatInteraction(occupyAnchor: occupyAnchor, clips: clips) {
+            return .stand(x: center.x, z: center.z, center: true)
+        }
+        // Standing or mid-walk: keep the spot when it is still clear on the
+        // new stage, otherwise use the same named waypoint, else the center.
+        if isValidStanding(x: position.x, z: position.z, in: newLayout) {
+            return .stand(x: position.x, z: position.z, center: false)
+        }
+        if let point = newLayout.waypoints[waypoint]?.position,
+           isValidStanding(x: point.x, z: point.z, in: newLayout) {
+            return .stand(x: point.x, z: point.z, center: waypoint == "wp_center")
+        }
+        return .stand(x: center.x, z: center.z, center: true)
+    }
+}

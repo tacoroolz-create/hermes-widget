@@ -23,6 +23,10 @@ enum GardenApartmentFiller {
     static let circuitY = 0.003
     static let circuitWidth = 0.020
     static let pulseCount = 7
+    /// Apartment floor half-extent after a comfortable inset from the walls.
+    /// The stage mesh is about 10 m across; traces stay well inside that so
+    /// they never hang off the floor into the void.
+    static let floorHalfExtent = 3.15
 
     struct CircuitSegment: Equatable, Sendable {
         var start: GardenVec3
@@ -31,19 +35,23 @@ enum GardenApartmentFiller {
     }
 
     static let circuitSegments: [CircuitSegment] = [
-        CircuitSegment(start: GardenVec3(x: -4.4, y: circuitY, z: 4.2),
-                       end: GardenVec3(x: 4.4, y: circuitY, z: 4.2), violet: false),
-        CircuitSegment(start: GardenVec3(x: 4.4, y: circuitY, z: 4.2),
-                       end: GardenVec3(x: 4.4, y: circuitY, z: -4.2), violet: true),
-        CircuitSegment(start: GardenVec3(x: 4.4, y: circuitY, z: -4.2),
-                       end: GardenVec3(x: -4.4, y: circuitY, z: -4.2), violet: false),
-        CircuitSegment(start: GardenVec3(x: -4.4, y: circuitY, z: -4.2),
-                       end: GardenVec3(x: -4.4, y: circuitY, z: 4.2), violet: true),
-        CircuitSegment(start: GardenVec3(x: -3.6, y: circuitY, z: 3.4),
-                       end: GardenVec3(x: -1.2, y: circuitY, z: 3.4), violet: false),
-        CircuitSegment(start: GardenVec3(x: 1.4, y: circuitY, z: -3.4),
-                       end: GardenVec3(x: 3.6, y: circuitY, z: -3.4), violet: true),
+        CircuitSegment(start: GardenVec3(x: -floorHalfExtent, y: circuitY, z: floorHalfExtent),
+                       end: GardenVec3(x: floorHalfExtent, y: circuitY, z: floorHalfExtent), violet: false),
+        CircuitSegment(start: GardenVec3(x: floorHalfExtent, y: circuitY, z: floorHalfExtent),
+                       end: GardenVec3(x: floorHalfExtent, y: circuitY, z: -floorHalfExtent), violet: true),
+        CircuitSegment(start: GardenVec3(x: floorHalfExtent, y: circuitY, z: -floorHalfExtent),
+                       end: GardenVec3(x: -floorHalfExtent, y: circuitY, z: -floorHalfExtent), violet: false),
+        CircuitSegment(start: GardenVec3(x: -floorHalfExtent, y: circuitY, z: -floorHalfExtent),
+                       end: GardenVec3(x: -floorHalfExtent, y: circuitY, z: floorHalfExtent), violet: true),
+        CircuitSegment(start: GardenVec3(x: -2.5, y: circuitY, z: 2.4),
+                       end: GardenVec3(x: -1.2, y: circuitY, z: 2.4), violet: false),
+        CircuitSegment(start: GardenVec3(x: 1.4, y: circuitY, z: -2.4),
+                       end: GardenVec3(x: 2.5, y: circuitY, z: -2.4), violet: true),
     ]
+
+    static func isOnFloor(_ point: GardenVec3) -> Bool {
+        abs(point.x) <= floorHalfExtent + 0.001 && abs(point.z) <= floorHalfExtent + 0.001
+    }
 
     static func isVisible(stage: GardenRoster.Stage) -> Bool {
         stage == .synthwaveApartment

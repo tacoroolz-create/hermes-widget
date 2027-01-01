@@ -1,8 +1,10 @@
 import AppKit
-import SceneKit
+import RealityKit
 
-/// Garden view with clamped zoom, gentle orbit, and click-versus-drag picking.
-final class GardenSceneView: SCNView {
+/// RealityKit garden view with clamped zoom, gentle orbit, and click-versus-drag picking.
+/// `ARView` is the AppKit host, so mouse, scroll, pinch, and hit-testing stay on the
+/// main actor without a SwiftUI hosting layer.
+final class GardenSceneView: ARView {
     var onZoom: ((Double) -> Void)?
     var onOrbit: ((Double, Double) -> Void)?
     var onClick: ((NSPoint) -> Void)?
@@ -11,15 +13,29 @@ final class GardenSceneView: SCNView {
     private var lastDrag: NSPoint?
     private var dragged = false
 
+    required init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+    }
+
+    convenience init() {
+        self.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
     override func scrollWheel(with event: NSEvent) {
-        let delta = Double(event.scrollingDeltaY) * GardenCamera.scrollSensitivity
+        let raw = GardenCamera.invertScrollZoom ? -event.scrollingDeltaY : event.scrollingDeltaY
+        let delta = Double(raw) * GardenCamera.scrollSensitivity
         if abs(delta) > 0.0001 {
             onZoom?(delta)
         }
     }
 
     override func magnify(with event: NSEvent) {
-        let delta = -Double(event.magnification) * GardenCamera.pinchSensitivity
+        let raw = GardenCamera.invertScrollZoom ? event.magnification : -event.magnification
+        let delta = Double(raw) * GardenCamera.pinchSensitivity
         if abs(delta) > 0.0001 {
             onZoom?(delta)
         }
@@ -52,5 +68,13 @@ final class GardenSceneView: SCNView {
         dragStart = nil
         lastDrag = nil
         dragged = false
+    }
+
+    func hitEntities(at point: NSPoint) -> [Entity] {
+        var hits = entities(at: point)
+        if hits.isEmpty, let first = entity(at: point) {
+            hits = [first]
+        }
+        return hits
     }
 }

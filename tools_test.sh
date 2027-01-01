@@ -141,6 +141,7 @@ if command -v swiftc >/dev/null 2>&1; then
 	# unit build stops with "cannot find type IdleCycle".
 	run "swift units" "swiftc -o build/voice_test \
 		Widget/Sources/Voice.swift \
+		Widget/Sources/FormantLipSync.swift \
 		Widget/Sources/AudioDevice.swift \
 		Widget/Sources/SpeechService.swift \
 		Widget/Sources/Voicebox.swift \
@@ -180,6 +181,7 @@ run "generation policy" "swiftc -o build/generation_policy_test \
 
 run "spotify player" "swiftc -o build/spotify_test \
 	Widget/Sources/SpotifyController.swift \
+	Widget/Sources/SpotifyTokenFile.swift \
 	Widget/Sources/SpotifyPlayerState.swift \
 	Widget/Sources/SpeechMatch.swift \
 	Widget/Sources/Keychain.swift \

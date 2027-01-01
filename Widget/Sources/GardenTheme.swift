@@ -36,12 +36,12 @@ enum GardenTheme {
                 background: rgb(0xF3F7F1),
                 card: rgb(0xE4EFE1),
                 accent: rgb(0x4A7C59),
-                accentAlt: rgb(0xC97B8A),
+                accentAlt: rgb(0xD9899A),
                 text: rgb(0x1F2D24),
-                mutedText: rgb(0x3D5344),
-                border: rgb(0x4A7C59),
-                buttonFill: rgb(0xE4EFE1),
-                buttonActive: rgb(0xF7E8EC),
+                mutedText: rgb(0x6B4A54),
+                border: rgb(0xD9899A),
+                buttonFill: rgb(0xF6EEF0),
+                buttonActive: rgb(0xF3D5DC),
                 fontKind: .rounded,
                 cornerRadius: 14,
                 usesPillButtons: true)
@@ -78,10 +78,13 @@ enum GardenButtonHighlight {
         "dress": GardenWardrobe.Preset.allCases.map(\.rawValue),
         "musicSource": ["radio", "spotify"],
         "lockSpot": ["center", "teaChair", "chaiseLounge", "vintageRadio"],
+        "lighting": GardenLighting.Mode.allCases.map(\.rawValue),
+        "backend": ["hermes", "claude", "direct"],
     ]
 
     static let actionButtons = [
         "Reset Camera", "Laugh", "Shrug", "Sad", "Bow", "Sunrise Salutation",
+        "Chin Rub", "Straighten Dress", "Look Around", "Check Nails", "Stretch", "Yawn",
         "Send", "Mic", "Play / Pause", "Prev", "Next", "Stop",
     ]
 

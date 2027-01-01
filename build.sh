@@ -61,8 +61,11 @@ if [ -d "$SPARKLE" ]; then
 fi
 
 swiftc -O -wmo \
-	-target arm64-apple-macos13.0 \
+	-target arm64-apple-macos15.0 \
 	-sdk "$SDK" \
+	-framework RealityKit \
+	-framework CoreML \
+	-framework AppKit \
 	"${SPARKLE_FLAGS[@]}" \
 	-o "$APP/Contents/MacOS/$EXECUTABLE" \
 	Widget/Sources/*.swift
@@ -85,43 +88,80 @@ if [ -d Widget/Resources/AppIcon.iconset ]; then
 fi
 cp Widget/Resources/menubar.png Widget/Resources/menubar@2x.png "$APP/Contents/Resources/"
 
-# Vera City garden. The layout JSON is always copied. The ~105 MB USDZ drop
-# stays off git and is copied only when it is present on this Mac.
+# Preprocess CelShading.metal with RealityKit SDK headers inlined so runtime
+# MTLDevice.makeLibrary(source:) compiles cleanly on CLT-only Macs.
+if [ -f Widget/Sources/CelShading.metal ]; then
+	echo "==> bundling CelShading.metal"
+	python3 - "$SDK/System/Library/Frameworks/RealityKit.framework/Headers" \
+		Widget/Sources/CelShading.metal \
+		"$APP/Contents/Resources/CelShading.metal" <<'METAL_PY'
+import os, re, sys
+hdr_dir, src_path, dst_path = sys.argv[1], sys.argv[2], sys.argv[3]
+seen = set()
+pat = re.compile(r'#(?:include|import)\s+(?:<RealityKit/([^>]+)>|"([^"]+)")')
+def inline(fname):
+    if fname in seen:
+        return ""
+    seen.add(fname)
+    txt = open(os.path.join(hdr_dir, fname)).read()
+    return pat.sub(lambda m: inline(m.group(1) or m.group(2)), txt)
+body = open(src_path).read()
+out = pat.sub(lambda m: inline(m.group(1) or m.group(2)), body)
+open(dst_path, "w").write(out)
+METAL_PY
+fi
+
+# Vera City garden, stages, characters, outfits, and skeleton-only animations.
+# Optimized once into build/opt-cache (opaque textures downscaled to 1024px JPEG
+# with 64-byte USDZ alignment, alpha PNGs untouched, no duplicate USDZ copies).
 VERA_CITY="$APP/Contents/Resources/vera-city"
 mkdir -p "$VERA_CITY"
-if [ -f assets/vera-city/garden_layout.json ]; then
-	cp assets/vera-city/garden_layout.json "$VERA_CITY/"
-fi
-if [ -d assets/vera-city/usdz ]; then
-	echo "==> bundling Vera City assets"
+if [ -d assets/vera-city ] && python3 -c "import PIL" 2>/dev/null && [ -f tools_optimize_usdz.py ]; then
+	echo "==> bundling & optimizing Vera City assets"
+	python3 tools_optimize_usdz.py assets/vera-city "$VERA_CITY" "$ROOT/build/opt-cache"
+elif [ -d assets/vera-city ]; then
+	echo "==> bundling Vera City assets (unoptimized fallback)"
 	cp -R assets/vera-city/. "$VERA_CITY/"
-	# Copy every animation USDZ explicitly so a new emote clip cannot be
-	# left behind if the tree copy is later narrowed.
-	if [ -d assets/vera-city/usdz/animations ]; then
-		mkdir -p "$VERA_CITY/usdz/animations"
-		find assets/vera-city/usdz/animations -name '*.usdz' -exec cp {} "$VERA_CITY/usdz/animations/" \;
-	fi
 	find "$VERA_CITY" -name '.gitkeep' -delete
 fi
-if [ -d assets/vera-city/textures ]; then
-	echo "==> bundling Vera City textures"
-	mkdir -p "$VERA_CITY/textures"
-	find assets/vera-city/textures -name '*.png' -exec cp {} "$VERA_CITY/textures/" \;
+
+# OpenANI-1 Core ML gesture models (fp32, compiled via MLModel.compileModel
+# so Command Line Tools builds work without full Xcode / coremlcompiler).
+OPENANI_SRC=""
+if [ -d "assets/vera-city/openani" ]; then
+	OPENANI_SRC="assets/vera-city/openani"
+elif [ -d "$HOME/openani-coreml-check" ]; then
+	OPENANI_SRC="$HOME/openani-coreml-check"
 fi
-# Mia and the Synthwave Apartment stay in their own tree so the garden
-# bundle above is unchanged. Layout JSON ships even when the USDZ drop is absent.
-if [ -d assets/vera-city/mia ]; then
-	echo "==> bundling Mia and Synthwave Apartment"
-	mkdir -p "$VERA_CITY/mia/scene" "$VERA_CITY/mia/animations"
-	if [ -f assets/vera-city/mia/scene/apartment_layout.json ]; then
-		cp assets/vera-city/mia/scene/apartment_layout.json "$VERA_CITY/mia/scene/"
-	fi
-	if [ -d assets/vera-city/mia/scene/usdz ]; then
-		find assets/vera-city/mia/scene/usdz -name '*.usdz' -exec cp {} "$VERA_CITY/mia/scene/" \;
-	fi
-	if [ -d assets/vera-city/mia/animations/usdz ]; then
-		find assets/vera-city/mia/animations/usdz -name '*.usdz' -exec cp {} "$VERA_CITY/mia/animations/" \;
-	fi
+if [ -n "$OPENANI_SRC" ] && [ -d "$OPENANI_SRC/body_greater_rewritten_trace_fp32.mlpackage" ] && [ -d "$OPENANI_SRC/decoder_trace_fp32.mlpackage" ]; then
+	echo "==> bundling OpenANI-1 Core ML models"
+	OPENANI_CACHE="$ROOT/build/openani-cache"
+	OPENANI_OUT="$APP/Contents/Resources/OpenANI"
+	mkdir -p "$OPENANI_CACHE" "$OPENANI_OUT"
+	for pair in "body:body_greater_rewritten_trace_fp32.mlpackage" "decoder:decoder_trace_fp32.mlpackage"; do
+		NAME="${pair%%:*}"
+		PKG="$OPENANI_SRC/${pair#*:}"
+		CACHED="$OPENANI_CACHE/$NAME.mlmodelc"
+		if [ ! -d "$CACHED" ] || [ "$PKG/Manifest.json" -nt "$CACHED" ]; then
+			echo "  compiling $NAME.mlmodelc (fp32)"
+			swift -e '
+import Foundation
+import CoreML
+let src = URL(fileURLWithPath: CommandLine.arguments[1])
+let dst = URL(fileURLWithPath: CommandLine.arguments[2])
+let compiled = try MLModel.compileModel(at: src)
+try? FileManager.default.removeItem(at: dst)
+try FileManager.default.copyItem(at: compiled, to: dst)
+try? FileManager.default.removeItem(at: compiled)
+' "$PKG" "$CACHED"
+		fi
+		cp -R "$CACHED" "$OPENANI_OUT/$NAME.mlmodelc"
+	done
+	for data_file in body.json mel.f32; do
+		if [ -f "$OPENANI_SRC/$data_file" ]; then
+			cp "$OPENANI_SRC/$data_file" "$OPENANI_OUT/$data_file"
+		fi
+	done
 fi
 
 # The web UI, verbatim — the widget loads the same index.html the browser does,

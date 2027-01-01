@@ -13,6 +13,8 @@ enum GardenPetSync {
         switch character {
         case .vera: return "characters/vera"
         case .mia: return "body_sprites"
+        case .pip: return "characters/pip"
+        case .mike: return "characters/mike"
         }
     }
 }

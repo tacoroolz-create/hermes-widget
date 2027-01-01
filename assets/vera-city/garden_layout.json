@@ -10,10 +10,10 @@
     "veraHeightMeters": 1.7,
     "veraPosition": [
       -0.95,
-      0.0,
+      0,
       1.55
     ],
-    "veraRotationY": 0.0
+    "veraRotationY": 0
   },
   "camera": {
     "name": "establishing_three_quarter",
@@ -36,12 +36,12 @@
       "asset": "usdz/garden_stage.usdz",
       "sourceGlb": "tea-garden-stage.glb",
       "position": [
-        0.0,
+        0,
         -0.8125,
-        -0.0
+        0
       ],
-      "rotationY": 0.0,
-      "scale": 5.0,
+      "rotationY": 0,
+      "scale": 5,
       "note": "Scaled 5x (9.98 m x 9.75 m) and lowered 0.8125 m so the lawn surface sits at Y=0."
     },
     {
@@ -50,10 +50,10 @@
       "sourceGlb": "prop-tea-table.glb",
       "position": [
         -1.75,
-        0.0,
+        0,
         -0.3
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "scale": 0.40513
     },
     {
@@ -62,7 +62,7 @@
       "sourceGlb": "prop-garden-chair.glb",
       "position": [
         -2.75,
-        0.0,
+        0,
         -0.3
       ],
       "rotationY": 1.570796,
@@ -75,7 +75,7 @@
       "sourceGlb": "prop-garden-chair.glb",
       "position": [
         -0.75,
-        0.0,
+        0,
         -0.3
       ],
       "rotationY": -1.570796,
@@ -88,10 +88,10 @@
       "sourceGlb": "prop-chaise-lounge.glb",
       "position": [
         2.35,
-        0.0,
+        0,
         -0.55
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "scale": 0.85957,
       "note": "Length along Z; head/back at -Z end, foot at +Z end."
     },
@@ -101,10 +101,10 @@
       "sourceGlb": "prop-side-stool.glb",
       "position": [
         3.18,
-        0.0,
+        0,
         -1.02
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "scale": 0.23531
     },
     {
@@ -116,7 +116,7 @@
         0.72,
         -0.47
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "scale": 0.14039,
       "note": "On the tabletop, dial faces +Z (front of garden)."
     },
@@ -153,21 +153,27 @@
         0.47,
         -1.02
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "scale": 1.01852,
       "note": "Closed, resting on the side stool. Origin is at the spine, so it is offset from the stool center."
     },
     {
-      "id": "prop_trellis_lantern",
+      "id": "trellis_lantern",
       "asset": "usdz/prop_trellis_lantern.usdz",
       "position": [
-        0.0,
+        0,
         2.64,
         -3.75
       ],
-      "rotationY": 0.0,
-      "scale": 1.0,
-      "note": "Hanging under the garden trellis. The warm night light sits at bulb_offset inside the glass."
+      "rotationY": 0,
+      "scale": 1,
+      "bulb_offset": [
+        0,
+        -0.3,
+        0
+      ],
+      "glassNodeName": "LanternGlass",
+      "note": "Hanging wrought-iron/bronze garden lantern attached to the center overhead beam of the back trellis arch. Local origin is at the top attachment point; bottom finial sits at Y=2.20 m."
     }
   ],
   "anchors": {
@@ -186,7 +192,7 @@
     "radio_stand": {
       "position": [
         -1.75,
-        0.0,
+        0,
         0.85
       ],
       "rotationY": 3.141593,
@@ -199,7 +205,7 @@
         0.446,
         -0.6
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "seatHeight": 0.446,
       "facing": "+Z, toward the foot of the chaise",
       "note": "Vera reclined on the chaise; head toward the backrest (-Z), feet toward +Z. Seat cushion top is 0.446 m; the folded blanket over the foot end rises to about 0.49 m."
@@ -220,24 +226,9 @@
         0.47,
         -1.02
       ],
-      "rotationY": 0.0,
+      "rotationY": 0,
       "scale": 1.01852,
       "note": "Resting transform of prop_hinged_book on the side stool. Origin is the BookRoot spine; the book is closed."
-    },
-    "trellis_lantern": {
-      "position": [
-        0.0,
-        2.64,
-        -3.75
-      ],
-      "rotationY": 0.0,
-      "scale": 1.0,
-      "bulb_offset": [
-        0.0,
-        -0.30,
-        0.0
-      ],
-      "note": "Lantern origin under the trellis. bulb_offset is inside the glass, world (0.0, 2.34, -3.75)."
     }
   },
   "waypoints": {
@@ -246,7 +237,7 @@
         "id": "wp_center",
         "position": [
           -0.95,
-          0.0,
+          0,
           1.55
         ]
       },
@@ -254,7 +245,7 @@
         "id": "wp_chair",
         "position": [
           -2.75,
-          0.0,
+          0,
           0.95
         ]
       },
@@ -262,15 +253,15 @@
         "id": "wp_radio",
         "position": [
           -1.75,
-          0.0,
-          1.0
+          0,
+          1
         ]
       },
       {
         "id": "wp_lounge",
         "position": [
           1.4,
-          0.0,
+          0,
           -0.2
         ]
       },
@@ -278,7 +269,7 @@
         "id": "wp_flowers",
         "position": [
           -2.9,
-          0.0,
+          0,
           2.3
         ]
       },
@@ -286,7 +277,7 @@
         "id": "wp_path",
         "position": [
           0.3,
-          0.0,
+          0,
           0.2
         ]
       }
@@ -330,29 +321,6 @@
       ]
     ]
   },
-  "garden_lampposts": [
-    {
-      "id": "lamp_west",
-      "position": [-3.2, 0.0, 2.2],
-      "rotationY": 0.0,
-      "scale": 1.0,
-      "bulb_offset": [0.0, 1.85, 0.0]
-    },
-    {
-      "id": "lamp_east",
-      "position": [3.2, 0.0, 2.2],
-      "rotationY": 0.0,
-      "scale": 1.0,
-      "bulb_offset": [0.0, 1.85, 0.0]
-    },
-    {
-      "id": "lamp_back",
-      "position": [3.3, 0.0, -2.6],
-      "rotationY": 0.0,
-      "scale": 1.0,
-      "bulb_offset": [0.0, 1.85, 0.0]
-    }
-  ],
   "measured": {
     "gardenStageSizeMeters": [
       9.981,
@@ -368,5 +336,100 @@
     "teapotHeight": 0.17,
     "teacupHeight": 0.065,
     "bookLength": 0.22
-  }
+  },
+  "trellis_lantern": {
+    "id": "trellis_lantern",
+    "asset": "usdz/prop_trellis_lantern.usdz",
+    "position": [
+      0,
+      2.64,
+      -3.75
+    ],
+    "bulb_offset": [
+      0,
+      -0.3,
+      0
+    ],
+    "bulb_world_position": [
+      0,
+      2.34,
+      -3.75
+    ],
+    "rotation_y": 0,
+    "scale": 1,
+    "glass_node_name": "LanternGlass",
+    "origin": "top_attachment_point",
+    "note": "Hangs from the center crossbeam of the back garden trellis archway (top mount at Y=2.64 m, bottom finial at Y=2.20 m, 0.50 m above Vera's 1.70 m height). SceneKit can find child node 'LanternGlass' to drive warm amber emission at dusk/night and place an omni light at position + bulb_offset ([0.0, 2.34, -3.75])."
+  },
+  "garden_lampposts": [
+    {
+      "id": "lamp_front_left",
+      "asset": "usdz/prop_garden_lamppost.usdz",
+      "position": [
+        -2.15,
+        0.0,
+        2.95
+      ],
+      "rotation_y": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [
+        0.0,
+        1.878,
+        0.0
+      ],
+      "bulb_world_position": [
+        -2.15,
+        1.878,
+        2.95
+      ],
+      "glass_node_name": "LanternGlass",
+      "note": "Front-left lawn in front of the tea area, clear of the left hydrangea hedge, wp_flowers and the wp_center-wp_flowers path."
+    },
+    {
+      "id": "lamp_front_right",
+      "asset": "usdz/prop_garden_lamppost.usdz",
+      "position": [
+        3.55,
+        0.0,
+        2.85
+      ],
+      "rotation_y": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [
+        0.0,
+        1.878,
+        0.0
+      ],
+      "bulb_world_position": [
+        3.55,
+        1.878,
+        2.85
+      ],
+      "glass_node_name": "LanternGlass",
+      "note": "Front-right lawn beside the stepping-stone path, past the foot of the chaise lounge, clear of the right flower border."
+    },
+    {
+      "id": "lamp_mid_right",
+      "asset": "usdz/prop_garden_lamppost.usdz",
+      "position": [
+        3.05,
+        0.0,
+        -2.25
+      ],
+      "rotation_y": 0.0,
+      "scale": 1.0,
+      "bulb_offset": [
+        0.0,
+        1.878,
+        0.0
+      ],
+      "bulb_world_position": [
+        3.05,
+        1.878,
+        -2.25
+      ],
+      "glass_node_name": "LanternGlass",
+      "note": "Mid-right lawn behind the chaise/side stool, framing the garden; with the back trellis lantern these four lanterns form a balanced perimeter."
+    }
+  ]
 }

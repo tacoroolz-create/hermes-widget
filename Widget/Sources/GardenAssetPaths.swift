@@ -20,6 +20,9 @@ enum GardenAssetPaths {
         "vera_emote_laugh.usdz", "vera_emote_shrug.usdz", "vera_emote_sad.usdz",
         "vera_emote_bow.usdz", "vera_emote_sunrise_salutation.usdz",
         "vera_emote_dance.usdz", "vera_sit_chair_tea_sip.usdz",
+        "vera_idle_chin_rub.usdz", "vera_idle_dress_straighten.usdz",
+        "vera_idle_look_around.usdz", "vera_idle_nail_check.usdz",
+        "vera_idle_stretch.usdz", "vera_idle_yawn.usdz",
     ]
 
     static let textureFiles = [
@@ -85,11 +88,18 @@ enum GardenAssetPaths {
             root.appendingPathComponent(asset),
             root.appendingPathComponent("usdz/scene").appendingPathComponent(name),
             root.appendingPathComponent("usdz/animations").appendingPathComponent(name),
+            root.appendingPathComponent("usdz/outfits").appendingPathComponent(name),
             root.appendingPathComponent("usdz").appendingPathComponent(name),
             root.appendingPathComponent("mia/scene/usdz").appendingPathComponent(name),
             root.appendingPathComponent("mia/animations/usdz").appendingPathComponent(name),
             root.appendingPathComponent("mia/scene").appendingPathComponent(name),
             root.appendingPathComponent("mia/animations").appendingPathComponent(name),
+            root.appendingPathComponent("mia/outfits").appendingPathComponent(name),
+            root.appendingPathComponent("pip/animations/usdz").appendingPathComponent(name),
+            root.appendingPathComponent("pip/animations").appendingPathComponent(name),
+            root.appendingPathComponent("mike/animations/usdz").appendingPathComponent(name),
+            root.appendingPathComponent("mike/animations").appendingPathComponent(name),
+            root.appendingPathComponent("mike/outfits").appendingPathComponent(name),
             root.appendingPathComponent(name),
         ]
         return guesses.first { fileManager.fileExists(atPath: $0.path) }

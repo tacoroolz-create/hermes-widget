@@ -1,8 +1,10 @@
 import AppKit
-import SceneKit
+import RealityKit
 
 /// Drives the garden sun, fill, sky, lanterns and radio dial from the Mac clock
-/// or from a hamburger-menu override.
+/// or from a hamburger-menu override. RealityKit uses one directional sun plus
+/// point-light lantern pools; ambient fill comes from IBL intensity.
+@MainActor
 final class GardenLightingController {
     static let modeKey = "veraCity.lighting.mode"
     static let evenLightKey = "veraCity.lighting.evenLight"
@@ -11,75 +13,81 @@ final class GardenLightingController {
     private(set) var evenLight = false
     private(set) var timeOfDay = GardenTimeOfDay()
     private(set) var indoor = false
-    private let sunNode = SCNNode()
-    private let ambientNode = SCNNode()
-    private let lanternNode = SCNNode()
-    private let radioGlowNode = SCNNode()
-    private let indoorRimNode = SCNNode()
-    private let indoorFillNode = SCNNode()
-    private weak var lanternGlass: SCNNode?
-    private var lampNodes: [SCNNode] = []
-    private var lampGlasses: [SCNNode] = []
-    private weak var scene: SCNScene?
-    private weak var camera: SCNCamera?
+    private let sun = DirectionalLight()
+    private let ambientFill = PointLight()
+    private let lantern = PointLight()
+    private let radioGlow = PointLight()
+    private let indoorRim = PointLight()
+    private let indoorFill = PointLight()
+    private let skyDome = ModelEntity()
+    private weak var lanternGlass: Entity?
+    private var lampNodes: [PointLight] = []
+    private var lampGlasses: [Entity] = []
+    private weak var view: ARView?
+    private weak var world: Entity?
+    private weak var camera: PerspectiveCamera?
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var musicPlaying = false
+    private var attached = false
     var onSample: ((GardenLighting.Sample, Bool) -> Void)?
 
-    func attach(to scene: SCNScene, radioPosition: GardenVec3, camera: SCNCamera? = nil) {
-        self.scene = scene
+    func attach(to view: ARView, world: Entity, radioPosition: GardenVec3, camera: PerspectiveCamera? = nil) {
+        self.view = view
+        self.world = world
         self.camera = camera
-        let sun = SCNLight()
-        sun.type = .directional
-        sun.castsShadow = false
-        sun.shadowMode = .deferred
-        sun.shadowSampleCount = 8
-        sun.shadowRadius = 4
-        sunNode.light = sun
-        sunNode.name = "GardenSun"
-        scene.rootNode.addChildNode(sunNode)
+        if attached {
+            apply(animated: false)
+            return
+        }
+        attached = true
 
-        let amb = SCNLight()
-        amb.type = .ambient
-        ambientNode.light = amb
-        ambientNode.name = "GardenAmbient"
-        scene.rootNode.addChildNode(ambientNode)
+        sun.name = "GardenSun"
+        sun.light = DirectionalLightComponent(color: .white, intensity: 8_000)
+        world.addChild(sun)
 
-        configureWarmOmni(lanternNode, name: "TrellisLanternLight",
-                          start: CGFloat(GardenLighting.lanternAttenuationStart),
-                          end: CGFloat(GardenLighting.lanternAttenuationEnd),
-                          exponent: CGFloat(GardenLighting.attenuationFalloffExponent))
-        lanternNode.position = SCNVector3(0.0, -0.30, 0.0)
+        ambientFill.name = "GardenAmbient"
+        ambientFill.light = PointLightComponent(
+            color: .white, intensity: 0, attenuationRadius: 28, attenuationFalloffExponent: 1.2)
+        ambientFill.position = SIMD3(0, 7.5, 0)
+        world.addChild(ambientFill)
 
-        let radio = SCNLight()
-        radio.type = .omni
-        radio.color = NSColor(srgbRed: 1.0, green: 0.72, blue: 0.32, alpha: 1)
-        radio.intensity = 0
-        radio.attenuationEndDistance = 1.6
-        radioGlowNode.light = radio
-        radioGlowNode.position = SCNVector3(radioPosition.x, radioPosition.y + 0.04, radioPosition.z + 0.06)
-        radioGlowNode.name = "RadioDialGlow"
-        scene.rootNode.addChildNode(radioGlowNode)
+        skyDome.name = "GardenSky"
+        skyDome.model = ModelComponent(
+            mesh: .generateSphere(radius: 36),
+            materials: [GardenReality.unlit(GardenReality.color(0.62, 0.80, 0.95))])
+        world.addChild(skyDome)
 
-        let rim = SCNLight()
-        rim.type = .directional
-        rim.color = NSColor(srgbRed: 0.42, green: 0.82, blue: 0.95, alpha: 1)
-        rim.intensity = 0
-        indoorRimNode.light = rim
-        indoorRimNode.eulerAngles = SCNVector3(-0.35, 2.4, 0)
-        indoorRimNode.name = "ApartmentRim"
-        scene.rootNode.addChildNode(indoorRimNode)
+        configureWarmOmni(lantern, name: "TrellisLanternLight",
+                          radius: Float(GardenLighting.lanternAttenuationEnd))
+        lantern.position = SIMD3(0.0, -0.30, 0.0)
 
-        let fill = SCNLight()
-        fill.type = .omni
-        fill.color = NSColor(srgbRed: 1.0, green: 0.82, blue: 0.62, alpha: 1)
-        fill.intensity = 0
-        fill.attenuationEndDistance = 7.5
-        indoorFillNode.light = fill
-        indoorFillNode.position = SCNVector3(-0.4, 2.4, 0.2)
-        indoorFillNode.name = "ApartmentFill"
-        scene.rootNode.addChildNode(indoorFillNode)
+        radioGlow.light = PointLightComponent(
+            color: GardenReality.color(1.0, 0.72, 0.32),
+            intensity: 0,
+            attenuationRadius: 1.6,
+            attenuationFalloffExponent: 2)
+        radioGlow.position = SIMD3(Float(radioPosition.x), Float(radioPosition.y) + 0.04, Float(radioPosition.z) + 0.06)
+        radioGlow.name = "RadioDialGlow"
+        world.addChild(radioGlow)
+
+        indoorRim.light = PointLightComponent(
+            color: GardenReality.color(0.42, 0.82, 0.95),
+            intensity: 0,
+            attenuationRadius: 14,
+            attenuationFalloffExponent: 1.4)
+        indoorRim.position = SIMD3(-4.2, 3.4, -3.6)
+        indoorRim.name = "ApartmentRim"
+        world.addChild(indoorRim)
+
+        indoorFill.light = PointLightComponent(
+            color: GardenReality.color(1.0, 0.82, 0.62),
+            intensity: 0,
+            attenuationRadius: 7.5,
+            attenuationFalloffExponent: 2)
+        indoorFill.position = SIMD3(-0.4, 2.4, 0.2)
+        indoorFill.name = "ApartmentFill"
+        world.addChild(indoorFill)
 
         restorePreferences()
         apply(animated: false)
@@ -150,40 +158,40 @@ final class GardenLightingController {
 
     /// Parent the warm omni to the lantern itself at `bulb_offset`, so the
     /// light cannot drift to the middle of the stage.
-    func attachTrellisLantern(to lantern: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
-        lanternNode.removeFromParentNode()
-        lanternNode.position = bulbOffset
-        lantern.addChildNode(lanternNode)
+    func attachTrellisLantern(to lanternHost: Entity, bulbOffset: SIMD3<Float>, glass: Entity?) {
+        lantern.removeFromParent()
+        lantern.position = bulbOffset
+        lanternHost.addChild(lantern)
         lanternGlass = glass
         apply(animated: false)
     }
 
     func resetOutdoorLights() {
+        for lamp in lampNodes { lamp.removeFromParent() }
         lampNodes.removeAll()
         lampGlasses.removeAll()
         lanternGlass = nil
-        lanternNode.light?.intensity = 0
+        lantern.light.intensity = 0
+        lantern.removeFromParent()
     }
 
-    func attachLamppost(to post: SCNNode, bulbOffset: SCNVector3, glass: SCNNode?) {
-        let light = SCNNode()
+    func attachLamppost(to post: Entity, bulbOffset: SIMD3<Float>, glass: Entity?) {
+        let light = PointLight()
         configureWarmOmni(light, name: "GardenLampLight",
-                          start: CGFloat(GardenLighting.lanternAttenuationStart),
-                          end: CGFloat(GardenLighting.lampAttenuationEnd),
-                          exponent: CGFloat(GardenLighting.attenuationFalloffExponent))
+                          radius: Float(GardenLighting.lampAttenuationEnd))
         light.position = bulbOffset
-        post.addChildNode(light)
+        post.addChild(light)
         lampNodes.append(light)
         if let glass { lampGlasses.append(glass) }
         apply(animated: false)
     }
 
-    var lanternWorldPosition: SCNVector3 {
-        lanternNode.worldPosition
+    var lanternWorldPosition: SIMD3<Float> {
+        lantern.position(relativeTo: nil)
     }
 
-    var lampWorldPositions: [SCNVector3] {
-        lampNodes.map(\.worldPosition)
+    var lampWorldPositions: [SIMD3<Float>] {
+        lampNodes.map { $0.position(relativeTo: nil) }
     }
 
     func setMusicPlaying(_ playing: Bool) {
@@ -194,8 +202,10 @@ final class GardenLightingController {
     func startClock() {
         timer?.invalidate()
         let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
-            guard let self, self.timeOfDay.liveClock, self.mode == .auto else { return }
-            self.apply(animated: true)
+            GardenActor.onMain {
+                guard let self, self.timeOfDay.liveClock, self.mode == .auto else { return }
+                self.apply(animated: true)
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -203,7 +213,7 @@ final class GardenLightingController {
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                self?.apply(animated: true)
+                GardenActor.onMain { self?.apply(animated: true) }
             }
         }
     }
@@ -214,36 +224,42 @@ final class GardenLightingController {
     }
 
     func apply(animated: Bool) {
+        _ = animated
         let hourValue = resolvedHour
         var sample = GardenLighting.sample(hourValue: hourValue, mode: mode, evenLight: evenLight)
         if indoor {
             sample = GardenLighting.indoorSample(from: sample, evenLight: evenLight)
         }
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = animated ? 0.8 : 0
-        sunNode.light?.color = color(sample.sunColor)
-        sunNode.light?.intensity = CGFloat(sample.sunIntensity)
-        sunNode.light?.castsShadow = sample.period != .night && !evenLight
-        let elev = CGFloat(sample.sunElevation) * .pi / 180
-        let azim = CGFloat(sample.sunAzimuth) * .pi / 180
-        sunNode.eulerAngles = SCNVector3(-elev, azim, 0)
-        ambientNode.light?.color = color(sample.ambientColor)
-        ambientNode.light?.intensity = CGFloat(sample.ambientIntensity)
-        scene?.background.contents = color(sample.sky)
-        scene?.lightingEnvironment.contents = color(sample.sky)
-        scene?.lightingEnvironment.intensity = CGFloat(sample.environmentIntensity)
-        scene?.fogColor = color(sample.sky)
-        scene?.fogDensityExponent = 1.1
-        scene?.fogStartDistance = CGFloat(GardenTimeOfDay.fogStart(hour: hourValue, evenLight: evenLight))
-        scene?.fogEndDistance = CGFloat(GardenTimeOfDay.fogEnd(hour: hourValue, evenLight: evenLight))
+        sun.light.color = color(sample.sunColor)
+        sun.light.intensity = sunLux(sample)
+        let castsShadow = sample.period != .night && !evenLight
+        sun.shadow = castsShadow ? stageShadow() : nil
+        aimSun(elevation: sample.sunElevation, azimuth: sample.sunAzimuth)
+
+        ambientFill.light.color = color(sample.ambientColor)
+        ambientFill.light.intensity = ambientLumens(sample)
+
+        let sky = color(sample.sky)
+        view?.environment.background = .color(sky)
+        var skyMaterial = GardenReality.unlit(sky)
+        skyMaterial.faceCulling = .none
+        if var model = skyDome.model {
+            model.materials = [skyMaterial]
+            skyDome.model = model
+        }
+        let env = max(0.03, sample.environmentIntensity)
+        view?.environment.lighting.intensityExponent = Float(log2(env) + sample.exposureOffset)
+        _ = GardenTimeOfDay.fogStart(hour: hourValue, evenLight: evenLight)
+        _ = GardenTimeOfDay.fogEnd(hour: hourValue, evenLight: evenLight)
         _ = GardenTimeOfDay.fogDensity(hour: hourValue, evenLight: evenLight)
+
         let lanternGlow = (evenLight || indoor) ? 0 : sample.lanternIntensity
         let lampGlow = (evenLight || indoor) ? 0 : sample.lampIntensity
-        indoorRimNode.light?.intensity = indoor ? CGFloat(evenLight ? 280 : 220) : 0
-        indoorFillNode.light?.intensity = indoor ? CGFloat(evenLight ? 260 : (sample.period == .night ? 180 : 210)) : 0
-        lanternNode.light?.intensity = CGFloat(lanternGlow)
+        indoorRim.light.intensity = indoor ? Float(evenLight ? 2_400 : 1_800) : 0
+        indoorFill.light.intensity = indoor ? Float(evenLight ? 2_200 : (sample.period == .night ? 1_500 : 1_800)) : 0
+        lantern.light.intensity = lanternLumens(lanternGlow)
         for lamp in lampNodes {
-            lamp.light?.intensity = CGFloat(lampGlow)
+            lamp.light.intensity = lanternLumens(lampGlow)
         }
         let emission = (evenLight || indoor) ? 0 : sample.lanternEmission
         paintGlass(lanternGlass, emission: emission)
@@ -251,41 +267,41 @@ final class GardenLightingController {
             paintGlass(glass, emission: emission)
         }
         applyCameraTone(sample)
-        SCNTransaction.commit()
         applyRadioGlow(animated: animated, sample: sample)
         onSample?(sample, evenLight)
     }
 
     private func applyCameraTone(_ sample: GardenLighting.Sample) {
         guard let camera else { return }
-        camera.wantsHDR = GardenLighting.wantsHDR
-        camera.wantsExposureAdaptation = GardenLighting.wantsExposureAdaptation
-        camera.exposureOffset = CGFloat(sample.exposureOffset)
-        camera.bloomIntensity = CGFloat(sample.bloomIntensity)
-        camera.bloomThreshold = CGFloat(sample.bloomThreshold)
-        camera.minimumExposure = -1
-        camera.maximumExposure = 1
+        camera.camera.near = 0.05
+        camera.camera.far = 80
+        _ = GardenLighting.wantsHDR
+        _ = GardenLighting.wantsExposureAdaptation
+        _ = sample.bloomIntensity
+        _ = sample.bloomThreshold
     }
 
-    private func configureWarmOmni(_ node: SCNNode, name: String,
-                                   start: CGFloat, end: CGFloat, exponent: CGFloat) {
-        let light = SCNLight()
-        light.type = .omni
-        light.color = NSColor(srgbRed: 1.0, green: 0.65, blue: 0.30, alpha: 1)
-        light.intensity = 0
-        light.attenuationStartDistance = start
-        light.attenuationEndDistance = end
-        light.attenuationFalloffExponent = exponent
-        node.light = light
-        node.name = name
+    private func configureWarmOmni(_ light: PointLight, name: String, radius: Float) {
+        light.light = PointLightComponent(
+            color: GardenReality.color(1.0, 0.65, 0.30),
+            intensity: 0,
+            attenuationRadius: radius,
+            attenuationFalloffExponent: Float(GardenLighting.attenuationFalloffExponent))
+        light.name = name
     }
 
-    private func paintGlass(_ glass: SCNNode?, emission: Double) {
-        glass?.geometry?.firstMaterial?.emission.contents = NSColor(
-            srgbRed: 0.95, green: 0.62, blue: 0.25, alpha: CGFloat(emission))
+    private func paintGlass(_ glass: Entity?, emission: Double) {
+        guard let glass else { return }
+        GardenAssetLoader.rewriteMaterials(glass) { material in
+            var pbr = GardenAssetLoader.asPBR(material)
+            pbr.emissiveColor = .init(color: GardenReality.color(0.95, 0.62, 0.25))
+            pbr.emissiveIntensity = Float(emission)
+            return pbr
+        }
     }
 
     private func applyRadioGlow(animated: Bool, sample: GardenLighting.Sample? = nil) {
+        _ = animated
         let resolved = sample ?? GardenLighting.sample(
             hourValue: resolvedHour,
             mode: mode,
@@ -296,13 +312,43 @@ final class GardenLightingController {
             || resolved.period == .night
             || mode == .night
             || mode == .sunset)
-        SCNTransaction.begin()
-        SCNTransaction.animationDuration = animated ? 0.35 : 0
-        radioGlowNode.light?.intensity = on ? 280 : 0
-        SCNTransaction.commit()
+        radioGlow.light.intensity = on ? 1_600 : 0
+    }
+
+    private func aimSun(elevation: Double, azimuth: Double) {
+        let elev = Float(elevation) * .pi / 180
+        let azim = Float(azimuth) * .pi / 180
+        let from = SIMD3<Float>(
+            sin(azim) * cos(elev) * 8,
+            max(0.4, sin(elev) * 8),
+            cos(azim) * cos(elev) * 8)
+        // Keep the shadow frustum locked to the stage center so orbiting the
+        // camera cannot walk the cascade off the lawn or apartment floor.
+        sun.look(at: .zero, from: from, relativeTo: nil)
+        sun.position = from
+    }
+
+    private func stageShadow() -> DirectionalLightComponent.Shadow {
+        var shadow = DirectionalLightComponent.Shadow()
+        shadow.shadowProjection = .automatic(maximumDistance: 28)
+        shadow.depthBias = 2.5
+        return shadow
+    }
+
+    private func sunLux(_ sample: GardenLighting.Sample) -> Float {
+        let scale: Float = sample.period == .night && !evenLight ? 2.4 : 8.0
+        return max(20, Float(sample.sunIntensity) * scale)
+    }
+
+    private func ambientLumens(_ sample: GardenLighting.Sample) -> Float {
+        max(40, Float(sample.ambientIntensity) * 6.5)
+    }
+
+    private func lanternLumens(_ sceneKitIntensity: Double) -> Float {
+        Float(sceneKitIntensity) * 7.2
     }
 
     private func color(_ rgb: GardenLighting.RGB) -> NSColor {
-        NSColor(calibratedRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1)
+        GardenReality.color(rgb)
     }
 }

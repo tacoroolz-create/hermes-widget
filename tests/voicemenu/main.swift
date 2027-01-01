@@ -76,5 +76,8 @@ expect(VeraCityVoiceMenu.statusText(snapshot).contains("Isabella"), "status show
 snapshot = VeraCityVoiceMenu.applying(.toggleListen, to: snapshot)
 expect(!snapshot.listenOn && !snapshot.conversationOpen, "listen off ends the conversation")
 expect(VeraCityVoiceMenu.statusText(snapshot) == "Mic Off · Isabella", "status syncs after listen off")
+snapshot.speechFallback = "Kokoro offline (macOS voice)"
+expect(VeraCityVoiceMenu.statusText(snapshot) == "Mic Off · Kokoro offline (macOS voice)",
+       "offline Kokoro is reported honestly")
 
 print("voice menu tests passed")

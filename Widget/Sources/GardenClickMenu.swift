@@ -28,11 +28,18 @@ enum GardenClickMenu {
         ("Bow", "bow"),
     ]
 
+    static let idleActions: [(title: String, id: String)] = GardenEmotes.spriteIdleActions
+
     static func items(lock: GardenLock, character: GardenRoster.Character = .vera) -> [Item] {
         [
             Item(title: character.menuTitle, action: nil, checked: false, enabled: false, children: []),
             Item(title: "Emotes", action: nil, checked: false, enabled: true,
                  children: emotes.map {
+                     Item(title: $0.title, action: .emote($0.id), checked: false,
+                          enabled: true, children: [])
+                 }),
+            Item(title: "Idle Actions", action: nil, checked: false, enabled: true,
+                 children: idleActions.map {
                      Item(title: $0.title, action: .emote($0.id), checked: false,
                           enabled: true, children: [])
                  }),
